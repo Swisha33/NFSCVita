@@ -2,6 +2,7 @@
 // arena and runs the recompiled code (src/nfsc/generated, tools/generate.ps1).
 // Derived from UG1VITA's src/nfsu/main.cpp (MIT). Bring-up stage: no game-specific hooks yet.
 
+#include <lib/controls.h>
 #include <lib/file.h>
 #include <lib/gamepad.h>
 #include <lib/memmap.h>
@@ -213,6 +214,57 @@ void aiDrivePresent(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("ai_drive: Game_ForceAIControl(1) called (again every 30 frames while driving)");
 }
 
+// Settings bot_power / bot_opponent_power (development, for the test bot; default 1): the engine's per-step update
+// 006e3df0 (thiscall, RET 0xc, called only through the vtable at 009e5a5c) returns the power multiplier in ST0, which
+// the drivetrain 006ffe60 stores at [engine + 0xf4] and the torque curve multiplies by (Mac port cheats.h). The
+// player's result is scaled by bot_power, every other car's by bot_opponent_power. Player test as the game's own
+// infinite-nitrous branch: [[engine + 0x2c]]->vfunc 0x20 returns nonzero for a player.
+win32::MethodPtr s_engineUpdate = nullptr;
+float s_botPower = 1.0f, s_botOpponentPower = 1.0f;
+
+void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const x86::reg32 engine = cpu.ecx;
+    bool player = false;
+    const x86::reg32 owner = app->getMemory<x86::reg32>(engine + 0x2c);
+    const x86::reg32 fn = owner ? x86::reg32(app->getMemory<x86::reg32>(x86::reg32(app->getMemory<x86::reg32>(owner)) + 0x20)) : 0;
+    if (fn)
+    {
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx, esp = cpu.esp;
+        cpu.esp -= 4;
+        app->getMemory<x86::reg32>(cpu.esp) = 0x006e3df0;
+        cpu.ecx = owner;
+        app->dynamic_call(fn, cpu);
+        player = (cpu.eax & 0xff) != 0;
+        cpu.esp = esp;
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+    }
+    static bool s_logged = false;
+    if (player && !s_logged)
+    {
+        s_logged = true;
+        pf::logInfo("bot: engine power x%.2f for the player, x%.2f for other cars", double(s_botPower),
+                    double(s_botOpponentPower));
+    }
+    s_engineUpdate(app, cpu);
+    const float k = player ? s_botPower : s_botOpponentPower;
+    if (k != 1.0f && cpu.fpu.count > 0)
+        cpu.fpu.st(0) = x86::Float(double(cpu.fpu.st(0)) * double(k));
+}
+
+void installBotPower(win32::WinApplication& app)
+{
+    s_botPower = float(atof(pf::Config::getString("bot_power", "1")));
+    s_botOpponentPower = float(atof(pf::Config::getString("bot_opponent_power", "1")));
+    if (s_botPower == 1.0f && s_botOpponentPower == 1.0f)
+        return;
+    s_engineUpdate = app.replaceMethod(0x006e3df0, &engineUpdate);
+    if (!s_engineUpdate)
+        pf::logError("bot: engine update 0x006e3df0 not registered");
+}
+
 // Setting debug_poke (development): guest dwords written at every Present, "ADDR=VALUE,..." in hex, e.g. the
 // graphics settings the detection 0071d0a0 fills (g_CarEnvironmentMapEnable a65340, g_ParticleSystemEnable a6536c,
 // g_VisualTreatment a65394, g_ShadowDetail a65398, g_WorldLodLevel a65370; table at 00711c60) to measure them.
@@ -366,6 +418,138 @@ bool menuScreen(const std::string& name)
     return false;
 }
 
+// Setting fe_bot (development, test runs without anyone at the Vita): rules "SCREEN=STEPS" separated by ',', where
+// SCREEN is a substring of the front-end package in control (the one fe_log marks with '*') or "@N" for game flow N
+// with any screen, and STEPS button names (as auto_input: cross circle square triangle l r select start up down left
+// right) separated by ' ', each tapped for 0.15 s, one every fe_bot_step_ms (default 600). After the last step the
+// rule waits fe_bot_wait_ms (default 2500) and starts again while the same screen stays in control. The first
+// matching rule wins. Example: "FeDialog=cross,SMS=circle,FePostRace=cross".
+struct BotRule
+{
+    std::string screen;
+    std::vector<uint32_t> steps;
+};
+
+std::vector<BotRule> loadBotRules()
+{
+    std::vector<BotRule> rules;
+    const std::string text = pf::Config::getString("fe_bot", "");
+    size_t at = 0;
+    while (at < text.size())
+    {
+        size_t end = text.find(',', at);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string one = text.substr(at, end - at);
+        at = end + 1;
+        const size_t eq = one.find('=');
+        if (eq == std::string::npos)
+            continue;
+        BotRule rule;
+        rule.screen = one.substr(0, eq);
+        const std::string steps = one.substr(eq + 1) + " ";
+        size_t p = 0;
+        while (p < steps.size())
+        {
+            const size_t q = steps.find(' ', p);
+            const std::string n = steps.substr(p, q - p);
+            p = q + 1;
+            if (n.empty())
+                continue;
+            static const struct { const char* name; win32::controls::Input input; } names[] = {
+                { "cross", win32::controls::Cross }, { "circle", win32::controls::Circle },
+                { "square", win32::controls::Square }, { "triangle", win32::controls::Triangle },
+                { "l", win32::controls::L }, { "r", win32::controls::R }, { "select", win32::controls::Select },
+                { "start", win32::controls::Start }, { "up", win32::controls::DpadUp },
+                { "down", win32::controls::DpadDown }, { "left", win32::controls::DpadLeft },
+                { "right", win32::controls::DpadRight } };
+            uint32_t mask = 0;
+            for (const auto& e : names)
+                if (n == e.name)
+                    mask = win32::controls::bit(e.input);
+            if (n == "wait" || mask)
+                rule.steps.push_back(mask);
+            else
+                pf::logError("fe_bot: unknown button '%s' in rule '%s'", n.c_str(), one.c_str());
+        }
+        if (!rule.screen.empty() && !rule.steps.empty())
+            rules.push_back(rule);
+    }
+    if (!rules.empty())
+        pf::logInfo("fe_bot: %u rules", unsigned(rules.size()));
+    return rules;
+}
+
+void feBotPresent(const std::string& control, unsigned flow)
+{
+    static const std::vector<BotRule> rules = loadBotRules();
+    if (rules.empty())
+        return;
+    // fe_bot_shot_s=N: also a screenshot every N seconds (0 = off).
+    static const uint64_t shotUs = uint64_t(std::max(0, pf::Config::getInt("fe_bot_shot_s", 0))) * 1000000;
+    static uint64_t s_nextShot = 0;
+    if (shotUs && sceKernelGetProcessTimeWide() >= s_nextShot)
+    {
+        s_nextShot = sceKernelGetProcessTimeWide() + shotUs;
+        pf::gxm::requestScreenshot();
+        pf::logInfo("fe_bot: timed screenshot (game flow %u, screen '%s')", flow, control.c_str());
+    }
+    static const uint64_t stepUs = uint64_t(std::max(100, pf::Config::getInt("fe_bot_step_ms", 600))) * 1000;
+    static const uint64_t waitUs = uint64_t(std::max(0, pf::Config::getInt("fe_bot_wait_ms", 2500))) * 1000;
+    static int s_rule = -1;
+    static size_t s_step = 0;
+    static uint64_t s_next = 0, s_release = 0;
+    static std::string s_screen;
+    static bool s_shot = false;
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    int match = -1;
+    const std::string flowKey = "@" + std::to_string(flow);
+    for (size_t i = 0; i < rules.size() && match < 0; ++i)
+    {
+        const std::string& key = rules[i].screen;
+        if (key[0] == '@' ? key == flowKey : (!control.empty() && control.find(key) != std::string::npos))
+            match = int(i);
+    }
+    const std::string screen = match < 0 ? std::string() : (rules[match].screen[0] == '@' ? flowKey : control);
+    if (match != s_rule || screen != s_screen)
+    {
+        s_rule = match;
+        s_screen = screen;
+        s_step = 0;
+        s_next = now + stepUs;      // let the screen settle first
+        s_release = 0;
+        win32::controls::setBotInputs(0);
+        if (match >= 0)
+            pf::logInfo("fe_bot: screen '%s' (game flow %u): rule '%s'", control.c_str(), flow,
+                        rules[match].screen.c_str());
+        s_shot = match >= 0;
+        return;
+    }
+    if (s_release && now >= s_release)
+    {
+        win32::controls::setBotInputs(0);
+        s_release = 0;
+    }
+    if (match < 0 || now < s_next)
+        return;
+    if (s_shot)
+    {
+        s_shot = false;
+        pf::gxm::requestScreenshot();     // what the bot is about to answer (frame number in the log)
+        pf::logInfo("fe_bot: screenshot of '%s' at frame %u", control.c_str(), unsigned(nfsc::g_presentedFrames));
+    }
+    const std::vector<uint32_t>& steps = rules[match].steps;
+    win32::controls::setBotInputs(steps[s_step]);
+    s_release = now + 150000;
+    if (++s_step >= steps.size())
+    {
+        s_step = 0;
+        s_next = now + stepUs + waitUs;
+    }
+    else
+        s_next = now + stepUs;
+}
+
 void feLogPresent(win32::WinApplication* app)
 {
     static pf::LazyBool s_on_setting;
@@ -402,6 +586,7 @@ void feLogPresent(win32::WinApplication* app)
         names += inControl ? "*" + one : one;
     }
     textEntryPresent(app, control);
+    feBotPresent(control, unsigned(word(0x00a99bbc)));
     win32::Gamepad::setPointerEnabled(menu || map);
     win32::Gamepad::setMapScreen(map);
     // Once: the front-end manager 0xa604b8 (00570230), whose virtual +4 takes WM_CHAR (00712219): where typed text
@@ -765,6 +950,7 @@ int main(int, char**)
         nfsc::installTexturePackFix(app);
         // The EA audio thread runs in parallel with the game, as on PC (audio_thread.cpp).
         nfsc::installUnlockedAudio(app);
+        installBotPower(app);
         // Setting audio_thread_core: the core of the EA audio thread (0x008a800c). "audio" (default, core 2: SceAudioOut
         // mixer and timer service), "helper" (core 3 with CapUnlocker, shared with the other guest threads, io, a job
         // phase worker and a GXM command list worker) or "render" (core 1). Runs 229-236: on core 3 the game spent

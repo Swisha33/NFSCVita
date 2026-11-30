@@ -83,7 +83,12 @@ void raceStartYield(win32::WinApplication* app, x86::CPU& cpu)
 // and the read's completion runs on job worker 0 (issue #9: black screen after the Kenji boss race, FEAnyMovie.fng
 // open, worker 0 with one job, one issued read, main thread holding the lock for 10+ minutes).
 // Setting pump_yield (default on): once the pump ran PumpSpins times since the last Present and that Present is
-// PumpIdleUs old, each further pass while a job worker (entry 008d6b40) has a job gives up the lock for 200 us.
+// PumpIdleUs old, each further pass gives up the lock for 200 us.
+// v0.1.8 yielded only while a job worker (entry 008d6b40) had a QUEUED job: issue #9 still hung after Kenji (two
+// v0.1.8 logs): the first yield let worker 0 take the read job (queue count 0 afterwards), the worker then needed
+// the lock again to finish it, and the pump stopped yielding (one issued read stuck at status 1, both queues empty,
+// main thread in 00593550 -> 0074b480 -> 006b7be0). On PC the threads run concurrently, so yielding on every idle
+// pass is what the game expects.
 const unsigned PumpSpins = 64;
 const uint64_t PumpIdleUs = 100000;
 
@@ -124,11 +129,12 @@ void pumpYield(win32::WinApplication* app, x86::CPU& cpu)
         s_spins = s_yields = 0;
         return;
     }
-    if (++s_spins < PumpSpins || pf::ticksUs() - frame < PumpIdleUs || !workerBusy() || !app->holdsContext(cpu))
+    if (++s_spins < PumpSpins || pf::ticksUs() - frame < PumpIdleUs || !app->holdsContext(cpu))
         return;
     if (s_yields++ == 0 && ++s_episodes <= 20)
-        pf::logInfo("load_trace: the loader pump spins without a frame (%u passes) while a job worker has work; "
-                    "yielding the execution lock (pump_yield)", s_spins);
+        pf::logInfo("load_trace: the loader pump spins without a frame (%u passes, job queued: %s, issued reads %u); "
+                    "yielding the execution lock (pump_yield)", s_spins, workerBusy() ? "yes" : "no",
+                    unsigned(rc::ld32(0x00a99698)));
     app->unlockContext(cpu);
     pf::sleepUs(200);
     app->lockContext(cpu);

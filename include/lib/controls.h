@@ -89,6 +89,9 @@ struct PadSample
 
 PadSample readPad();
 
+// Inputs a test bot holds on top of the pad (bit per Input; 0 = none), applied by readPad like auto_input.
+void setBotInputs(uint32_t inputs);
+
 // What the game gets from one PadSample.
 struct State
 {

@@ -10,6 +10,9 @@
 
 namespace pf { namespace gxm {
 
+// Test bot: write the next displayed frame to ux0:data/NFSCVITA/shot_<frame>.bmp (gxm_device.cpp).
+void requestScreenshot();
+
 enum
 {
     DisplayWidth    = 960,

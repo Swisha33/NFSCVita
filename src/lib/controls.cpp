@@ -362,8 +362,16 @@ static std::vector<ScriptSegment> loadScript()
     return out;
 }
 
+static volatile uint32_t s_botInputs = 0;
+
+void setBotInputs(uint32_t inputs)
+{
+    s_botInputs = inputs;
+}
+
 static void applyScript(PadSample& sample)
 {
+    sample.inputs |= s_botInputs;
     static const std::vector<ScriptSegment> script = loadScript();
     if (script.empty())
         return;

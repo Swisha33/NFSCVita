@@ -203,8 +203,30 @@ int shotThread(SceSize, void*)
     return 0;
 }
 
+std::atomic<int> s_shotRequests{0};
+
 void screenshot(const DisplayData* display)
 {
+    // requestScreenshot (test bot): the next frame, whatever screenshot_every says (at most 300 per run).
+    static int requested = 0;
+    if (s_shotRequests.load() > 0 && !s_pendingShot.load() && display->frameIndex && requested < 300)
+    {
+        if (s_shotThread < 0)
+        {
+            s_shotThread = sceKernelCreateThread("screenshot", shotThread, 0x10000100, 0x10000, 0, 0, nullptr);
+            if (s_shotThread >= 0)
+                sceKernelStartThread(s_shotThread, 0, nullptr);
+        }
+        uint8_t* pixels = s_shotThread >= 0 ? static_cast<uint8_t*>(malloc(size_t(DisplayStride) * DisplayHeight * 4)) : nullptr;
+        if (pixels)
+        {
+            memcpy(pixels, display->address, size_t(DisplayStride) * DisplayHeight * 4);
+            --s_shotRequests;
+            ++requested;
+            s_pendingShot.store(new Shot{ pixels, 100000u + uint32_t(requested) });   // shot_1000NN: in request order
+            return;
+        }
+    }
     static const int every = Config::getInt("screenshot_every", 0);
     // screenshot_from: first frame considered; screenshot_count: how many (default 6).
     static const uint32_t from = uint32_t(Config::getInt("screenshot_from", 0));
@@ -1251,3 +1273,10 @@ void Device::release(render::BufferStorage* buffer)
 }
 
 }}
+
+namespace pf { namespace gxm {
+void requestScreenshot()
+{
+    ++s_shotRequests;
+}
+} }
