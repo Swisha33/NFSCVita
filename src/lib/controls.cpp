@@ -369,9 +369,21 @@ void setBotInputs(uint32_t inputs)
     s_botInputs = inputs;
 }
 
+static volatile int s_botStickIndex = -1;
+static volatile float s_botStickValue = 0.0f;
+
+void setBotStick(int index, float value)
+{
+    s_botStickValue = value;
+    s_botStickIndex = index;
+}
+
 static void applyScript(PadSample& sample)
 {
     sample.inputs |= s_botInputs;
+    const int stick = s_botStickIndex;
+    if (stick >= 0 && stick < 4)
+        sample.sticks[stick] = s_botStickValue;
     static const std::vector<ScriptSegment> script = loadScript();
     if (script.empty())
         return;

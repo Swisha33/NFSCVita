@@ -189,11 +189,12 @@ namespace
 // prologue's scenes and restarts, and the player's car is replaced or handed back to the pad there, so the single
 // call at the start (run 250: once, during the intro scene) left the car standing (BUSTED loop).
 bool s_aiDrive = false;
+bool s_screenInControl = false;    // feLogPresent: a front-end package has control (pause menu, SMS...)
 
 void aiDrivePresent(win32::WinApplication* app, x86::CPU& cpu)
 {
     static uint32_t s_frames = 0, s_calls = 0;
-    if (app->getMemory<x86::reg32>(0x00a99bbc) != 6)
+    if (app->getMemory<x86::reg32>(0x00a99bbc) != 6 || s_screenInControl)
     {
         s_frames = 0;
         return;
@@ -467,6 +468,13 @@ std::vector<BotRule> loadBotRules()
             for (const auto& e : names)
                 if (n == e.name)
                     mask = win32::controls::bit(e.input);
+            if (n == "shot")
+                mask = 0x80000000u;     // a screenshot instead of a button
+            // Left stick pushed fully: bits 24-27 = 1 + (stick index * 2 + negative).
+            if (n == "sleft") mask = 1u << 24;
+            if (n == "sright") mask = 2u << 24;
+            if (n == "sup") mask = 3u << 24;
+            if (n == "sdown") mask = 4u << 24;
             if (n == "wait" || mask)
                 rule.steps.push_back(mask);
             else
@@ -480,7 +488,7 @@ std::vector<BotRule> loadBotRules()
     return rules;
 }
 
-void feBotPresent(const std::string& control, unsigned flow)
+void feBotPresent(const std::string& control, unsigned flow, bool roam)
 {
     static const std::vector<BotRule> rules = loadBotRules();
     if (rules.empty())
@@ -507,10 +515,10 @@ void feBotPresent(const std::string& control, unsigned flow)
     for (size_t i = 0; i < rules.size() && match < 0; ++i)
     {
         const std::string& key = rules[i].screen;
-        if (key[0] == '@' ? key == flowKey : (!control.empty() && control.find(key) != std::string::npos))
+        if (key == "@roam" ? roam : key[0] == '@' ? key == flowKey : (!control.empty() && control.find(key) != std::string::npos))
             match = int(i);
     }
-    const std::string screen = match < 0 ? std::string() : (rules[match].screen[0] == '@' ? flowKey : control);
+    const std::string screen = match < 0 ? std::string() : (rules[match].screen[0] == '@' ? rules[match].screen : control);
     if (match != s_rule || screen != s_screen)
     {
         s_rule = match;
@@ -519,6 +527,7 @@ void feBotPresent(const std::string& control, unsigned flow)
         s_next = now + stepUs;      // let the screen settle first
         s_release = 0;
         win32::controls::setBotInputs(0);
+        win32::controls::setBotStick(-1, 0.0f);
         if (match >= 0)
             pf::logInfo("fe_bot: screen '%s' (game flow %u): rule '%s'", control.c_str(), flow,
                         rules[match].screen.c_str());
@@ -528,6 +537,7 @@ void feBotPresent(const std::string& control, unsigned flow)
     if (s_release && now >= s_release)
     {
         win32::controls::setBotInputs(0);
+        win32::controls::setBotStick(-1, 0.0f);
         s_release = 0;
     }
     if (match < 0 || now < s_next)
@@ -539,8 +549,17 @@ void feBotPresent(const std::string& control, unsigned flow)
         pf::logInfo("fe_bot: screenshot of '%s' at frame %u", control.c_str(), unsigned(nfsc::g_presentedFrames));
     }
     const std::vector<uint32_t>& steps = rules[match].steps;
-    win32::controls::setBotInputs(steps[s_step]);
-    s_release = now + 150000;
+    if (steps[s_step] & 0x80000000u)
+    {
+        pf::gxm::requestScreenshot();
+        pf::logInfo("fe_bot: screenshot step in '%s'", control.c_str());
+    }
+    const uint32_t stick = (steps[s_step] >> 24) & 0xf;
+    if (stick)
+        win32::controls::setBotStick(int((stick - 1) / 2), (stick - 1) % 2 ? 1.0f : -1.0f);
+    win32::controls::setBotInputs(steps[s_step] & 0x00ffffffu);
+    static const uint64_t holdUs = uint64_t(std::max(30, pf::Config::getInt("fe_bot_hold_ms", 150))) * 1000;
+    s_release = now + holdUs;
     if (++s_step >= steps.size())
     {
         s_step = 0;
@@ -586,7 +605,20 @@ void feLogPresent(win32::WinApplication* app)
         names += inControl ? "*" + one : one;
     }
     textEntryPresent(app, control);
-    feBotPresent(control, unsigned(word(0x00a99bbc)));
+    s_screenInControl = !control.empty();
+    {
+        // "@roam" rules: game flow 6, no screen in control and no race parameters in the race status
+        // ([[0xa98284] + 0x6a1c], null outside races: STATUS run 135).
+        const x86::reg32 status = word(0x00a98284);
+        const x86::reg32 race = status ? word(status + 0x6a1c) : 0;
+        static x86::reg32 s_race = 1;
+        if (word(0x00a99bbc) == 6 && race != s_race)
+        {
+            s_race = race;
+            pf::logInfo("fe_bot: race parameters %08x", unsigned(race));
+        }
+        feBotPresent(control, unsigned(word(0x00a99bbc)), word(0x00a99bbc) == 6 && control.empty() && !race);
+    }
     win32::Gamepad::setPointerEnabled(menu || map);
     win32::Gamepad::setMapScreen(map);
     // Once: the front-end manager 0xa604b8 (00570230), whose virtual +4 takes WM_CHAR (00712219): where typed text

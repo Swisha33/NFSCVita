@@ -15,8 +15,8 @@ namespace
 
 const int MaxEntries = 64;
 const int MaxKey     = 32;
-const int MaxValue   = 256;
-const int MaxLine    = 256;
+const int MaxValue   = 1024;  // fe_bot rule lists are long
+const int MaxLine    = 1024;
 
 // Every setting the game reads; other keys are reported as unknown.
 const char* const Known[] =
@@ -24,7 +24,7 @@ const char* const Known[] =
     // Player settings.
     "widescreen", "hud_widescreen", "menu_widescreen", "button_prompts", "fit_4_3", "frame_rate", "car_reflection_interval", "rear_touch", "skip_movies",
     // Direct boot into a SkipFE race (src/nfsc/main.cpp).
-    "boot_race", "boot_track", "boot_opponents", "boot_traffic", "ai_drive", "fe_bot", "fe_bot_step_ms", "fe_bot_wait_ms", "fe_bot_shot_s", "bot_power", "bot_opponent_power",
+    "boot_race", "boot_track", "boot_opponents", "boot_traffic", "ai_drive", "fe_bot", "fe_bot_step_ms", "fe_bot_wait_ms", "fe_bot_shot_s", "fe_bot_hold_ms", "bot_power", "bot_opponent_power",
     // Carbon effects through the port's programs (src/lib/winapi/d3dx9_fx.cpp).
     "carbon_shaders", "carbon_particles", "carbon_bones", "headlights", "widescreen_fov", "debug_headlight", "ucap_technique", "carbon_sky", "gfx_detail", "auto_input", "debug_carbon_colors", "screenshot_every", "screenshot_from", "screenshot_count",
     // Sampling profiler (src/platform/sampler.cpp, from NFSUG2_VITA).
