@@ -1251,6 +1251,28 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         Same deadlock as issue #1's race start. load_trace.cpp pumpYield (setting pump_yield, default on): after
         64 pump passes and 100 ms without a Present, each pass while a job worker (008d6b40) has a queued job gives
         up the lock for 200 us. Run 450 (5 min): never triggered in boot, loads or driving; 25.0 fps.
+      **Issue #9 again on v0.1.8 (2026-11-30, 2 logs + both saves from SUPERTURBO41, work/issue9b/):** same
+        stack (00593550 -> 0074b480 -> 006b7be0), pump_yield fired ONCE, then: one issued read at status 1, both job
+        worker queues empty (count 0). The yield let worker 0 take the read job; finishing it needed the lock again,
+        and workerBusy() (queued jobs only) was false from then on. Fix (9d885d7): yield on every idle pump pass
+        (64 passes + 100 ms without a Present), whatever the queues say. Reproduced with the reporter's ATurbo save
+        and the new test bot: runs k5/k6 (fe_bot + ai_drive + bot_power=2 / bot_opponent_power=0.5) won the Kenji
+        circuit + both canyon legs; after the flow-8 reload "pump_yield: frames again after 10 yields", then Boss
+        Bonus Cards. Mac port had a "story movie hung after Kenji" report too (movie start-up waiting for audio).
+      **Test bot (2026-11-30):** settings fe_bot ("SCREEN=STEPS,..." screen = substring of the FE package in control,
+        or @N for game flow N; steps = buttons tapped 0.6 s apart, repeated after 2.5 s), fe_bot_step_ms,
+        fe_bot_wait_ms, fe_bot_shot_s (timed screenshots); every rule change takes a screenshot (shot_1000NN.bmp,
+        request order). bot_power / bot_opponent_power scale the engine power multiplier returned by 006e3df0
+        (vtable 009e5a5c, replaceMethod) for the player / other cars. ai_drive drives. Scripts: work/vrun.sh CFG SECONDS
+        LOG (cfg upload + readback, deploy, launch, log), work/vshots.sh DIR (screens + contact sheet). Career path
+        from the title: DEMO_SPLASH=cross, FeDialog=cross, FeMainMenu=cross, FeMainMenu_Sub=cross, WorldMapMain=cross
+        (jumps to the highlighted event; "Do you want to challenge KENJI?" is a FeDialog), FePostRaceResults=cross,
+        FeBonusCards=right cross. Key "@roam" = game flow 6, nothing in control, no race parameters
+        ([[0xa98284]+0x6a1c] null; logged as "fe_bot: race parameters"): free roam. Step "shot" = a screenshot.
+        After Kenji (career 20 -> 21 %) the game did NOT autosave (save file time unchanged; no Autosave_Overlay):
+        every relaunch replays the boss, so the bot has to reach the next event in the same session. Free roam ->
+        Start opens FePauseMain (carousel: "... PHOTO MODE OPTIONS"); "left cross" came back to free roam.
+        Run k10 (mapping the carousel): the Vita stopped answering on FTP 1337 and 1338 mid-run (ping fine).
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank
