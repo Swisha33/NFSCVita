@@ -1292,7 +1292,11 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         races), and step "NAMEv" presses NAME once per visit of the key so far, so
         "WorldMapMain=start,FeWorldMapQuickList=shot rightv shot cross" picks the next race each time. Run long10
         (40 min, work/nfscvita_long10.cfg): 9 races, 6 territory acquisitions, career 15 -> 18 %, cash 193,500 ->
-        302,300, no crash.
+        302,300, no crash. Runs long11 + long12 (2 x 2 h, same cfg, continuing the save): 31 + 34 races, no
+        crash, career 18 -> 36 -> 37 %, cash 363,100 -> 398,900. Plateau: the quick list (43 races) restarts at
+        entry 1 each run and holds won races too, so the bot replays wins; the unwon ones are drift-type events
+        (e.g. Lookout Point) it cannot win. No boss event reached. Next: a test-only "count as won" hook or a
+        drift-capable bot, and pick only unwon entries.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank
