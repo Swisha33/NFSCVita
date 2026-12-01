@@ -11,6 +11,7 @@
 #include <platform/config.h>
 #include <platform/cores.h>
 #include <platform/gxm.h>
+#include <platform/time.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/pgo.h>
@@ -28,7 +29,9 @@
 #include <winapi/kernel32.h>
 #include <winapi/msvcr71.h>
 #include <winapi/winmm.h>
+#include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -213,6 +216,116 @@ void aiDrivePresent(win32::WinApplication* app, x86::CPU& cpu)
     cpu.edx = edx;
     if (s_calls++ == 0)
         pf::logInfo("ai_drive: Game_ForceAIControl(1) called (again every 30 frames while driving)");
+}
+
+// Setting bot_warp_gps (development, for the test bot; default off): in free roam with the GPS on, the player's car
+// is warped to the GPS target, as the game's own WarpPlayerAndWingmanToMarker (0065b610 -> 006557a0) moves it to a
+// marker. GPS object [0xa83e3c] (constructor 0041e3e0): state [+0x6c] (0 off), target position [+0x40] (its update
+// 0043dc90 fires EGPSFinished when the player is near it). Steps, all the game's: preload the world there
+// (0079a3e0 on the streamer 0xb70650, 00764d40(&pos, 0), then pump 006b7890 while 007a7e80 says it loads), then for
+// player 0: record 006121e0, its vehicle handle -> 0060cba0 in the handle table [0xaa26b4] ([0xaa26bc] entries) ->
+// object +4 -> interface 0x403d30 (0060cb50) -> virtual +0x7c(&pos, &dir); then 00612fe0(&pos, &dir) on the record.
+bool s_roam = false;   // feLogPresent: "@roam" (free roam, no screen in control, no race)
+
+struct GuestCall
+{
+    win32::WinApplication* app;
+    x86::CPU& cpu;
+    x86::reg32 at;     // pushed arguments go below here
+    x86::reg32 call(x86::reg32 fn, x86::reg32 ecx, std::initializer_list<x86::reg32> args)
+    {
+        const x86::reg32 esp = cpu.esp, ebx = cpu.ebx, esi = cpu.esi, edi = cpu.edi, ebp = cpu.ebp;
+        cpu.esp = at;
+        for (auto it = args.end(); it != args.begin();)
+        {
+            cpu.esp -= 4;
+            app->getMemory<x86::reg32>(cpu.esp) = *--it;
+        }
+        cpu.esp -= 4;
+        app->getMemory<x86::reg32>(cpu.esp) = fn;
+        cpu.ecx = ecx;
+        app->dynamic_call(fn, cpu);
+        const x86::reg32 result = cpu.eax;
+        cpu.esp = esp;
+        cpu.ebx = ebx;
+        cpu.esi = esi;
+        cpu.edi = edi;
+        cpu.ebp = ebp;
+        return result;
+    }
+};
+
+void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyBool on_setting;
+    if (!on_setting.get("bot_warp_gps", false))
+        return;
+    static uint64_t s_last = 0;
+    static unsigned s_warps = 0;
+    const x86::reg32 gps = rc::ld32(0x00a83e3c);
+    if (!s_roam || !gps || !rc::ld32(gps + 0x6c) || s_warps >= 50 || pf::ticksUs() - s_last < 8000000)
+        return;
+    s_last = pf::ticksUs();
+    const float tx = rc::ldf32(gps + 0x40), ty = rc::ldf32(gps + 0x44), tz = rc::ldf32(gps + 0x48);
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    const x86::reg32 pos = g.at, dir = g.at + 0x10;
+    g.at -= 0x20;
+    // Where the player is now (the GPS update's player: [[0xa9f1e4]], virtual +0xc returns a position pointer).
+    float px = 0, py = 0, pz = 0;
+    const x86::reg32 player = rc::ld32(0x00a9f1ec) ? rc::ld32(rc::ld32(0x00a9f1e4)) : 0;
+    if (player)
+    {
+        const x86::reg32 p = g.call(rc::ld32(rc::ld32(player) + 0xc), player, {});
+        if (p)
+            px = rc::ldf32(p), py = rc::ldf32(p + 4), pz = rc::ldf32(p + 8);
+    }
+    const float dx = tx - px, dy = ty - py, dz = tz - pz;
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    pf::logInfo("gps_warp: GPS state %u target (%.1f %.1f %.1f) player (%.1f %.1f %.1f) distance %.0f",
+                unsigned(rc::ld32(gps + 0x6c)), tx, ty, tz, px, py, pz, dist);
+    if (dist > 60.0f)
+    {
+        app->getMemory<float>(pos) = tx;
+        app->getMemory<float>(pos + 4) = ty;
+        app->getMemory<float>(pos + 8) = tz;
+        // Facing: along the trip, flat (simulation space is y-up).
+        const float flat = std::sqrt(dx * dx + dz * dz);
+        app->getMemory<float>(dir) = flat > 0 ? dx / flat : 1.0f;
+        app->getMemory<float>(dir + 4) = 0.0f;
+        app->getMemory<float>(dir + 8) = flat > 0 ? dz / flat : 0.0f;
+        g.call(0x0079a3e0, 0x00b70650, {});
+        g.call(0x00764d40, 0, {pos, 0});
+        unsigned pumps = 0;
+        while ((g.call(0x007a7e80, 0x00b70650, {}) & 0xff) && pumps < 20000)
+        {
+            g.call(0x006b7890, 0, {});
+            ++pumps;
+        }
+        const x86::reg32 record = g.call(0x006121e0, rc::ld32(0x00a98284), {0});
+        const x86::reg32 handle = record ? rc::ld32(record) : 0;
+        x86::reg32 iface = 0;
+        if (handle)
+        {
+            const x86::reg32 base = rc::ld32(0x00aa26b4), count = rc::ld32(0x00aa26bc);
+            const x86::reg32 entry = g.call(0x0060cba0, 0, {base, base + count * 8, handle});
+            const x86::reg32 object = entry ? rc::ld32(entry + 4) : 0;
+            iface = object ? g.call(0x0060cb50, rc::ld32(object + 4), {0x00403d30}) : 0;
+        }
+        // Free roam (run k18): the record's handle is 0; the GPS's player object has the same interface list at +4.
+        if (!iface && player && rc::ld32(player + 4))
+            iface = g.call(0x0060cb50, rc::ld32(player + 4), {0x00403d30});
+        if (iface)
+            g.call(rc::ld32(rc::ld32(iface) + 0x7c), iface, {pos, dir});
+        if (record)
+            g.call(0x00612fe0, record, {pos, dir});
+        ++s_warps;
+        pf::logInfo("gps_warp: warp %u: %u streaming pumps, record %08x handle %08x interface %08x", s_warps, pumps,
+                    unsigned(record), unsigned(handle), unsigned(iface));
+    }
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
 }
 
 // Settings bot_power / bot_opponent_power (development, for the test bot; default 1): the engine's per-step update
@@ -617,7 +730,8 @@ void feLogPresent(win32::WinApplication* app)
             s_race = race;
             pf::logInfo("fe_bot: race parameters %08x", unsigned(race));
         }
-        feBotPresent(control, unsigned(word(0x00a99bbc)), word(0x00a99bbc) == 6 && control.empty() && !race);
+        s_roam = word(0x00a99bbc) == 6 && control.empty() && !race;
+        feBotPresent(control, unsigned(word(0x00a99bbc)), s_roam);
     }
     win32::Gamepad::setPointerEnabled(menu || map);
     win32::Gamepad::setMapScreen(map);
@@ -741,6 +855,7 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     poolLogPresent(app);
     if (s_aiDrive)
         aiDrivePresent(app, cpu);
+    gpsWarpPresent(app, cpu);
 }
 
 }
