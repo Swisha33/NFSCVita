@@ -411,13 +411,25 @@ public:
         return i >= 0 ? &m_params[size_t(i)] : nullptr;
     }
     // paramIndex for string literals (the families' parameter names), cached by pointer.
+    // A direct-mapped slot per literal first (run fps1: the list scan was 0.6 % of the game thread).
     int literalIndex(const char* name) const
     {
+        std::pair<const char*, int>& slot = m_literalSlots[((uintptr_t(name) >> 2) ^ (uintptr_t(name) >> 7)) & 31];
+        if (slot.first == name)
+            return slot.second;
+        int i = -2;
         for (const std::pair<const char*, int>& c : m_literalIndices)
             if (c.first == name)
-                return c.second;
-        const int i = paramIndex(std::string(name));
-        m_literalIndices.emplace_back(name, i);
+            {
+                i = c.second;
+                break;
+            }
+        if (i == -2)
+        {
+            i = paramIndex(std::string(name));
+            m_literalIndices.emplace_back(name, i);
+        }
+        slot = std::make_pair(name, i);
         return i;
     }
     int paramIndex(const std::string& name) const
@@ -570,6 +582,7 @@ public:
     bool                        m_skyProcedural = false;
     mutable FxName m_nameKind = FxNameUnknown;
     std::vector<std::pair<reg32, int>> m_nameIndices;       // param() cache for name handles
+    mutable std::pair<const char*, int> m_literalSlots[32] = {};
     mutable std::vector<std::pair<const char*, int>> m_literalIndices;     // literalIndex cache   // IDI_SKY_FX technique 0 open: csky programs
     uint8_t                     m_diffuseStage = 1;     // car family: stage of DIFFUSEMAP_SAMPLER in the open pass
 

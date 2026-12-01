@@ -16,6 +16,9 @@ namespace win32 { namespace d3d9
 {
 
 x86::reg32 g_methodCaller = 0, g_methodSlot = 0;
+x86::reg32 g_objectStart = 0, g_objectSpan = 0;
+Object* const* g_objectTable = nullptr;
+uint32_t g_objectCount = 0;
 
 namespace
 {
@@ -262,6 +265,8 @@ x86::reg32 publish(WinApplication* app, Object* object)
     {
         handle = uint32_t(s_objects.size());
         s_objects.push_back(object);
+        g_objectTable = s_objects.data();
+        g_objectCount = uint32_t(s_objects.size());
     }
     const x86::reg32 block = allocateBlock();
     app->getMemory<x86::reg32>(block) = s_vtables[object->kind()];
@@ -271,7 +276,7 @@ x86::reg32 publish(WinApplication* app, Object* object)
     return block;
 }
 
-Object* lookup(x86::reg32 guest)
+Object* lookupSlow(x86::reg32 guest)
 {
     if (!guest)
         return nullptr;
@@ -573,6 +578,8 @@ void initInterfaces(WinApplication* app)
     s_objectMemory = new MemMap(ObjectArena);
     s_objectStart = s_objectMemory->getBlockStart();
     s_objectEnd = s_objectStart + s_objectMemory->getBlockSize();
+    g_objectStart = s_objectStart;
+    g_objectSpan = s_objectEnd - s_objectStart;
     s_vtableMemory = new MemMap(VtableArena);
     D3D_BUILD(KindDirect3D, "IDirect3D9", s_direct3D);
     D3D_BUILD(KindDevice, "IDirect3DDevice9", s_device);

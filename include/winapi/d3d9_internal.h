@@ -321,7 +321,24 @@ private:
 // Gives a host object its guest COM object (the vtable of its kind) and returns the guest address.
 x86::reg32 publish(WinApplication* app, Object* object);
 // The host object of a guest COM pointer; null for 0 or an unknown pointer (logged).
-Object* lookup(x86::reg32 guest);
+Object* lookupSlow(x86::reg32 guest);
+// The object table as lookup reads it inline (d3d9.cpp keeps these in step with its handle table).
+extern x86::reg32 g_objectStart, g_objectSpan;
+extern Object* const* g_objectTable;
+extern uint32_t g_objectCount;
+// Inline fast path (~7,000 calls per frame in a race, run fps1: 1.8 % of the game thread out of line).
+inline Object* lookup(x86::reg32 guest)
+{
+    if (guest - g_objectStart < g_objectSpan)
+    {
+        uint32_t handle;
+        memcpy(&handle, g_guestBase + guest + 4, 4);
+        if (handle < g_objectCount)
+            if (Object* const o = g_objectTable[handle])
+                return o;
+    }
+    return lookupSlow(guest);
+}
 // Builds the vtables and registers the methods, once.
 void initInterfaces(WinApplication* app);
 

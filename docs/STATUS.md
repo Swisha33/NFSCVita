@@ -1297,6 +1297,18 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         entry 1 each run and holds won races too, so the bot replays wins; the unwon ones are drift-type events
         (e.g. Lookout Point) it cannot win. No boss event reached. Next: a test-only "count as won" hook or a
         drift-capable bot, and pick only unwon entries.
+      **FPS pass (2026-12-01, non-PGO build, boot race + ai_drive, work/nfscvita_fps2.cfg, tools: work/fpsof.sh):**
+      - Run fps1 (sampler): mean frame 39.6 ms; game thread running time = guest code 62 %, our d3d9 / effect layer
+        21.5 % (~8 ms per frame), system libraries ~3 %. Render thread only ~6 ms per frame (core 1 mostly idle),
+        GPU 23 ms: still game-thread bound. Frame render 00699230 18.9 ms, mesh submit 00727230 10.9 ms (inclusive).
+        Slow frames (>= 55 ms, 5.6 %): streaming callbacks 006b68d0 -> 0079e670 / 006ad8f0 (+14 ms).
+      - EA's SNDlock 0x8cf74b / SNDunlock 0x8cf75d (critical section 0x00bc9a50): the mixer holds it ~2.6 s per
+        10 s (max 5.6 ms); the game thread waits ~600 ms per 10 s (~6 %). gxm_core2=off (command lists off the audio
+        core): 24.8 vs 24.0 fps, noise. audio_max_rate lower would shrink the holds (user's quality choice: 24 kHz).
+      - lookup() inline fast path (include/winapi/d3d9_internal.h, g_objectTable) and a direct-mapped slot cache in
+        FxEffect::literalIndex: runs fps4 / fps5 24.7 / 25.2 fps vs fps2 / fps3 24.0 / 24.8 (~+2 %).
+      - Next big lever: compute effect constants (applyFamily / setMatrices / carbonBlockStore / floatsOf, ~5-6 %
+        of the game thread) on the idle render thread from recorded raw parameters, as NFSUG2_VITA's d3d9_record.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank
