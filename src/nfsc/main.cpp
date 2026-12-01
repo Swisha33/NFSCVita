@@ -255,14 +255,47 @@ struct GuestCall
     }
 };
 
+// Setting bot_safehouse_s=N (development, for the test bot; default 0 = off): after N seconds of free roam without
+// the GPS, the game's own JumpToSafeHouse (0064b800, cdecl, no arguments: queues the jump event 006715d0(8, 0)), so
+// the bot gets back to the safehouse menu and the world map.
+void safehousePresent(GuestCall& g, x86::reg32 gps)
+{
+    static const uint64_t afterUs = uint64_t(std::max(0, pf::Config::getInt("bot_safehouse_s", 0))) * 1000000;
+    static uint64_t s_since = 0, s_lastJump = 0;
+    if (!afterUs)
+        return;
+    const uint64_t now = pf::ticksUs();
+    if (!s_roam || (gps && rc::ld32(gps + 0x6c)))
+    {
+        s_since = 0;
+        return;
+    }
+    if (!s_since)
+        s_since = now;
+    if (now - s_since < afterUs || now - s_lastJump < 60000000)
+        return;
+    s_lastJump = now;
+    s_since = 0;
+    pf::logInfo("bot_safehouse: %u s of free roam without the GPS: JumpToSafeHouse", unsigned(afterUs / 1000000));
+    g.call(0x0064b800, 0, {});
+}
+
 void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
 {
+    const x86::reg32 gps = rc::ld32(0x00a83e3c);
+    {
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+        GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+        safehousePresent(g, gps);
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+    }
     static pf::LazyBool on_setting;
     if (!on_setting.get("bot_warp_gps", false))
         return;
     static uint64_t s_last = 0;
     static unsigned s_warps = 0;
-    const x86::reg32 gps = rc::ld32(0x00a83e3c);
     if (!s_roam || !gps || !rc::ld32(gps + 0x6c) || s_warps >= 50 || pf::ticksUs() - s_last < 8000000)
         return;
     s_last = pf::ticksUs();
@@ -601,7 +634,10 @@ std::vector<BotRule> loadBotRules()
     return rules;
 }
 
-void feBotPresent(const std::string& control, unsigned flow, bool roam)
+// Rule keys: a substring of the package in control, "@N" (game flow N), "@roam", or "A/B": A in control while a
+// package containing B is also loaded (the hire question on the crew page: FeDialog/FeCrewManagement). The first
+// matching rule in fe_bot order wins.
+void feBotPresent(const std::string& control, const std::string& loaded, unsigned flow, bool roam)
 {
     static const std::vector<BotRule> rules = loadBotRules();
     if (rules.empty())
@@ -628,14 +664,31 @@ void feBotPresent(const std::string& control, unsigned flow, bool roam)
     for (size_t i = 0; i < rules.size() && match < 0; ++i)
     {
         const std::string& key = rules[i].screen;
-        if (key == "@roam" ? roam : key[0] == '@' ? key == flowKey : (!control.empty() && control.find(key) != std::string::npos))
+        const size_t slash = key.find('/');
+        const std::string inControl = slash == std::string::npos ? key : key.substr(0, slash);
+        if (key == "@roam" ? roam : key[0] == '@' ? key == flowKey
+                : (!control.empty() && control.find(inControl) != std::string::npos
+                   && (slash == std::string::npos || loaded.find(key.substr(slash + 1)) != std::string::npos)))
             match = int(i);
     }
     const std::string screen = match < 0 ? std::string() : (rules[match].screen[0] == '@' ? rules[match].screen : control);
+    // A key given more than once: its rules are used in turn on each new visit, the last one from then on (the crew
+    // page: "FeCrewManagement=cross" hires, then "FeCrewManagement=circle" leaves).
+    static int s_variant = -1;
+    static std::vector<unsigned> s_visits(rules.size(), 0);
     if (match != s_rule || screen != s_screen)
     {
         s_rule = match;
         s_screen = screen;
+        s_variant = match;
+        if (match >= 0)
+        {
+            std::vector<int> same;
+            for (size_t i = 0; i < rules.size(); ++i)
+                if (rules[i].screen == rules[match].screen)
+                    same.push_back(int(i));
+            s_variant = same[std::min<size_t>(s_visits[match]++, same.size() - 1)];
+        }
         s_step = 0;
         s_next = now + stepUs;      // let the screen settle first
         s_release = 0;
@@ -661,7 +714,7 @@ void feBotPresent(const std::string& control, unsigned flow, bool roam)
         pf::gxm::requestScreenshot();     // what the bot is about to answer (frame number in the log)
         pf::logInfo("fe_bot: screenshot of '%s' at frame %u", control.c_str(), unsigned(nfsc::g_presentedFrames));
     }
-    const std::vector<uint32_t>& steps = rules[match].steps;
+    const std::vector<uint32_t>& steps = rules[s_variant].steps;
     if (steps[s_step] & 0x80000000u)
     {
         pf::gxm::requestScreenshot();
@@ -731,7 +784,7 @@ void feLogPresent(win32::WinApplication* app)
             pf::logInfo("fe_bot: race parameters %08x", unsigned(race));
         }
         s_roam = word(0x00a99bbc) == 6 && control.empty() && !race;
-        feBotPresent(control, unsigned(word(0x00a99bbc)), s_roam);
+        feBotPresent(control, names, unsigned(word(0x00a99bbc)), s_roam);
     }
     win32::Gamepad::setPointerEnabled(menu || map);
     win32::Gamepad::setMapScreen(map);
