@@ -1273,6 +1273,26 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         every relaunch replays the boss, so the bot has to reach the next event in the same session. Free roam ->
         Start opens FePauseMain (carousel: "... PHOTO MODE OPTIONS"); "left cross" came back to free roam.
         Run k10 (mapping the carousel): the Vita stopped answering on FTP 1337 and 1338 mid-run (ping fine).
+      **Test bot, career loop (2026-12-01):** fe_bot keys "A/B" (A = package in control, B = among the loaded
+        packages, e.g. FeDialog/FeCrewManagement=shot down cross for the crew hire "No" default); a key listed
+        several times uses the next rule on each new visit (last one repeats). bot_warp_gps: in free roam with the
+        GPS on ([0xa83e3c], state +0x6c, target +0x40) the player is warped to the target with the steps of
+        WarpPlayerAndWingmanToMarker (streamer 0079a3e0 / 00764d40, pump 006b7890 while 007a7e80, record 006121e0 or
+        interface 0060cb50 on player+4 -> vfunc 0x7c, then 00612fe0); the GPS update 0043dc90 then fires
+        EGPSFinished. bot_safehouse_s=N: after N s of free roam with the GPS off, JumpToSafeHouse (0064b800) ->
+        FeMainMenu_Sub -> WorldMapMain -> next event. Run long1 (1 h, ATurbo save): 20 races, no crash, autosaves,
+        but the bot lost the Morgan Beach "Turbines" speedtrap every time (4th). bot_no_catchup clears race
+        attribute 0x10db04e6 (catch-up getter 0063ead0, direct calls only, so the byte is cleared once per race via
+        lookup 00463a80) and bot_nitrous keeps the player's tank [engine+0xf0] full (Mac port cheats.h). Neither
+        helped: "Turbines" is a DRIFT event (PTS, speed bonus bar); ai_drive drives clean lines and scores 0, the
+        opponents' scores are precalculated (script PrecalculateDriftOpponentScores). Tried and dropped: answering
+        "not AI" from the AI-control getter 004421b0 (vfunc +8, flag byte +0x10; the AI then stops driving) and
+        putting back mode 4 at +0x78 that the setter 004194b0 writes via 007ec0d0 (no change). So the bot skips such
+        events: on the world map Start opens FeWorldMapQuickList (Triangle = world view; Left/Right walk the 37
+        races), and step "NAMEv" presses NAME once per visit of the key so far, so
+        "WorldMapMain=start,FeWorldMapQuickList=shot rightv shot cross" picks the next race each time. Run long10
+        (40 min, work/nfscvita_long10.cfg): 9 races, 6 territory acquisitions, career 15 -> 18 %, cash 193,500 ->
+        302,300, no crash.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

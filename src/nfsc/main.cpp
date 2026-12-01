@@ -184,6 +184,36 @@ static void onExit()
 namespace
 {
 
+// Calls a guest function from a per-frame hook on a scratch stack below the current one (thiscall: ecx, cdecl or
+// stdcall: args), restoring the callee-saved registers.
+struct GuestCall
+{
+    win32::WinApplication* app;
+    x86::CPU& cpu;
+    x86::reg32 at;     // pushed arguments go below here
+    x86::reg32 call(x86::reg32 fn, x86::reg32 ecx, std::initializer_list<x86::reg32> args)
+    {
+        const x86::reg32 esp = cpu.esp, ebx = cpu.ebx, esi = cpu.esi, edi = cpu.edi, ebp = cpu.ebp;
+        cpu.esp = at;
+        for (auto it = args.end(); it != args.begin();)
+        {
+            cpu.esp -= 4;
+            app->getMemory<x86::reg32>(cpu.esp) = *--it;
+        }
+        cpu.esp -= 4;
+        app->getMemory<x86::reg32>(cpu.esp) = fn;
+        cpu.ecx = ecx;
+        app->dynamic_call(fn, cpu);
+        const x86::reg32 result = cpu.eax;
+        cpu.esp = esp;
+        cpu.ebx = ebx;
+        cpu.esi = esi;
+        cpu.edi = edi;
+        cpu.ebp = ebp;
+        return result;
+    }
+};
+
 // Setting ai_drive (from the Mac port's auto_drive, mods/core/nfsc/extras.h): the game's AI drives the player's car,
 // so test runs follow the same route and frame rates can be compared. Game_ForceAIControl 0065c2c0 (cdecl): its
 // argument picks the player (0 the first of the list [0xa9ff5c] / count [0xa9ff64], else the last), it finds the
@@ -227,34 +257,6 @@ void aiDrivePresent(win32::WinApplication* app, x86::CPU& cpu)
 // object +4 -> interface 0x403d30 (0060cb50) -> virtual +0x7c(&pos, &dir); then 00612fe0(&pos, &dir) on the record.
 bool s_roam = false;   // feLogPresent: "@roam" (free roam, no screen in control, no race)
 
-struct GuestCall
-{
-    win32::WinApplication* app;
-    x86::CPU& cpu;
-    x86::reg32 at;     // pushed arguments go below here
-    x86::reg32 call(x86::reg32 fn, x86::reg32 ecx, std::initializer_list<x86::reg32> args)
-    {
-        const x86::reg32 esp = cpu.esp, ebx = cpu.ebx, esi = cpu.esi, edi = cpu.edi, ebp = cpu.ebp;
-        cpu.esp = at;
-        for (auto it = args.end(); it != args.begin();)
-        {
-            cpu.esp -= 4;
-            app->getMemory<x86::reg32>(cpu.esp) = *--it;
-        }
-        cpu.esp -= 4;
-        app->getMemory<x86::reg32>(cpu.esp) = fn;
-        cpu.ecx = ecx;
-        app->dynamic_call(fn, cpu);
-        const x86::reg32 result = cpu.eax;
-        cpu.esp = esp;
-        cpu.ebx = ebx;
-        cpu.esi = esi;
-        cpu.edi = edi;
-        cpu.ebp = ebp;
-        return result;
-    }
-};
-
 // Setting bot_safehouse_s=N (development, for the test bot; default 0 = off): after N seconds of free roam without
 // the GPS, the game's own JumpToSafeHouse (0064b800, cdecl, no arguments: queues the jump event 006715d0(8, 0)), so
 // the bot gets back to the safehouse menu and the world map.
@@ -280,6 +282,30 @@ void safehousePresent(GuestCall& g, x86::reg32 gps)
     g.call(0x0064b800, 0, {});
 }
 
+// Setting bot_no_catchup (development, for the test bot; default off): GRaceParameters' catch-up getter 0063ead0
+// (called directly from 0040a838 and 006431a2) returns the byte of race attribute 0x10db04e6 that the lookup
+// 00463a80 (thiscall on [params + 8], args hash and 0) points to; a race without it reads the zero BSS default
+// 0x00a989d8. So once per race the byte is found the same way and cleared: no rubberbanding (Mac port cheats.h
+// no_catchup), which let the opponents beat the bot even at bot_opponent_power 0.5.
+void catchUpPresent(GuestCall& g)
+{
+    static pf::LazyBool on_setting;
+    if (!on_setting.get("bot_no_catchup", false))
+        return;
+    static x86::reg32 s_done = 0;
+    const x86::reg32 status = rc::ld32(0x00a98284);
+    const x86::reg32 race = status ? rc::ld32(status + 0x6a1c) : 0;
+    if (!race || race == s_done)
+        return;
+    s_done = race;
+    const x86::reg32 collection = rc::ld32(race + 8);
+    const x86::reg32 value = collection ? g.call(0x00463a80, collection, {0x10db04e6, 0}) : 0;
+    const unsigned before = value ? unsigned(uint8_t(g.app->getMemory<uint8_t>(value))) : 0u;
+    if (value && value != 0x00a989d8)
+        g.app->getMemory<uint8_t>(value) = 0;
+    pf::logInfo("bot_no_catchup: race %08x catch-up byte at %08x was %u", unsigned(race), unsigned(value), before);
+}
+
 void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
 {
     const x86::reg32 gps = rc::ld32(0x00a83e3c);
@@ -287,6 +313,7 @@ void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
         const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
         GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
         safehousePresent(g, gps);
+        catchUpPresent(g);
         cpu.eax = eax;
         cpu.ecx = ecx;
         cpu.edx = edx;
@@ -368,6 +395,7 @@ void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
 // infinite-nitrous branch: [[engine + 0x2c]]->vfunc 0x20 returns nonzero for a player.
 win32::MethodPtr s_engineUpdate = nullptr;
 float s_botPower = 1.0f, s_botOpponentPower = 1.0f;
+bool s_botNitrous = false;
 
 void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
 {
@@ -396,6 +424,8 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
                     double(s_botOpponentPower));
     }
     s_engineUpdate(app, cpu);
+    if (player && s_botNitrous)   // bot_nitrous: full tank [engine + 0xf0] (Mac port cheats.h infinite_nitrous)
+        app->getMemory<float>(engine + 0xf0) = 1.0f;
     const float k = player ? s_botPower : s_botOpponentPower;
     if (k != 1.0f && cpu.fpu.count > 0)
         cpu.fpu.st(0) = x86::Float(double(cpu.fpu.st(0)) * double(k));
@@ -405,7 +435,8 @@ void installBotPower(win32::WinApplication& app)
 {
     s_botPower = float(atof(pf::Config::getString("bot_power", "1")));
     s_botOpponentPower = float(atof(pf::Config::getString("bot_opponent_power", "1")));
-    if (s_botPower == 1.0f && s_botOpponentPower == 1.0f)
+    s_botNitrous = pf::Config::getString("bot_nitrous", "off") == std::string("on");
+    if (s_botPower == 1.0f && s_botOpponentPower == 1.0f && !s_botNitrous)
         return;
     s_engineUpdate = app.replaceMethod(0x006e3df0, &engineUpdate);
     if (!s_engineUpdate)
@@ -611,9 +642,14 @@ std::vector<BotRule> loadBotRules()
                 { "down", win32::controls::DpadDown }, { "left", win32::controls::DpadLeft },
                 { "right", win32::controls::DpadRight } };
             uint32_t mask = 0;
+            // "NAMEv": the button pressed once per visit of this key so far (1 on the first visit, 2 on the
+            // second...): the world map's quick list walks one race further each time ("FeWorldMapQuickList=rightv
+            // cross").
+            const bool perVisit = n.size() > 1 && n.back() == 'v' && n != "v";
+            const std::string base = perVisit ? n.substr(0, n.size() - 1) : n;
             for (const auto& e : names)
-                if (n == e.name)
-                    mask = win32::controls::bit(e.input);
+                if (base == e.name)
+                    mask = win32::controls::bit(e.input) | (perVisit ? 0x40000000u : 0u);
             if (n == "shot")
                 mask = 0x80000000u;     // a screenshot instead of a button
             // Left stick pushed fully: bits 24-27 = 1 + (stick index * 2 + negative).
@@ -676,6 +712,7 @@ void feBotPresent(const std::string& control, const std::string& loaded, unsigne
     // page: "FeCrewManagement=cross" hires, then "FeCrewManagement=circle" leaves).
     static int s_variant = -1;
     static std::vector<unsigned> s_visits(rules.size(), 0);
+    static std::vector<uint32_t> s_steps;   // the variant's steps, "NAMEv" expanded
     if (match != s_rule || screen != s_screen)
     {
         s_rule = match;
@@ -689,6 +726,11 @@ void feBotPresent(const std::string& control, const std::string& loaded, unsigne
                     same.push_back(int(i));
             s_variant = same[std::min<size_t>(s_visits[match]++, same.size() - 1)];
         }
+        s_steps.clear();
+        if (s_variant >= 0)
+            for (const uint32_t st : rules[s_variant].steps)
+                for (unsigned k = 0; k < ((st & 0x40000000u) ? s_visits[match] : 1u); ++k)
+                    s_steps.push_back(st & ~0x40000000u);
         s_step = 0;
         s_next = now + stepUs;      // let the screen settle first
         s_release = 0;
@@ -714,7 +756,9 @@ void feBotPresent(const std::string& control, const std::string& loaded, unsigne
         pf::gxm::requestScreenshot();     // what the bot is about to answer (frame number in the log)
         pf::logInfo("fe_bot: screenshot of '%s' at frame %u", control.c_str(), unsigned(nfsc::g_presentedFrames));
     }
-    const std::vector<uint32_t>& steps = rules[s_variant].steps;
+    const std::vector<uint32_t>& steps = s_steps;
+    if (steps.empty())
+        return;
     if (steps[s_step] & 0x80000000u)
     {
         pf::gxm::requestScreenshot();
