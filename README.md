@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.1.8, early pre-release.** The career (players have reached and beaten the first boss), races, free roam
+> **Version 0.1.9, early (experimental) pre-release.** The career (players have beaten the first boss and gone on), races, free roam
 > and police chases work. The game runs at about 28 fps in free roam at 500 MHz (target: 30) and there are known
 > issues. Expect bugs; save often.
 
@@ -151,7 +151,7 @@ Lines starting with `#` are comments.
 - Movies are skipped: the game's VP6 decoder is too slow on the Vita in this version.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Report crashes with the log, please.
-- The career has been played up to the first boss (Kenji); later parts are untested.
+- The career has been played up to just after the first boss (Kenji); later parts are untested.
 - No online play.
 - Only the one version 1.4 `NFSC.exe` above is supported.
 
