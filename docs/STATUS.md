@@ -1309,6 +1309,16 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         FxEffect::literalIndex: runs fps4 / fps5 24.7 / 25.2 fps vs fps2 / fps3 24.0 / 24.8 (~+2 %).
       - Next big lever: compute effect constants (applyFamily / setMatrices / carbonBlockStore / floatsOf, ~5-6 %
         of the game thread) on the idle render thread from recorded raw parameters, as NFSUG2_VITA's d3d9_record.
+      - Effect constants (d3dx9_fx.cpp, setting fx_store_cache, default on): every parameter write takes a version
+        (g_fxVersion; putFloat / putInt / SetValue / putMatrix's float4x4 copy / joinPool), and applyFamily's
+        FxEffect::paramStore skips a block slot that already holds that parameter at that version, else stores
+        straight from the parameter (no floatsOf temp). First build missed putMatrix's fast path: world and cars
+        black (shots_fps7), fixed. Run fps10 profile vs fps6: carbonBlockStore 1.87 -> 1.15 %, floatsOf 0.56 ->
+        0.14 %, applyFamily 1.15 -> 0.96 % (~1.1 % of the game thread); fps on / off 25.3 24.5 24.3 vs 23.0 24.6
+        23.5 (boot_race picks different routes: +-1 fps noise). The rest of the store is WorldViewProj, new per draw.
+      - Conclusion: moving the effect work to the render thread would not pay: CommitChanges already hands the
+        render thread deltas; what the game thread pays is copying, which the move keeps. The game thread is ~64 %
+        translated guest code (flat: 727230, 71e660, 79fa60, 729320, 5fcdc0 ~1-2 % each).
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

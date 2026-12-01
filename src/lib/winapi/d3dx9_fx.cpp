@@ -129,9 +129,14 @@ struct FxState
 // The value of a shared parameter, one per (pool, name), kept for the life of the process: every effect of the pool
 // reads and writes it in place. (Before run 96 each set was copied into every other effect of the pool: with ~28
 // effects that was ~5% of the game thread, plus the C library time under it.)
+// Every write of a parameter value takes the next number of this counter as the parameter's version (unique across
+// parameters and slots), so applyFamily can skip a constant whose source has not changed since it stored it.
+uint32_t g_fxVersion = 1;
+
 struct SharedSlot
 {
     std::vector<uint8_t> value;
+    uint32_t version = 0;
     Object* texture = nullptr;      // bound: one reference
 };
 
@@ -142,6 +147,7 @@ struct FxParam
     std::vector<FxState> sampler;
     std::vector<uint32_t> annotations;
     Object* texture = nullptr;      // set with SetTexture (bound: one reference); shared: slot->texture (tex())
+    uint32_t version = 0;           // own value's version (g_fxVersion); shared: slot->version (ver())
     bool shared = false;            // one value across the effects of a pool
     SharedSlot* slot = nullptr;     // shared parameters of an effect in a pool (joinPool)
     reg32 guestName = 0, guestSemantic = 0;
@@ -149,6 +155,8 @@ struct FxParam
     const std::vector<uint8_t>& v() const   { return slot ? slot->value : value; }
     Object*& tex()                          { return slot ? slot->texture : texture; }
     Object* tex() const                     { return slot ? slot->texture : texture; }
+    uint32_t ver() const                    { return slot ? slot->version : version; }
+    void changed()                          { (slot ? slot->version : version) = ++g_fxVersion; }
 };
 
 enum FxName : uint8_t { FxNameUnknown, FxNameOther, FxNameSky, FxNameWorldReflect, FxNameWorldPrelit };
@@ -570,6 +578,53 @@ public:
             memset(reinterpret_cast<uint8_t*>(out) + copied, 0, n * 4 - copied);
         return true;
     }
+    // A parameter's floats (zero-filled to n, as floatsOf) into slot of this effect's block, skipped when the slot
+    // already holds this parameter at this version (run fps6: floatsOf + carbonBlockStore + their compares were
+    // ~3 % of the game thread). Missing parameter: zeros when storeMissing, else nothing; returns whether it exists.
+    // Setting fx_store_cache (default on).
+    bool paramStore(Device* d, CarbonSlot slot, const char* name, uint32_t n, bool storeMissing = true)
+    {
+        static pf::LazyBool cache_setting;
+        const bool cache = cache_setting.get("fx_store_cache", true);
+        const int i = literalIndex(name);
+        StoreCache& c = m_storeCache[slot];
+        if (i < 0)
+        {
+            if (!storeMissing)
+                return false;
+            if (cache && c.param == -1 && c.n == n)
+                return false;
+            float zeros[352] = {};
+            carbonBlockStore(d, m_block, slot, zeros, n);
+            c = StoreCache{ -1, 0, n };
+            return false;
+        }
+        const FxParam& p = m_params[size_t(i)];
+        const uint32_t version = p.ver();
+        if (cache && c.param == i && c.version == version && c.n == n)
+            return true;
+        const std::vector<uint8_t>& v = p.v();
+        if (v.size() >= n * 4)
+            carbonBlockStore(d, m_block, slot, reinterpret_cast<const float*>(v.data()), n);
+        else
+        {
+            float out[352];
+            const uint32_t m = n < 352 ? n : 352;
+            memcpy(out, v.data(), v.size());
+            memset(reinterpret_cast<uint8_t*>(out) + v.size(), 0, m * 4 - v.size());
+            carbonBlockStore(d, m_block, slot, out, m);
+        }
+        c = StoreCache{ i, version, n };
+        return true;
+    }
+    // A computed value into slot: the slot no longer holds a parameter's value.
+    void plainStore(Device* d, CarbonSlot slot, const float* data, uint32_t n)
+    {
+        m_storeCache[slot].param = -3;
+        carbonBlockStore(d, m_block, slot, data, n);
+    }
+    struct StoreCache { int param = -3; uint32_t version = 0; uint32_t n = 0; };
+    StoreCache m_storeCache[CarbonSlotCount];
 
     std::vector<FxParam>        m_params;
     std::vector<FxParam>        m_annotations;
@@ -740,6 +795,7 @@ void FxEffect::joinPool()
         if (slot->value.size() != p.value.size())
             continue;       // same name, other type: keeps its own value
         p.slot = slot;
+        p.changed();
     }
 }
 
@@ -955,6 +1011,7 @@ void putFloat(FxParam& p, uint32_t i, float f)
 {
     if (i >= components(p))
         return;
+    p.changed();
     if (p.t.type == TypeFloat)
         memcpy(&p.v()[4 * i], &f, 4);
     else
@@ -968,6 +1025,7 @@ void putInt(FxParam& p, uint32_t i, int32_t n)
 {
     if (i >= components(p))
         return;
+    p.changed();
     if (p.t.type == TypeFloat)
     {
         const float f = float(n);
@@ -1030,6 +1088,7 @@ reg32 SetValue(FxEffect& fx, const x86::CPU& cpu)
         return D3D_OK;
     }
     const size_t n = std::min<size_t>(bytes, p->v().size());
+    p->changed();
     memcpy(p->v().data(), g_guestBase + data, n);
     fx.shareParam(*p);
     return D3D_OK;
@@ -1224,6 +1283,7 @@ void putMatrix(FxParam& p, uint32_t element, reg32 m, bool transpose)
     std::vector<uint8_t>& v = p.v();
     if (p.t.type == TypeFloat && rows == 4 && cols == 4 && 4 * size_t(base) + 64 <= v.size())
     {
+        p.changed();
         float* to = reinterpret_cast<float*>(&v[4 * size_t(base)]);
         if (!transpose)
             memcpy(to, g_guestBase + m, 64);
@@ -1530,12 +1590,9 @@ void applyFamily(FxEffect& fx, Device& device)
         return;
     }
     Device* d = &device;
-    const uint16_t id = fx.block();
     if (fx.family() == FamilyMask)
     {
-        float m[16];
-        fx.floatsOf("WorldViewProj", m, 16);
-        carbonBlockStore(d, id, CarbonWvp, m, 16);
+        fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon FE mask effect draws with cmask_v / cmask_f");
         return;
@@ -1548,20 +1605,16 @@ void applyFamily(FxEffect& fx, Device& device)
     fx.m_skyProcedural = kind == FxNameSky && fx.m_technique == 0 && carbonSky;
     if (fx.m_skyProcedural)
     {
-        float wvp[16], falloff[4], fog[4], pb[4], eye[4], time[4] = { 0, 0, 0, 0 };
-        fx.floatsOf("WorldViewProj", wvp, 16);
-        fx.floatsOf("cfSkyFogFalloff", falloff, 4);
-        fx.floatsOf("cvFogColour", fog, 4);
-        fx.floatsOf("cvVertexPowerBrightness", pb, 4);
+        float eye[4], time[4] = { 0, 0, 0, 0 };
+        fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        fx.paramStore(d, CarbonTextureOffset, "cfSkyFogFalloff", 4);
+        fx.paramStore(d, CarbonFragmentScale, "cvFogColour", 4);
+        fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4);
         fx.floatsOf("cvLocalEyePos", eye, 3);
         eye[3] = 1.0f;
         fx.floatsOf("cfTimeTicker", time, 1);
-        carbonBlockStore(d, id, CarbonWvp, wvp, 16);
-        carbonBlockStore(d, id, CarbonTextureOffset, falloff, 4);
-        carbonBlockStore(d, id, CarbonFragmentScale, fog, 4);
-        carbonBlockStore(d, id, CarbonPowerBrightness, pb, 4);
-        carbonBlockStore(d, id, CarbonLocalEyePos, eye, 4);
-        carbonBlockStore(d, id, CarbonDiffuseMin, time, 4);
+        fx.plainStore(d, CarbonLocalEyePos, eye, 4);
+        fx.plainStore(d, CarbonDiffuseMin, time, 4);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon sky technique 0 draws with csky_v / csky_f (setting carbon_sky)");
         return;
@@ -1581,10 +1634,10 @@ void applyFamily(FxEffect& fx, Device& device)
         if (kind == 2)
             return;
         const bool flare = kind == 1;
-        float wvp[16], worldView[16], offset[4] = { 0, 0, 0, 0 }, mode[4] = { 0, 0, 0, 0 };
+        float offset[4] = { 0, 0, 0, 0 }, mode[4] = { 0, 0, 0, 0 };
         float ambient[4] = { 1, 1, 1, 1 };
-        fx.floatsOf("WorldViewProj", wvp, 16);
-        fx.floatsOf("cmWorldView", worldView, 16);
+        fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        fx.paramStore(d, CarbonWorldView, "cmWorldView", 16);
         if (!flare)
         {
             fx.floatsOf("cvTextureOffset", offset, 4);
@@ -1596,30 +1649,21 @@ void applyFamily(FxEffect& fx, Device& device)
         }
         mode[0] = flare ? 1.0e9f : 0.65f;
         mode[1] = flare ? 1.0f : 2.0f;
-        carbonBlockStore(d, id, CarbonWvp, wvp, 16);
-        carbonBlockStore(d, id, CarbonWorldView, worldView, 16);
-        carbonBlockStore(d, id, CarbonTextureOffset, offset, 4);
-        carbonBlockStore(d, id, CarbonPowerBrightness, mode, 4);
-        carbonBlockStore(d, id, CarbonFragmentScale, ambient, 4);
+        fx.plainStore(d, CarbonTextureOffset, offset, 4);
+        fx.plainStore(d, CarbonPowerBrightness, mode, 4);
+        fx.plainStore(d, CarbonFragmentScale, ambient, 4);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon particles and flares draw with cparticle_v / cparticle_f (setting carbon_particles)");
         return;
     }
     if (fx.family() == FamilyUcap)
     {
-        float wvp[16], bones[256], pca[32];
-        fx.floatsOf("WorldViewProj", wvp, 16);
-        fx.floatsOf("camBlendMatrices", bones, 256);
-        carbonBlockStore(d, id, CarbonWvp, wvp, 16);
-        carbonBlockStore(d, id, CarbonBones, bones, 256);
+        fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        fx.paramStore(d, CarbonBones, "camBlendMatrices", 256);
         struct { const char* name; CarbonSlot slot; } const sets[] = {
             { "cavPcaWeightsX", CarbonPcaX }, { "cavPcaWeightsY", CarbonPcaY }, { "cavPcaWeightsZ", CarbonPcaZ } };
         for (const auto& s : sets)
-        {
-            memset(pca, 0, sizeof(pca));
-            fx.floatsOf(s.name, pca, 32);
-            carbonBlockStore(d, id, s.slot, pca, 32);
-        }
+            fx.paramStore(d, s.slot, s.name, 32);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon UCAP faces (IDI_UCAP_FX) draw with cucap_v / world_f (setting carbon_bones)");
         return;
@@ -1629,18 +1673,16 @@ void applyFamily(FxEffect& fx, Device& device)
         // IDI_WORLDBONE_FX: WorldViewProj and camBlendMatrices (16 matrices, rows as stored: worldbone_v's bone() is
         // the vs's dp4 against the blended matrix). Colour 0.5 (harmonic[0] = 0.5, diffuse min 1 with alpha 0.5,
         // range 0) so world_f's texture * colour * 2 gives the texture: what technique 1 (ps_1_1: mov r0, t0) draws.
-        float wvp[16], bones[256], eye[4] = { 0, 0, 0, 1 }, harmonic[40] = {};
+        float eye[4] = { 0, 0, 0, 1 }, harmonic[40] = {};
         const float min[4] = { 1.0f, 1.0f, 1.0f, 0.5f }, range[4] = { 0, 0, 0, 0 };
         harmonic[0] = harmonic[1] = harmonic[2] = harmonic[3] = 0.5f;
-        fx.floatsOf("WorldViewProj", wvp, 16);
-        fx.floatsOf("camBlendMatrices", bones, 256);
+        fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        fx.paramStore(d, CarbonBones, "camBlendMatrices", 256);
         fx.floatsOf("cvLocalEyePos", eye, 3);
-        carbonBlockStore(d, id, CarbonWvp, wvp, 16);
-        carbonBlockStore(d, id, CarbonBones, bones, 256);
-        carbonBlockStore(d, id, CarbonLocalEyePos, eye, 4);
-        carbonBlockStore(d, id, CarbonHarmonic, harmonic, 40);
-        carbonBlockStore(d, id, CarbonPowerBrightness, min, 4);     // PDiffuseMin
-        carbonBlockStore(d, id, CarbonFragmentScale, range, 4);     // PDiffuseRange
+        fx.plainStore(d, CarbonLocalEyePos, eye, 4);
+        fx.plainStore(d, CarbonHarmonic, harmonic, 40);
+        fx.plainStore(d, CarbonPowerBrightness, min, 4);     // PDiffuseMin
+        fx.plainStore(d, CarbonFragmentScale, range, 4);     // PDiffuseRange
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon skinned meshes (IDI_WORLDBONE_FX) draw with worldbone_v / world_f (setting carbon_bones)");
         return;
@@ -1664,7 +1706,6 @@ void applyFamily(FxEffect& fx, Device& device)
             else
                 fx.m_diffuseStage = uint8_t(pass.diffuseStage);
         }
-        float m[40];
         struct { const char* name; CarbonSlot slot; uint32_t n; } const params[] = {
             { "WorldViewProj", CarbonWvp, 16 }, { "cavHarmonicCoeff", CarbonHarmonic, 40 },
             { "cvLocalEyePos", CarbonLocalEyePos, 4 }, { "cvDiffuseMin", CarbonDiffuseMin, 4 },
@@ -1672,18 +1713,15 @@ void applyFamily(FxEffect& fx, Device& device)
             { "cvClampAndScales", CarbonClampAndScales, 4 }, { "cvVinylScales", CarbonVinylScales, 4 },
             { "cvFlakes", CarbonTextureOffset, 4 } };
         for (const auto& p : params)
-        {
-            fx.floatsOf(p.name, m, p.n);
-            carbonBlockStore(d, id, p.slot, m, p.n);
-        }
+            fx.paramStore(d, p.slot, p.name, p.n);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon car effect draws with ccar_v / ccar_f");
         return;
     }
-    float wvp[16], offset[4], pb[4], scale[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-    fx.floatsOf("WorldViewProj", wvp, 16);
-    fx.floatsOf("cvTextureOffset", offset, 4);
-    if (!fx.floatsOf("cvVertexPowerBrightness", pb, 4))
+    float offset[4] = {}, pb[4], scale[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+    fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+    fx.paramStore(d, CarbonTextureOffset, "cvTextureOffset", 4);
+    if (!fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4, false))
     {
         // IDI_WORLDREFLECT_FX (vs_3_0): pow(colour, 1.3) * 2; IDI_WORLDPRELIT_FX: colour, then mul_x2.
         const bool reflect = kind == FxNameWorldReflect;
@@ -1698,6 +1736,7 @@ void applyFamily(FxEffect& fx, Device& device)
             pb[2] = 1.0f;
             pb[3] = 0.5f;
         }
+        fx.plainStore(d, CarbonPowerBrightness, pb, 4);
     }
     // Setting debug_texoffset (diagnostic): every 2000 world commits, how many had a nonzero cvTextureOffset and
     // the last such value with its effect / technique (sliding road and building textures after a camera change).
@@ -1705,6 +1744,7 @@ void applyFamily(FxEffect& fx, Device& device)
     const bool s_debugOffset = s_debugOffset_setting.get("debug_texoffset", false);
     if (s_debugOffset)
     {
+        fx.floatsOf("cvTextureOffset", offset, 4);
         static uint32_t s_commits = 0, s_nonzero = 0;
         static float s_last[4] = {};
         static const char* s_lastName = "";
@@ -1725,10 +1765,7 @@ void applyFamily(FxEffect& fx, Device& device)
             s_commits = s_nonzero = 0;
         }
     }
-    carbonBlockStore(d, id, CarbonWvp, wvp, 16);
-    carbonBlockStore(d, id, CarbonTextureOffset, offset, 4);
-    carbonBlockStore(d, id, CarbonPowerBrightness, pb, 4);
-    carbonBlockStore(d, id, CarbonFragmentScale, scale, 4);
+    fx.plainStore(d, CarbonFragmentScale, scale, 4);
     // The projected headlight: the techniques the Vita preset selects (IDI_WORLD_FX / IDI_WORLDNORMALMAP_FX 3,
     // IDI_WORLDREFLECT_FX 5) add HEADLIGHT_SAMPLER_OLD (stage 1, projected by cmHeadlight1WVP) times
     // HEADLIGHT_CLIP_SAMPLER (stage 2) times headlight_colour_scale.x; cworldhl programs while the pass has them.
@@ -1747,21 +1784,20 @@ void applyFamily(FxEffect& fx, Device& device)
         else
             projects = pass.headlight != 0;
     }
-    if (projects && fx.floatsOf("cmHeadlight1WVP", headlightWvp, 16))
+    if (projects && fx.paramStore(d, CarbonHeadlightWvp, "cmHeadlight1WVP", 16, false))
     {
         fx.floatsOf("headlight_colour_scale", headlight, 4);
-        carbonBlockStore(d, id, CarbonHeadlightWvp, headlightWvp, 16);
         static uint32_t s_commits = 0;
         static pf::LazyInt s_every_setting;
         const uint32_t s_every = uint32_t(s_every_setting.get("debug_headlight", 0));
-        if (s_commits++ == 0 || (s_every && s_commits % s_every == 0))
+        if ((s_commits++ == 0 || (s_every && s_commits % s_every == 0)) && fx.floatsOf("cmHeadlight1WVP", headlightWvp, 16))
             pf::logInfo("d3dx9: headlight (%s t%u): colour scale %g, projection row 0 (%.3f %.3f %.3f %.3f)",
                         fx.name().c_str(), unsigned(fx.m_technique), double(headlight[0]), double(headlightWvp[0]),
                         double(headlightWvp[1]), double(headlightWvp[2]), double(headlightWvp[3]));
     }
     else
         headlight[0] = 0.0f;
-    carbonBlockStore(d, id, CarbonHeadlight, headlight, 4);
+    fx.plainStore(d, CarbonHeadlight, headlight, 4);
     device.setEffectPass(&fx);
     D3D_LOG_ONCE("d3dx9: Carbon world effects draw with cworld_v / cworld_f (setting carbon_shaders)");
 }
