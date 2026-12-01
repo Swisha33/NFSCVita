@@ -1,17 +1,16 @@
 # Release notes
 
-## v0.1.9 (experimental pre-release)
+## v0.1.9 (pre-release)
 
-A fix for the black screen after the first boss race. **Experimental:** the fix was tested on a Vita, but this
-exact release build was not (the test Vita was off); if it misbehaves, go back to v0.1.8 and please report it. Install the new `NFSCVita.vpk` over the old one; your game
+A fix for the black screen after the first boss race. Install the new `NFSCVita.vpk` over the old one; your game
 files and saves stay.
 
 ### Fixed
 - **Black screen after beating Kenji, again** (#9, still happening in v0.1.8): after the race the game waits for a
   file read that runs on one of its helper threads. v0.1.8 let that thread run only while it still had a job
   waiting; once it took the read, it needed one more turn to finish it and never got it. The waiting loop now lets
-  it run on every pass. Tested with the reporter's save: the game now reaches the bonus cards after the race every
-  time.
+  it run on every pass. Tested with the reporter's save, also with this release build: the game now reaches the bonus cards
+  and free roam after the race every time.
 
 ### Known issues
 - The career is tested up to just after the first boss; please report anything that stops you later on, with

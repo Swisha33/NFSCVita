@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.1.9, early (experimental) pre-release.** The career (players have beaten the first boss and gone on), races, free roam
+> **Version 0.1.9, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
 > and police chases work. The game runs at about 28 fps in free roam at 500 MHz (target: 30) and there are known
 > issues. Expect bugs; save often.
 
