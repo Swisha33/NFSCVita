@@ -1319,6 +1319,18 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
       - Conclusion: moving the effect work to the render thread would not pay: CommitChanges already hands the
         render thread deltas; what the game thread pays is copying, which the move keeps. The game thread is ~64 %
         translated guest code (flat: 727230, 71e660, 79fa60, 729320, 5fcdc0 ~1-2 % each).
+      - Other ports checked again (GitHub, 2026-12-01; refs/NFSUG2_VITA pulled to v0.9.3 5cf42dc): every UG2
+        recompiler pass we can use is already on (--promote-stack-slots --fold-rdata --float-align --inline-ftol2
+        --pure-natives --native-writes; --separate-stack broke Carbon). Left in UG2, by size:
+        (1) v0.8.5 "~20 %": native draw-queue flush 0x5cf420 whose draw lists run on another core in their own
+        x86::CPU context, recorded into a bridge "segment" (src/ug2/native/sub_5cf420.cpp 1,346 lines, flush_context,
+        unload fences): for Carbon a rewrite of the main view / mesh submit (0072e5b0 / 00727230, ~16 ms per frame).
+        (2) audio_mixer_split (src/ug2/audio_split.cpp): voice render outside the SND mutex, other threads gated in
+        the SND functions touching render state; needs UG2's native mixer loop and ~30 EA SND addresses mapped to
+        Carbon; our SND wait is ~6 %. (3) d3d_fast_layer (ff17d8e): scene / read-mark / layout caches in
+        Device::draw, ~0.3 % for us (draw is 1.4 %), needs a texture-write epoch: not taken. Half-precision shaders
+        (UG1 / UG2): GPU-side, we are CPU-bound. UG1VITA 1.0.2, Android 0.1.13 (log spam, core pinning), nfsmw-vita
+        1.6.4 (PS2 port, native renderer): nothing directly applicable.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank
