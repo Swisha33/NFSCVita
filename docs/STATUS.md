@@ -1347,6 +1347,12 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         (record hashes at submit vs run) found 0 changes, not seen again in 95 shots: cause unproven. Left: ~500
         drains per 10 s (~1.5 s: context waits in submitAsync, BeginScene, oversized Unlock fallback); PGO profile
         must be re-recorded (regeneration).
+      - Defaults on (2026-12-02): d3d_defer=thread, flush_offload=async, present_queued=on, flush_contexts=4,
+        defer_bound_only=on without cfg keys (boot race check work/vita_def1.log: 30 fps cap held). PGO re-recorded
+        with work/pgo_record.sh async1 (3 runs clean) -> work/pgo_async1.profdata, build-release-clangpgo. Career
+        soak psoak1 (PGO, same save, 20 min, 4 races, no crash, 61 shots clean); in-world fps (perf windows with
+        >= 400 calls): baseline bsoak1 22.6, asoak5 (non-PGO) 23.7, psoak1 (PGO) 26.2; work/fpsof.sh (after frame
+        3000): 23.4 / 24.3 / 26.5. Release builds now use -PgoUse work\pgo_async1.profdata.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

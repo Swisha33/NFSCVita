@@ -1235,7 +1235,7 @@ void configureDeferral(DeferMode mode, bool frame, int core, int priority)
         return;
     d.mode = mode;
     d.frameScope = frame;
-    d.ignoreBoundOnly = pf::Config::getBool("defer_bound_only", false);
+    d.ignoreBoundOnly = pf::Config::getBool("defer_bound_only", true);
     d.core = core;
     d.priority = priority;
     if (mode != DeferOff)

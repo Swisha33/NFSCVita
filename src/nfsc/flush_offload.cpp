@@ -599,7 +599,7 @@ void startAsync(win32::WinApplication& app)
 {
     Async* a = new Async();
     a->app = &app;
-    a->count = uint32_t(std::min(std::max(pf::Config::getInt("flush_contexts", 2), 1), int(MaxContexts)));
+    a->count = uint32_t(std::min(std::max(pf::Config::getInt("flush_contexts", 4), 1), int(MaxContexts)));
     s_check = pf::Config::getBool("flush_check", false);
     // Group spans and the context layout.
     reg32 lo[reloc::GroupCount], hi[reloc::GroupCount];
@@ -835,7 +835,7 @@ void flushOffloadPresent(win32::WinApplication* app)
 void installFlushOffload(win32::WinApplication& app)
 {
     s_timing = pf::Config::getBool("flush_timing", false);
-    const std::string mode = pf::Config::getString("d3d_defer", "off");
+    const std::string mode = pf::Config::getString("d3d_defer", "thread");
     if (mode == "thread" || mode == "inline" || mode == "on")
     {
         namespace br = win32::d3d9::bridge;
@@ -844,7 +844,7 @@ void installFlushOffload(win32::WinApplication& app)
                               pf::Thread::PriorityHigh + 6);
         // present_queued=on: Present is queued too (its hook runs on the game thread at once), so the game thread
         // starts the next frame while the queue thread finishes this one.
-        br::setPresentAtOnce(!pf::Config::getBool("present_queued", false));
+        br::setPresentAtOnce(!pf::Config::getBool("present_queued", true));
         s_defer = true;
         pf::logInfo("d3d_defer: %s mode, queue thread on core %d", mode.c_str(), core);
     }
@@ -855,7 +855,7 @@ void installFlushOffload(win32::WinApplication& app)
         s_probe = new Probe();
         win32::d3d9::bridge::g_gateHook = &probeGate;
     }
-    const std::string offload = pf::Config::getString("flush_offload", "off");
+    const std::string offload = pf::Config::getString("flush_offload", "async");
     s_on = offload == "on" || offload == "sync";
     if (offload == "async")
     {
