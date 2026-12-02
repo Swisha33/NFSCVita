@@ -111,6 +111,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/load_trace.cpp
   src/nfsc/native_math.cpp
   src/nfsc/frame_natives.cpp
+  src/nfsc/flush_offload.cpp
   src/nfsc/pad.cpp
   src/nfsc/texturepacks.cpp
   src/nfsc/widescreen.cpp

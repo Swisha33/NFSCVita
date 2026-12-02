@@ -151,6 +151,8 @@ namespace nfsc
 {
 void installTexturePackFix(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
+void installFlushOffload(win32::WinApplication& app);
+void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
 void installPad();
 void padPresent(win32::WinApplication* app, x86::CPU& cpu);
@@ -941,6 +943,7 @@ void frameMarkPresent()
 // Per Present: the pad layout (pad.cpp), car_reflections, pool_fill, sim_hz, debug_poke, pool_log, then ai_drive.
 void framePresent(win32::WinApplication* app, x86::CPU& cpu)
 {
+    nfsc::flushOffloadPresent(app);
     ++nfsc::g_presentedFrames;
     frameMarkPresent();
     nfsc::padPresent(app, cpu);
@@ -1194,6 +1197,8 @@ int main(int, char**)
         nfsc::installTexturePackFix(app);
         // The EA audio thread runs in parallel with the game, as on PC (audio_thread.cpp).
         nfsc::installUnlockedAudio(app);
+        // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
+        nfsc::installFlushOffload(app);
         installBotPower(app);
         // Setting audio_thread_core: the core of the EA audio thread (0x008a800c). "audio" (default, core 2: SceAudioOut
         // mixer and timer service), "helper" (core 3 with CapUnlocker, shared with the other guest threads, io, a job

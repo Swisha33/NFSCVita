@@ -370,6 +370,7 @@ void noteMethod(WinApplication* app, x86::CPU& cpu);
 template< MethodPtr M >
 void drained(WinApplication* app, x86::CPU& cpu)
 {
+    bridge::gate(cpu);
     noteMethod(app, cpu);
     bridge::drain(cpu.ip);
     M(app, cpu);

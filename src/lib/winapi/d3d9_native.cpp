@@ -3,6 +3,7 @@
 
 #include <winapi/d3d9_native.h>
 #include <winapi/d3d9_internal.h>
+#include <lib/memmap.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
@@ -17,6 +18,8 @@ namespace win32 { namespace d3d9 { namespace bridge
 {
 
 bool g_deferPending = false;
+reg32 g_deferOwnerFs = 0;
+GateHook g_gateHook = nullptr;
 
 namespace
 {
@@ -271,6 +274,7 @@ enum : uint8_t
     OpPassDraw,             // effect, pass, then the DrawIndexedPrimitive words
     OpCalls,                // CallGroup entries
     OpFpscr,                // the FPSCR the following calls run with
+    OpGuestCall,            // method, self, argument count | blob argument << 8 | blob words << 16, arguments, blob
     OpWrap,                 // the next record is at the start of the ring
     OpCount
 };
@@ -310,6 +314,7 @@ const char* opName(uint32_t op)
     case OpPresent:              return "Present";
     case OpPassDraw:             return "Effect::Pass + DrawIndexedPrimitive";
     case OpCalls:                return "call group";
+    case OpGuestCall:            return "guest call";
     default:                     return methodName(uint8_t(op));
     }
 }
@@ -362,7 +367,9 @@ struct Deferral
     pf::Thread* thread = nullptr;
     std::atomic<int> threadId{0};
     bool runningInline = false;
-    x86::CPU runCpu;                    // passed to the queued methods, not read by them
+    x86::CPU runCpu;                    // passed to the queued methods, not read by them; guest calls' stack
+    win32::MemMap* scratch = nullptr;   // guest stack of the queued guest calls (OpGuestCall)
+    bool presentAtOnce = false;         // Present runs on the game thread (its hook does game work)
 
     uint32_t* last = nullptr;           // the payload, its words and the operation of the last record put
     uint32_t lastWords = 0;
@@ -845,6 +852,27 @@ uint32_t runRecord(const uint32_t* p)
         if (readFpscr() != w[0])
             writeFpscr(w[0]);
         break;
+    case OpGuestCall:
+    {
+        // The arguments and the blob on the scratch stack, as the guest pushed them: return address, self, args.
+        const uint32_t n = w[2] & 0xff, blobArg = (w[2] >> 8) & 0xff, blobWords = w[2] >> 16;
+        const reg32 top = d.scratch->getBlockStart() + d.scratch->getBlockSize();
+        const reg32 sp = (top - 4 * (2 + n + blobWords)) & ~15u;
+        reg32* stack = &app->getMemory<reg32>(sp);
+        stack[0] = 0;
+        stack[1] = w[1];
+        memcpy(stack + 2, w + 3, size_t(n) * 4);
+        if (blobArg < n)
+        {
+            memcpy(stack + 2 + n, w + 3 + n, size_t(blobWords) * 4);
+            if (stack[2 + blobArg])
+                stack[2 + blobArg] = sp + 4 * (2 + n);
+        }
+        cpu.esp = sp;
+        reinterpret_cast<MethodPtr>(uintptr_t(w[0]))(app, cpu);
+        h = HRESULT(cpu.eax);
+        break;
+    }
     default:
         pf::fatal("flush_async: queue record 0x%08x", unsigned(p[0]));
     }
@@ -1198,6 +1226,7 @@ bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
     }
     d.owned = true;
     d.ownerFs = cpu.efs;
+    g_deferOwnerFs = cpu.efs;
     d.inWindow = true;
     ++d.stats.windows;
     return true;
@@ -1209,7 +1238,10 @@ void deferEnd()
     publish();
     d.inWindow = false;
     if (!d.frameScope)
+    {
         d.owned = false;
+        g_deferOwnerFs = 0;
+    }
 }
 
 void afterDirect()
@@ -1223,6 +1255,7 @@ void deviceGone(const Device* device)
     if (device != d.device)
         return;
     d.owned = false;
+    g_deferOwnerFs = 0;
     d.inWindow = false;
     d.device = nullptr;
     d.deviceGuest = 0;
@@ -1299,6 +1332,31 @@ const char* drainSiteName(reg32 address)
         return "others";
     const char* name = s_app ? s_app->getMethodName(address) : nullptr;
     return name ? name : "?";
+}
+
+void queueGuestCall(void (*method)(WinApplication*, x86::CPU&), reg32 self, const reg32* args, uint32_t count, uint32_t blobArg,
+                    const void* blob, uint32_t blobBytes)
+{
+    Deferral& d = s_defer;
+    if (!d.scratch)
+        d.scratch = new win32::MemMap(64 * 1024, win32::MemMap::Low);
+    const uint32_t blobWords = blobArg < count ? (blobBytes + 3) / 4 : 0;
+    uint32_t* w = put(OpGuestCall, 3 + count + blobWords);
+    w[0] = uint32_t(reinterpret_cast<uintptr_t>(method));
+    w[1] = self;
+    w[2] = count | (blobArg & 0xff) << 8 | blobWords << 16;
+    copyWords(w + 3, args, count);
+    if (blobWords)
+    {
+        w[3 + count + blobWords - 1] = 0;
+        memcpy(w + 3 + count, blob, blobBytes);
+    }
+    w[3 + count + blobWords] = D3D_OK;
+}
+
+void setPresentAtOnce(bool atOnce)
+{
+    s_defer.presentAtOnce = atOnce;
 }
 
 bool onQueueThread()
@@ -1671,7 +1729,7 @@ HRESULT drawFrameVertices(WinApplication* app, x86::CPU& cpu, reg32 guest, DWORD
 HRESULT present(WinApplication* app, x86::CPU& cpu, reg32 guest, const void* source, const void* dest, reg32 window,
                 reg32 dirtyRegion)
 {
-    if (deferringDraw(cpu, guest))
+    if (deferringDraw(cpu, guest) && !s_defer.presentAtOnce)
     {
         Texture::trimKept();
         uint32_t* w = put(OpPresent, 5);

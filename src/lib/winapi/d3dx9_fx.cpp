@@ -631,6 +631,7 @@ public:
     std::vector<FxTechnique>    m_techniques;
     std::map<uint32_t, FxObject> m_objects;
     uint32_t                    m_technique = 0;
+    uint32_t                    m_queuedTechnique = 0;  // m_technique once the queued calls ran (game thread)
     uint32_t                    m_pass = 0xffffffff;
     bool                        m_begun = false;
     reg32                       m_guestCreator = 0;
@@ -1419,6 +1420,9 @@ reg32 SetTechnique(FxEffect& fx, const x86::CPU& cpu)
     const int ucap = ucap_setting.get("ucap_technique", 2);
     if (fx.family() == FamilyUcap && ucap >= 0 && uint32_t(ucap) < fx.m_techniques.size())
         fx.m_technique = uint32_t(ucap);
+    // A queued SetTechnique ran: the game thread noted it when it queued the call (deferCall).
+    if (!bridge::onQueueThread())
+        fx.m_queuedTechnique = fx.m_technique;
     return D3D_OK;
 }
 
@@ -2063,11 +2067,148 @@ const FxEntry s_entries[] = {
 const uint32_t EntryCount = sizeof(s_entries) / sizeof(s_entries[0]);
 static_assert(sizeof(s_entries) / sizeof(s_entries[0]) == 76, "ID3DXEffect of d3dx9_30: 79 slots with IUnknown");
 
+// Calls that can wait on the Direct3D queue (bridge::queueGuestCall): what their arguments point at.
+enum DeferKind : uint8_t
+{
+    DeferNo,            // runs at once after a drain
+    DeferAtOnce,        // reads only what the effect was created with: runs at once without a drain
+    DeferValues,        // handle and values
+    DeferTechnique,     // SetTechnique: notes the technique for Begin
+    DeferBegin,         // Begin: stores the pass count now
+    DeferPlain,         // no handle (BeginPass, CommitChanges, EndPass, End)
+    Defer16,            // handle, pointer to 16 bytes
+    Defer64,            // handle, pointer to 64 bytes
+    DeferN4,            // handle, pointer, count of 4-byte elements
+    DeferN16,
+    DeferN64,
+    DeferBytes          // handle, pointer, byte count
+};
+DeferKind s_deferKind[EntryCount] = {};
+bool s_deferInit = false;
+
+void initDeferKinds()
+{
+    static const struct { const char* name; DeferKind kind; } kinds[] = {
+        { "SetValue", DeferBytes }, { "SetBool", DeferValues }, { "SetBoolArray", DeferN4 }, { "SetInt", DeferValues },
+        { "SetIntArray", DeferN4 }, { "SetFloat", DeferValues }, { "SetFloatArray", DeferN4 },
+        { "SetVector", Defer16 }, { "SetVectorArray", DeferN16 }, { "SetMatrix", Defer64 },
+        { "SetMatrixArray", DeferN64 }, { "SetMatrixTranspose", Defer64 }, { "SetMatrixTransposeArray", DeferN64 },
+        { "SetTexture", DeferValues }, { "SetTechnique", DeferTechnique }, { "Begin", DeferBegin },
+        { "BeginPass", DeferPlain }, { "CommitChanges", DeferPlain }, { "EndPass", DeferPlain }, { "End", DeferPlain },
+        { "GetTechnique", DeferAtOnce },
+    };
+    for (uint32_t i = 0; i < EntryCount; ++i)
+        for (const auto& k : kinds)
+            if (!strcmp(s_entries[i].name, k.name) && s_entries[i].method)
+                s_deferKind[i] = k.kind;
+    s_deferInit = true;
+}
+
+// A handle the queue can resolve later: a tag, or a name in the executable's image (not on a stack).
+inline bool queueableHandle(reg32 h)
+{
+    return (h & 0xF0000000) == 0xF0000000 || h < 0x10000 || (h >= 0x00400000 && h < 0x00c2c000);
+}
+
+// Entry I without the queue check (the queue thread's run of a queued call).
+template< uint32_t I >
+void callDirect(WinApplication* app, x86::CPU& cpu)
+{
+    RC_USE(app);
+    const FxEntry& e = s_entries[I];
+    FxEffect* fx = self(cpu);
+    cpu.eax = fx ? e.method(*fx, cpu) : reg32(D3DERR_INVALIDCALL);
+    cpu.esp += 4 + 4 * e.args;
+}
+
+// Queues entry I when the calls of cpu wait on the queue and the call can; false: it runs at once.
+template< uint32_t I >
+bool deferCall(x86::CPU& cpu)
+{
+    const FxEntry& e = s_entries[I];
+    const DeferKind kind = s_deferKind[I];
+    if (kind == DeferNo)
+        return false;
+    if (kind == DeferAtOnce)
+    {
+        callDirect< I >(nullptr, cpu);
+        return true;
+    }
+    FxEffect* fx = self(cpu);
+    if (!fx)
+        return false;
+    const uint32_t count = e.args - 1;
+    reg32 args[4] = {};
+    for (uint32_t i = 0; i < count && i < 4; ++i)
+        args[i] = arg(cpu, 1 + i);
+    uint32_t blobArg = 0xff, blobBytes = 0;
+    switch (kind)
+    {
+    case DeferBegin:
+    {
+        const uint32_t t = fx->m_queuedTechnique;
+        const uint32_t passes = t < fx->m_techniques.size() ? uint32_t(fx->m_techniques[t].passes.size()) : 0;
+        if (args[0])
+            st(args[0], passes);
+        args[0] = 0;
+        break;
+    }
+    case DeferPlain:
+        break;
+    case DeferTechnique:
+    {
+        if (!queueableHandle(args[0]))
+            return false;
+        const int t = fx->technique(args[0]);
+        if (t < 0)
+            return false;
+        fx->m_queuedTechnique = uint32_t(t);
+        static pf::LazyInt ucap_setting;
+        const int ucap = ucap_setting.get("ucap_technique", 2);
+        if (fx->family() == FamilyUcap && ucap >= 0 && uint32_t(ucap) < fx->m_techniques.size())
+            fx->m_queuedTechnique = uint32_t(ucap);
+        break;
+    }
+    default:
+        if (!queueableHandle(args[0]))
+            return false;
+        switch (kind)
+        {
+        case Defer16:   blobBytes = 16; break;
+        case Defer64:   blobBytes = 64; break;
+        case DeferN4:   blobBytes = 4 * args[2]; break;
+        case DeferN16:  blobBytes = 16 * args[2]; break;
+        case DeferN64:  blobBytes = 64 * args[2]; break;
+        case DeferBytes: blobBytes = args[2]; break;
+        default: break;
+        }
+        if (kind != DeferValues)
+        {
+            if (blobBytes > 16384)
+                return false;
+            blobArg = 1;
+        }
+        break;
+    }
+    bridge::queueGuestCall(&callDirect< I >, arg(cpu, 0), args, count, blobArg,
+                           blobArg < count && args[1] ? g_guestBase + args[1] : nullptr, args[1] ? blobBytes : 0);
+    cpu.eax = D3D_OK;
+    cpu.esp += 4 + 4 * e.args;
+    return true;
+}
+
 // The guest-callable method of entry I: stdcall, pops the return address and its arguments.
 template< uint32_t I >
 void call(WinApplication* app, x86::CPU& cpu)
 {
     RC_USE(app);
+    bridge::gate(cpu);
+    if (__builtin_expect(bridge::g_deferPending || bridge::deferringGuestCall(cpu.efs), 0))
+    {
+        if (bridge::deferringGuestCall(cpu.efs) && deferCall< I >(cpu))
+            return;
+        bridge::drain();
+    }
     const FxEntry& e = s_entries[I];
     FxEffect* fx = self(cpu);
     if (!fx)
@@ -2104,6 +2245,7 @@ void buildTable(WinApplication* app, Indices< I... >)
 
 void initFxInterfaces(WinApplication* app)
 {
+    initDeferKinds();
     s_fxApp = app;
     s_fxCommitLight = pf::Config::getBool("fx_commit_light", true);
     buildTable(app, MakeIndices< EntryCount >::type());

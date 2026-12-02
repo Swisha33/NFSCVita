@@ -59,7 +59,8 @@ NO_RETURN = []
 NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
                     0x71B780, 0x5D5280, 0x750B30, 0x6A83A0,
                     0x6997A0, 0x6B68D0, 0x7D7440, 0x7E6E00, 0x7E4B30,  # load_trace.cpp (diagnostic)
-                    0x72E460, 0x46CEC0]  # frame_natives.cpp
+                    0x72E460, 0x46CEC0,  # frame_natives.cpp
+                    0x727230]  # flush_offload.cpp
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

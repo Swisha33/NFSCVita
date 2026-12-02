@@ -355,6 +355,29 @@ inline void drain(reg32 site = 0)
     if (__builtin_expect(g_deferPending, 0))
         drainSlow(site);
 }
+// Hook run before every Direct3D and effect method a guest calls (flush offload: the game thread waits there for a
+// flush running on another thread); null: none.
+typedef void (*GateHook)(x86::CPU& cpu);
+extern GateHook g_gateHook;
+inline void gate(x86::CPU& cpu)
+{
+    if (__builtin_expect(g_gateHook != nullptr, 0))
+        g_gateHook(cpu);
+}
+// The thread block (fs) whose calls are queued, 0: none.
+extern reg32 g_deferOwnerFs;
+// Carbon's effect calls (d3dx9_fx.cpp): true while the calls of the thread with this fs base are queued.
+inline bool deferringGuestCall(reg32 fs)
+{
+    return g_deferOwnerFs != 0 && g_deferOwnerFs == fs;
+}
+// Queues a call of method, which reads self and count argument words from a guest stack as the guest pushed them;
+// blobBytes at blob are copied, and argument blobArg (>= count: none) points at the copy when it is not null. The
+// caller returns D3D_OK. Game thread, while deferringGuestCall.
+void queueGuestCall(void (*method)(WinApplication*, x86::CPU&), reg32 self, const reg32* args, uint32_t count, uint32_t blobArg,
+                    const void* blob, uint32_t blobBytes);
+// Present runs at once (its hook does game work on the calling thread), not on the queue.
+void setPresentAtOnce(bool atOnce);
 // After a method that did not go through the queue: notes the bindings it left.
 void afterDirect();
 
