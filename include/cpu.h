@@ -154,6 +154,9 @@ struct CPU
     MMX mmx;
     XMM xmm;
     bool terminate;
+    // Relocation offsets per group (generate.py RELOC_GROUPS): added to the group's absolute addresses in the
+    // relocated functions. 0 except on a CPU that runs a flush job on its own copies (src/nfsc/flush_offload.cpp).
+    reg32 reloc[8] = {};
     // Flag audit builds: flags cpu.flags and cpu.fpu.status do not hold (cf 1, pf 2, af 4, zf 8, sf 16, of 32,
     // x87 C0/C2/C3 64).
     reg32 flagsUnknown;

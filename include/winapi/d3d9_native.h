@@ -40,6 +40,7 @@ bool dumpingFrame();
 // once per frame (src/nfsc/main.cpp: ai_drive).
 using PresentHook = void (*)(WinApplication* app, x86::CPU& cpu);
 void setPresentHook(PresentHook hook);
+void runPresentHook(WinApplication* app, x86::CPU& cpu);
 
 // ---- IDirect3DDevice9 ----
 
@@ -376,8 +377,20 @@ inline bool deferringGuestCall(reg32 fs)
 // caller returns D3D_OK. Game thread, while deferringGuestCall.
 void queueGuestCall(void (*method)(WinApplication*, x86::CPU&), reg32 self, const reg32* args, uint32_t count, uint32_t blobArg,
                     const void* blob, uint32_t blobBytes);
+// Makes the queued calls visible to the queue thread now.
+void publishQueue();
+// Queue thread, around a guest job (a queued guest call running translated code): its Direct3D calls run at once.
+void jobBegin();
+void jobEnd();
 // Present runs at once (its hook does game work on the calling thread), not on the queue.
 void setPresentAtOnce(bool atOnce);
+// Buffer private locks (d3d9.cpp bufferLock / bufferUnlock): true when cpu's calls are queued now (the game thread
+// in its window); queueUpload queues a private Unlock's bytes (false: too large, the caller drains and uploads).
+bool deferringLock(const x86::CPU& cpu);
+const char* runningOpName();
+// Same, with the device's frame open (calls that record into the frame: the queue thread never opens one).
+bool deferringFrame(const x86::CPU& cpu);
+bool queueUpload(const x86::CPU& cpu, reg32 buffer, uint32_t offset, uint32_t size, uint32_t flags, const void* bytes);
 // After a method that did not go through the queue: notes the bindings it left.
 void afterDirect();
 

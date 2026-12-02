@@ -7,6 +7,7 @@
 // A guest COM object is 8 bytes of guest memory: its vtable and a handle. The handle indexes the host object
 // table; vtable slots hold their own guest address, under which the method is registered.
 
+#include <atomic>
 #include <lib/winapp.h>
 #include <lib/memmap.h>
 #include <winapi/types.h>
@@ -635,7 +636,22 @@ public:
     HRESULT GetVertexDesc(WinApplication* app, x86::CPU& cpu, D3DVERTEXBUFFER_DESC* desc);
     HRESULT GetIndexDesc(WinApplication* app, x86::CPU& cpu, D3DINDEXBUFFER_DESC* desc);
 
+    // Private locks (d3d9_native.cpp bufferLock): a D3DLOCK_DISCARD lock on the game thread while its calls are
+    // queued hands out a private copy, and its last Unlock queues the bytes written (upload), so neither waits for
+    // the queue thread. Game thread.
+    HRESULT lockPrivate(UINT offset, UINT size, x86::reg32* data, DWORD flags);
+    bool lockedPrivate() const              { return m_privateLocks != 0; }
+    bool locked() const                     { return m_locks != 0; }
+    // The last private Unlock: the range to upload and its bytes (false: not the last one, or nothing to upload).
+    bool unlockPrivate(const x86::CPU& cpu, UINT& offset, UINT& size, DWORD& flags, const uint8_t*& bytes,
+                       HRESULT& result);
+    // The bytes of an unlock into the shadow and the GPU copy (the queue thread, in queue order).
+    void upload(UINT offset, UINT size, DWORD flags, const void* bytes);
+
 private:
+    // The shadow's range into the GPU copy (a fresh one when frames in flight read it); buffers().mutex held.
+    void store(UINT offset, UINT size, DWORD flags);
+
     Device*                 m_device;
     UINT                    m_size;
     DWORD                   m_usage, m_pool, m_format;
@@ -645,6 +661,10 @@ private:
     DWORD                   m_lockFlags = 0;
     int                     m_locks = 0;
     uint64_t                m_unlockUs = 0;     // last Unlock, process time
+    MemMap*                 m_private = nullptr;    // private locks' copy (game thread)
+    UINT                    m_privateOffset = 0, m_privateSize = 0;
+    DWORD                   m_privateFlags = 0;
+    std::atomic<int>        m_privateLocks{0};     // game thread locks, the game or the queue thread unlocks
 };
 
 // IDirect3DVolumeTexture9 (Carbon: the colour-grading LUT made by 0073c1a0 and filled by D3DXFillVolumeTexture, and

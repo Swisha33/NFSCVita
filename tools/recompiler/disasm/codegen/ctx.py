@@ -296,6 +296,19 @@ class Ctx:
         return '((x86::reg64(%s) << 32) | %s)' % (self.reg('edx'), self.reg('eax'))
 
     # ---- operands -----------------------------------------------------------------------------------------
+    def relocated(self, value):
+        """Relocation (generate.py RELOC_GROUPS): an address in a relocated range of a relocated function, plus the
+        CPU's offset of its group; else None."""
+        p = self.fn.program
+        if not getattr(p, 'reloc_ranges', None) or self.fn.entry_address not in p.reloc_functions:
+            return None
+        v = value & 0xffffffff
+        for lo, hi, group in p.reloc_ranges:
+            if lo <= v < hi:
+                p.reloc_used.add(v)
+                return '(0x%xu + cpu.reloc[%d])' % (v, group)
+        return None
+
     def address(self, op):
         """Effective address of a memory operand (or lea source)."""
         m = op.mem
@@ -312,7 +325,7 @@ class Ctx:
             disp = m.disp & 0xffffffff
             if parts and disp >= 0x80000000:
                 return '%s - 0x%xu' % (' + '.join(parts), (-disp) & 0xffffffff)
-            parts.append('0x%xu' % disp)
+            parts.append(self.relocated(disp) or '0x%xu' % disp)
         return ' + '.join(parts)
 
     def load(self, bits, address, stack=False):
@@ -436,7 +449,8 @@ class Ctx:
         """Rvalue of an operand, of type reg<bits> (default: the operand size)."""
         bits = bits or op.size * 8
         if op.type == X.X86_OP_IMM:
-            return lit(op.imm, bits)
+            r = self.relocated(op.imm) if bits == 32 else None
+            return r or lit(op.imm, bits)
         if op.type == X.X86_OP_REG:
             name = self.ins.reg_name(op.reg)
             value = self.reg(name)
@@ -460,7 +474,8 @@ class Ctx:
     def sval(self, op, bits):
         """Operand sign-extended to bits."""
         if op.type == X.X86_OP_IMM:
-            return lit(op.imm, bits)
+            r = self.relocated(op.imm) if bits == 32 else None
+            return r or lit(op.imm, bits)
         if op.size * 8 == bits:
             return self.val(op)
         return '%s(%s(%s))' % (T(bits), S(op.size * 8), self.val(op))

@@ -4,6 +4,7 @@
 #include <winapi/d3d9_native.h>
 #include <winapi/d3d9_internal.h>
 #include <lib/memmap.h>
+#include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
@@ -275,6 +276,7 @@ enum : uint8_t
     OpCalls,                // CallGroup entries
     OpFpscr,                // the FPSCR the following calls run with
     OpGuestCall,            // method, self, argument count | blob argument << 8 | blob words << 16, arguments, blob
+    OpBufferData,           // buffer, offset, bytes, lock flags, data (a private lock's Unlock)
     OpWrap,                 // the next record is at the start of the ring
     OpCount
 };
@@ -296,7 +298,8 @@ const uint32_t PublishDraws = 8;
 const uint32_t ResultLogLimit = 10;     // mismatches logged
 const uint32_t ErrorLogLimit = 3;       // calls logged per operation whose result is not D3D_OK
 const uint32_t LoggedWords = 6;
-const uint32_t QueueStack = 64 * 1024;
+// Guest flush jobs (OpGuestCall, Carbon's flush_offload) run translated guest code on the queue thread's stack.
+const uint32_t QueueStack = 256 * 1024;
 
 const char* opName(uint32_t op)
 {
@@ -315,6 +318,7 @@ const char* opName(uint32_t op)
     case OpPassDraw:             return "Effect::Pass + DrawIndexedPrimitive";
     case OpCalls:                return "call group";
     case OpGuestCall:            return "guest call";
+    case OpBufferData:           return "Buffer upload";
     default:                     return methodName(uint8_t(op));
     }
 }
@@ -335,6 +339,7 @@ struct Deferral
     Device* device = nullptr;
     // The device's frame, stream, indices and declaration as the queued calls leave them, for the results of draws.
     bool frameOpen = false;
+    int ownerThread = 0;                // the owner's thread id (refreshBindings)
     bool streamBound = false, indicesBound = false, declarationBound = false;
     UINT streamStride = 0;
     DWORD fvf = 0;
@@ -355,6 +360,7 @@ struct Deferral
     uint32_t fpscr = 0;
     bool fpscrSent = false;
     uint32_t boundOnly = 0;             // objects only bindings hold (countBoundOnly)
+    bool ignoreBoundOnly = false;       // setting defer_bound_only: binding calls queued regardless
     std::vector<Object*> deletes;       // filled by the queue run, emptied by drains
 
     // Shared with the queue thread.
@@ -369,6 +375,10 @@ struct Deferral
     bool runningInline = false;
     x86::CPU runCpu;                    // passed to the queued methods, not read by them; guest calls' stack
     win32::MemMap* scratch = nullptr;   // guest stack of the queued guest calls (OpGuestCall)
+    // A guest job runs on the queue thread (jobBegin..jobEnd): its Direct3D calls run at once, and a drain on the
+    // queue thread's own stack (stackLo..+QueueStack) returns at once.
+    std::atomic<bool> jobRunning{false};
+    uintptr_t stackLo = 0;
     bool presentAtOnce = false;         // Present runs on the game thread (its hook does game work)
 
     uint32_t* last = nullptr;           // the payload, its words and the operation of the last record put
@@ -385,6 +395,7 @@ struct Deferral
 };
 
 Deferral s_defer;
+uint32_t g_runningOp = 0;     // the record the queue thread runs (diagnostics)
 
 inline bool deferring(const x86::CPU& cpu)
 {
@@ -402,9 +413,14 @@ inline bool deferringDraw(const x86::CPU& cpu, reg32 guest)
 }
 
 // Calls that change a binding: not deferred while an object is held only by bindings.
+inline bool bindingsQueueable()
+{
+    return s_defer.boundOnly == 0 || s_defer.ignoreBoundOnly;
+}
+
 inline bool deferringBinding(const x86::CPU& cpu, reg32 guest)
 {
-    return deferringDevice(cpu, guest) && s_defer.boundOnly == 0;
+    return deferringDevice(cpu, guest) && bindingsQueueable();
 }
 
 // Effect calls with a parameter handle: deferred for handles, not for names.
@@ -463,6 +479,14 @@ void refreshBindings()
     Deferral& d = s_defer;
     if (!d.device)
         return;
+    // Another thread's direct call (a loader's, a loading screen's Present): the owner's queue may still hold a
+    // Present, so the bindings stay as the owner left them and the frame is only ever marked closed from here.
+    if (d.owned && d.ownerThread && pf::Thread::currentId() != d.ownerThread)
+    {
+        if (d.device->stream() == nullptr)
+            d.frameOpen = false;
+        return;
+    }
     d.device->bindings(d.streamBound, d.streamStride, d.indicesBound, d.declarationBound, d.fvf);
     d.frameOpen = d.device->stream() != nullptr;
 }
@@ -647,6 +671,7 @@ uint32_t runRecord(const uint32_t* p)
     const uint32_t op = p[0] & 0xff;
     const uint32_t length = p[0] >> 8;
     const uint32_t* w = p + 1;
+    g_runningOp = op;
     const float* f = reinterpret_cast<const float*>(w);
     const auto dev2 = [&](reg32 guest) { return guest == d.deviceGuest ? d.device : device(guest); };
     const auto dev = [&] { return dev2(w[0]); };
@@ -768,6 +793,17 @@ uint32_t runRecord(const uint32_t* p)
     }
     case OpPresent:
     {
+        // No frame (another thread presented it meanwhile): nothing to show, and the queue thread never opens one.
+        if (!dev()->stream())
+        {
+            static bool s_logged = false;
+            if (!s_logged)
+            {
+                s_logged = true;
+                pf::logInfo("flush_async: a queued Present found no frame (skipped)");
+            }
+            break;
+        }
         // Present tests the rectangles for null only.
         const RECT rect = {};
         h = dev()->Present(app, cpu, w[1] ? &rect : nullptr, w[2] ? &rect : nullptr, w[3], w[4]);
@@ -873,6 +909,15 @@ uint32_t runRecord(const uint32_t* p)
         h = HRESULT(cpu.eax);
         break;
     }
+    case OpBufferData:
+    {
+        Object* const object = lookup(w[0]);
+        if (isKind(object, KindVertexBuffer) || isKind(object, KindIndexBuffer))
+            static_cast<Buffer*>(object)->upload(w[1], w[2], w[3], w + 4);
+        else
+            h = D3DERR_INVALIDCALL;
+        break;
+    }
     default:
         pf::fatal("flush_async: queue record 0x%08x", unsigned(p[0]));
     }
@@ -929,6 +974,10 @@ int queueEntry(void*)
 {
     Deferral& d = s_defer;
     d.threadId.store(pf::Thread::currentId(), std::memory_order_seq_cst);
+    {
+        char here;
+        d.stackLo = reinterpret_cast<uintptr_t>(&here) + 4096 - QueueStack;
+    }
     if (pf::perf::enabled())
         pf::perf::trackThread("d3d9_queue");
     uint32_t r = d.read.load(std::memory_order_relaxed);
@@ -1186,6 +1235,7 @@ void configureDeferral(DeferMode mode, bool frame, int core, int priority)
         return;
     d.mode = mode;
     d.frameScope = frame;
+    d.ignoreBoundOnly = pf::Config::getBool("defer_bound_only", false);
     d.core = core;
     d.priority = priority;
     if (mode != DeferOff)
@@ -1226,6 +1276,7 @@ bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
     }
     d.owned = true;
     d.ownerFs = cpu.efs;
+    d.ownerThread = pf::Thread::currentId();
     g_deferOwnerFs = cpu.efs;
     d.inWindow = true;
     ++d.stats.windows;
@@ -1264,6 +1315,9 @@ void deviceGone(const Device* device)
 void drainSlow(reg32 site)
 {
     Deferral& d = s_defer;
+    if (d.jobRunning.load(std::memory_order_relaxed)
+        && reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - d.stackLo < QueueStack)
+        return;
     if (d.head != d.drained)
     {
         if (d.mode == DeferInline)
@@ -1278,7 +1332,26 @@ void drainSlow(reg32 site)
                 ++d.stats.windowDrains;
             const uint32_t start = clockUs();
             waitRead(d.head);
-            noteSite(site, clockUs() - start);
+            const uint32_t waited = clockUs() - start;
+            noteSite(site, waited);
+            // Native callers that waited over 1 ms: their host return addresses (offsets from drainSlow), once each.
+            if (site == 0 && waited > 1000)
+            {
+                static uintptr_t s_seen[24] = {};
+                const uintptr_t at = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+                for (uintptr_t& slot : s_seen)
+                {
+                    if (slot == at)
+                        break;
+                    if (!slot)
+                    {
+                        slot = at;
+                        pf::logInfo("d3d_defer: native drain from %p (drainSlow %p) waited %u us", reinterpret_cast<void*>(at),
+                                    reinterpret_cast<void*>(&drainSlow), unsigned(waited));
+                        break;
+                    }
+                }
+            }
         }
         else
         {
@@ -1352,6 +1425,55 @@ void queueGuestCall(void (*method)(WinApplication*, x86::CPU&), reg32 self, cons
         memcpy(w + 3 + count, blob, blobBytes);
     }
     w[3 + count + blobWords] = D3D_OK;
+}
+
+void publishQueue()
+{
+    publish();
+}
+
+void jobBegin()
+{
+    s_defer.jobRunning.store(true, std::memory_order_relaxed);
+}
+
+void jobEnd()
+{
+    s_defer.jobRunning.store(false, std::memory_order_relaxed);
+}
+
+const char* runningOpName()
+{
+    return opName(g_runningOp);
+}
+
+bool deferringLock(const x86::CPU& cpu)
+{
+    return deferring(cpu);
+}
+
+bool deferringFrame(const x86::CPU& cpu)
+{
+    return deferring(cpu) && s_defer.frameOpen;
+}
+
+bool queueUpload(const x86::CPU& cpu, reg32 buffer, uint32_t offset, uint32_t size, uint32_t flags, const void* bytes)
+{
+    const uint32_t words = (size + 3) / 4;
+    if (!deferring(cpu) || 5 + words > MaxRecordWords)
+        return false;
+    uint32_t* w = put(OpBufferData, 4 + words);
+    w[0] = buffer;
+    w[1] = offset;
+    w[2] = size;
+    w[3] = flags;
+    if (words)
+    {
+        w[4 + words - 1] = 0;
+        memcpy(w + 4, bytes, size);
+    }
+    w[4 + words] = D3D_OK;
+    return true;
 }
 
 void setPresentAtOnce(bool atOnce)
@@ -1731,6 +1853,8 @@ HRESULT present(WinApplication* app, x86::CPU& cpu, reg32 guest, const void* sou
 {
     if (deferringDraw(cpu, guest) && !s_defer.presentAtOnce)
     {
+        // The hook's game work runs here on the game thread; the queue thread's Present skips it.
+        runPresentHook(app, cpu);
         Texture::trimKept();
         uint32_t* w = put(OpPresent, 5);
         w[0] = guest;
@@ -1779,7 +1903,7 @@ HRESULT passDrawIndexed(WinApplication* app, x86::CPU& cpu, reg32 effect, UINT p
 // ---- CallGroup ----
 
 CallGroup::CallGroup(WinApplication* app, x86::CPU& cpu)
-    :   m_app(app), m_cpu(cpu), m_queued(s_defer.inWindow && deferring(cpu)), m_bindings(s_defer.boundOnly == 0),
+    :   m_app(app), m_cpu(cpu), m_queued(s_defer.inWindow && deferring(cpu)), m_bindings(bindingsQueueable()),
         m_device(s_defer.deviceGuest), m_fpscr(s_defer.fpscr)
 {
 }
@@ -2054,7 +2178,7 @@ HRESULT drawPrimitiveUP(WinApplication* app, x86::CPU& cpu, reg32 guest, DWORD t
 {
     const uint32_t bytes = primitiveVertices(type, count) * stride;
     const uint32_t words = (bytes + 3) / 4;
-    if (deferringDraw(cpu, guest) && s_defer.boundOnly == 0 && words <= MaxRecordWords)
+    if (deferringDraw(cpu, guest) && bindingsQueueable() && words <= MaxRecordWords)
     {
         uint32_t* w = put(MethodDrawPrimitiveUP, data ? 5 + words : 5);
         w[0] = guest;
@@ -2367,7 +2491,7 @@ HRESULT effectSetMatrixProductDirect(WinApplication* app, x86::CPU& cpu, reg32 g
 
 HRESULT effectSetTexture(WinApplication* app, x86::CPU& cpu, reg32 guest, reg32 handle, reg32 texture)
 {
-    if (deferringEffect(cpu, handle) && s_defer.boundOnly == 0)
+    if (deferringEffect(cpu, handle) && bindingsQueueable())
     {
         uint32_t* w = put(MethodEffectSetTexture, 3);
         w[0] = guest;

@@ -2,6 +2,7 @@
 // of platform/render.h; Present hands the frame to the device (render thread on the Vita).
 
 #include <winapi/d3d9_internal.h>
+#include <winapi/d3d9_native.h>
 #include <platform/config.h>
 #include <platform/gxm.h>
 #include <platform/log.h>
@@ -321,7 +322,7 @@ render::Frame* Device::frame(WinApplication* app, x86::CPU& cpu)
     if (!m_frame)
     {
         if (bridge::onQueueThread())
-            pf::fatal("d3d9: the queue thread would open a frame");
+            pf::fatal("d3d9: the queue thread would open a frame (%s)", bridge::runningOpName());
         const bool timed = pf::perf::hitch();
         const uint32_t start = timed ? pf::perf::now() : 0;
         app->unlockContext(cpu);
@@ -355,7 +356,7 @@ void setPresentHook(PresentHook hook)
     s_presentHook = hook;
 }
 
-static void runPresentHook(WinApplication* app, x86::CPU& cpu)
+void runPresentHook(WinApplication* app, x86::CPU& cpu)
 {
     if (s_presentHook)
         s_presentHook(app, cpu);
@@ -720,7 +721,9 @@ HRESULT Device::Present(WinApplication* app, x86::CPU& cpu, const RECT* source, 
     RC_USE(dirtyRegion);
     if (source || dest)
         D3D_LOG_ONCE("d3d9: Present rectangles ignored");
-    bridge::runPresentHook(app, cpu);
+    // A queued Present ran its hook on the game thread when it was queued (d3d9_native.cpp present).
+    if (!bridge::onQueueThread())
+        bridge::runPresentHook(app, cpu);
     // Setting debug_evict_buffers=N (test): every N frames, the guest copies of static buffers go as on memory
     // exhaustion (Buffer::evictShadows), to check that the copies come back intact at the next Lock.
     static pf::LazyInt s_evictEvery_setting;

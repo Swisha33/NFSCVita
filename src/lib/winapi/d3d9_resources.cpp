@@ -4,6 +4,7 @@
 // the next lock of the level returns it instead of reading the GPU copy back.
 
 #include <winapi/d3d9_internal.h>
+#include <winapi/d3d9_native.h>
 #include <platform/config.h>
 #include <platform/gxm.h>
 #include <platform/log.h>
@@ -811,6 +812,7 @@ Buffer::~Buffer()
         b.all.erase(this);
     }
     delete m_shadow;
+    delete m_private;
     if (m_storage)
         gpu().release(m_storage);
     m_device->release();
@@ -861,6 +863,41 @@ HRESULT Buffer::Lock(WinApplication* app, x86::CPU& cpu, UINT offset, UINT size,
         return D3DERR_INVALIDCALL;
     if (!size || offset + size > m_size)
         size = m_size - offset;
+    if (m_private && bridge::onQueueThread())
+    {
+        static bool s_logged = false;
+        if (!s_logged)
+        {
+            s_logged = true;
+            pf::logInfo("d3d9: the queue thread locks a buffer the game thread locks privately (%u bytes, flags 0x%x)",
+                        unsigned(m_size), unsigned(flags));
+        }
+    }
+    {
+        // Setting debug_lock_callers=on: each guest caller of Lock once, with its flags and range (thread, size).
+        static pf::LazyBool s_lockLog_setting;
+        if (s_lockLog_setting.get("debug_lock_callers", false) && bridge::g_deferOwnerFs)
+        {
+            static x86::reg32 s_seen[64] = {};
+            static uint32_t s_calls = 0;
+            ++s_calls;
+            const x86::reg32 key = m_size ^ (flags << 8) ^ (m_usage << 20) ^ (bridge::onQueueThread() ? 0x80000000u : 0);
+            for (x86::reg32& slot : s_seen)
+            {
+                if (slot == key)
+                    break;
+                if (!slot)
+                {
+                    slot = key;
+                    pf::logInfo("lock: call %u caller 0x%08x buffer %u bytes usage 0x%x pool %u, lock %u+%u flags 0x%x%s",
+                                unsigned(s_calls), unsigned(g_methodCaller), unsigned(m_size), unsigned(m_usage), unsigned(m_pool),
+                                unsigned(offset), unsigned(size), unsigned(flags),
+                                bridge::onQueueThread() ? " (queue thread)" : "");
+                    break;
+                }
+            }
+        }
+    }
     pf::LwLockGuard guard(buffers().mutex);
     if (!m_shadow)
     {
@@ -971,7 +1008,6 @@ HRESULT Buffer::Unlock(WinApplication* app, x86::CPU& cpu)
         s_unlockObserver(guest(), m_shadow->getBlockStart() + m_lockOffset, m_lockSize);
     if (m_lockFlags & D3DLOCK_READONLY)
         return D3D_OK;
-    const uint8_t* shadow = host(m_shadow->getBlockStart());
     const bool discard = (m_lockFlags & D3DLOCK_DISCARD) != 0;
     if (discard && s_unlockExtent && m_lockOffset == 0)
     {
@@ -979,27 +1015,101 @@ HRESULT Buffer::Unlock(WinApplication* app, x86::CPU& cpu)
         if (written <= m_lockSize)
             m_lockSize = written;
     }
-    if (!(m_lockFlags & D3DLOCK_NOOVERWRITE) && gpu().busy(*m_storage))
+    store(m_lockOffset, m_lockSize, m_lockFlags);
+    return D3D_OK;
+}
+
+void Buffer::store(UINT offset, UINT size, DWORD flags)
+{
+    const uint8_t* shadow = host(m_shadow->getBlockStart());
+    const bool discard = (flags & D3DLOCK_DISCARD) != 0;
+    if (!(flags & D3DLOCK_NOOVERWRITE) && gpu().busy(*m_storage))
     {
-        unlockStats(m_size, m_lockSize, m_lockFlags, m_usage);
+        unlockStats(m_size, size, flags, m_usage);
         // Frames in flight read the current copy: a new one with every byte the guest has written (with
         // D3DLOCK_DISCARD only the locked range: the rest of a discarded buffer is undefined).
         render::BufferStorage* fresh = gpu().createBuffer(m_size);
         if (fresh)
         {
             if (discard)
-                memcpy(static_cast<uint8_t*>(fresh->data) + m_lockOffset, shadow + m_lockOffset, m_lockSize);
+                memcpy(static_cast<uint8_t*>(fresh->data) + offset, shadow + offset, size);
             else
                 memcpy(fresh->data, shadow, m_size);
             gpu().release(m_storage);
             m_storage = fresh;
-            return D3D_OK;
+            return;
         }
     }
-    unlockStats(0, m_lockSize, m_lockFlags, m_usage);
-    memcpy(static_cast<uint8_t*>(m_storage->data) + m_lockOffset, shadow + m_lockOffset, m_lockSize);
+    unlockStats(0, size, flags, m_usage);
+    memcpy(static_cast<uint8_t*>(m_storage->data) + offset, shadow + offset, size);
     m_storage->writes.fetch_add(1, std::memory_order_release);
+}
+
+HRESULT Buffer::lockPrivate(UINT offset, UINT size, x86::reg32* data, DWORD flags)
+{
+    if (!m_storage || !data || offset > m_size)
+        return D3DERR_INVALIDCALL;
+    if (!size || offset + size > m_size)
+        size = m_size - offset;
+    if (!m_private)
+        m_private = new MemMap(m_size ? m_size : 1, MemMap::Low, pf::perf::AllocBuffer);
+    if (m_privateLocks++ == 0)
+    {
+        pf::perf::event(pf::perf::EventBufferLocks, 1);
+        m_privateOffset = offset;
+        m_privateSize = size;
+        m_privateFlags = flags;
+    }
+    else
+    {
+        const UINT end = std::max(m_privateOffset + m_privateSize, offset + size);
+        m_privateOffset = std::min(m_privateOffset, offset);
+        m_privateSize = end - m_privateOffset;
+        m_privateFlags &= flags;
+    }
+    *data = m_private->getBlockStart() + offset;
     return D3D_OK;
+}
+
+bool Buffer::unlockPrivate(const x86::CPU& cpu, UINT& offset, UINT& size, DWORD& flags, const uint8_t*& bytes,
+                           HRESULT& result)
+{
+    result = D3D_OK;
+    if (m_privateLocks == 0)
+    {
+        result = D3DERR_INVALIDCALL;
+        return false;
+    }
+    if (--m_privateLocks)
+        return false;
+    if (s_unlockObserver)
+        s_unlockObserver(guest(), m_private->getBlockStart() + m_privateOffset, m_privateSize);
+    if (m_privateFlags & D3DLOCK_READONLY)
+        return false;
+    if ((m_privateFlags & D3DLOCK_DISCARD) && s_unlockExtent && m_privateOffset == 0)
+    {
+        const uint32_t written = s_unlockExtent(cpu, guest(), m_private->getBlockStart(), m_privateSize);
+        if (written <= m_privateSize)
+            m_privateSize = written;
+    }
+    offset = m_privateOffset;
+    size = m_privateSize;
+    flags = m_privateFlags;
+    bytes = host(m_private->getBlockStart()) + offset;
+    return true;
+}
+
+void Buffer::upload(UINT offset, UINT size, DWORD flags, const void* bytes)
+{
+    pf::LwLockGuard guard(buffers().mutex);
+    if (!m_shadow)
+    {
+        m_shadow = new MemMap(m_size ? m_size : 1, MemMap::Low, pf::perf::AllocBuffer);
+        memcpy(host(m_shadow->getBlockStart()), m_storage->data, m_size);
+    }
+    memcpy(host(m_shadow->getBlockStart()) + offset, bytes, size);
+    m_unlockUs = sceKernelGetProcessTimeWide();
+    store(offset, size, flags);
 }
 
 HRESULT Buffer::GetVertexDesc(WinApplication* app, x86::CPU& cpu, D3DVERTEXBUFFER_DESC* desc)

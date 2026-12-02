@@ -28,6 +28,7 @@ namespace nfsc
 
 void sub_6997a0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_6b68d0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void flushFence();     // flush_offload.cpp
 void sub_7d7440_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e6e00_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e4b30_guest(win32::WinApplication* app, x86::CPU& cpu);
@@ -157,6 +158,9 @@ void sub_6997a0(win32::WinApplication* app, x86::CPU& cpu)
 
 void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
 {
+    // The main loop's call before the render pass (006b7b6a): asynchronous flush jobs of the last frame end first.
+    if (rc::ld32(cpu.esp) == 0x006b7b6fu)
+        flushFence();
     const reg32 queued = rc::ld32(QueueCount), deferred = rc::ld32(DeferredCount);
     const bool work = queued || deferred;
     if (work && tracing())

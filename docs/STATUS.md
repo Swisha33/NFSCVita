@@ -1331,6 +1331,22 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         Device::draw, ~0.3 % for us (draw is 1.4 %), needs a texture-write epoch: not taken. Half-precision shaders
         (UG1 / UG2): GPU-side, we are CPU-bound. UG1VITA 1.0.2, Android 0.1.13 (log spam, core pinning), nfsmw-vita
         1.6.4 (PS2 port, native renderer): nothing directly applicable.
+      - Async flush (2026-12-02, UG2 v0.8.5 style; all default off): 00727230 jobs run on the d3d queue thread
+        (core 3) in their own CPU context with relocated globals (recompiler RELOC_GROUPS, cpu.reloc, 203
+        functions / 29 addresses), up to flush_contexts=4 contexts; flushFence() in 006b68d0 before the render pass
+        (never waited). Settings: d3d_defer=thread flush_offload=async present_queued=on flush_contexts=4
+        defer_bound_only=on. Drains removed on the way: DISCARD Lock / Unlock of vertex / index buffers go to a
+        private copy uploaded by a queued OpBufferData (defer_locks), StretchRect queued (defer_stretch),
+        TestCooperativeLevel / SetGammaRamp fixed, bindings queueable while textures die bound
+        (defer_bound_only). Fixes: loader threads no longer refresh frameOpen (fatal "queue thread would open a
+        frame (Clear)"), a queued Present without a frame is skipped (fatal in a career loading screen).
+        Results: boot race 30 fps cap held, ~37 fps uncapped (was ~26). 20-minute career soaks from the same
+        save (4 races each, no crash, 50 shots clean): baseline bsoak1 21.7 race fps, async without
+        defer_bound_only 19.9 (binding drains), async + defer_bound_only (asoak5) 23.5. One intermittent car glitch
+        (wheels off the body + ghost body, work/shots_bis5 frame 2100) before the Lock / fence fixes; flush_check
+        (record hashes at submit vs run) found 0 changes, not seen again in 95 shots: cause unproven. Left: ~500
+        drains per 10 s (~1.5 s: context waits in submitAsync, BeginScene, oversized Unlock fallback); PGO profile
+        must be re-recorded (regeneration).
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

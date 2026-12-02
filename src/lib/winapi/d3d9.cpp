@@ -220,6 +220,10 @@ ULONG Object::drop(char op)
     {
         m_boundOnly = true;
         bridge::countBoundOnly(1);
+        static uint32_t s_logged = 0;
+        if (++s_logged <= 12)
+            pf::logInfo("d3d9: object 0x%08x (kind %u) is held only by %u binding(s)", unsigned(m_guest),
+                        unsigned(kind()), unsigned(m_bindings));
     }
     return refs;
 }
@@ -329,6 +333,29 @@ namespace
 #define D3D_UNKNOWN(cls) D3D_NAMED("QueryInterface", Object, QueryInterface), D3D_NAMED("AddRef", Object, AddRef), \
                          D3D_NAMED("Release", Object, Release)
 
+// StretchRect while the game thread's calls are queued: queued as a call (it records a quad into the frame), with at
+// most one rectangle copied along; otherwise it drains as usual.
+void deviceStretchRect(WinApplication* app, x86::CPU& cpu)
+{
+    using StretchRectCall = Wrapper<decltype(&Device::StretchRect), &Device::StretchRect>;
+    x86::reg32 args[5];
+    for (uint32_t i = 0; i < 5; ++i)
+        args[i] = app->getMemory<x86::reg32>(cpu.esp + 8 + 4 * i);
+    static pf::LazyBool s_stretch_setting;
+    if (s_stretch_setting.get("defer_stretch", true) && bridge::deferringFrame(cpu) && !(args[1] && args[3]))
+    {
+        bridge::gate(cpu);
+        const uint32_t blobArg = args[1] ? 1 : args[3] ? 3 : 0xff;
+        const void* rect = blobArg != 0xff ? &app->getMemory<x86::reg8>(args[blobArg]) : nullptr;
+        bridge::queueGuestCall(&StretchRectCall::stdcall, app->getMemory<x86::reg32>(cpu.esp + 4), args, 5, blobArg, rect,
+                               rect ? 16 : 0);
+        cpu.eax = D3D_OK;
+        cpu.esp += 24;
+        return;
+    }
+    drained<&StretchRectCall::stdcall>(app, cpu);
+}
+
 const MethodEntry s_direct3D[] = {
     D3D_UNKNOWN(Direct3D),
     D3D_METHOD(Direct3D, RegisterSoftwareDevice),
@@ -349,7 +376,7 @@ const MethodEntry s_direct3D[] = {
 
 const MethodEntry s_device[] = {
     D3D_UNKNOWN(Device),
-    D3D_METHOD(Device, TestCooperativeLevel),
+    D3D_FIXED(Device, TestCooperativeLevel),     // always D3D_OK: no drain
     D3D_METHOD(Device, GetAvailableTextureMem),
     D3D_METHOD(Device, EvictManagedResources),
     D3D_METHOD(Device, GetDirect3D),
@@ -367,7 +394,7 @@ const MethodEntry s_device[] = {
     D3D_METHOD(Device, GetBackBuffer),
     D3D_METHOD(Device, GetRasterStatus),
     D3D_METHOD(Device, SetDialogBoxMode),
-    D3D_METHOD(Device, SetGammaRamp),
+    D3D_FIXED(Device, SetGammaRamp),             // ignored: no drain
     D3D_METHOD(Device, GetGammaRamp),
     D3D_METHOD(Device, CreateTexture),
     D3D_METHOD(Device, CreateVolumeTexture),
@@ -380,7 +407,7 @@ const MethodEntry s_device[] = {
     D3D_TRAP(UpdateTexture),
     D3D_TRAP(GetRenderTargetData),
     D3D_TRAP(GetFrontBufferData),
-    D3D_METHOD(Device, StretchRect),
+    { "StretchRect", &deviceStretchRect },
     D3D_TRAP(ColorFill),
     D3D_TRAP(CreateOffscreenPlainSurface),
     D3D_GUEST(SetRenderTarget),
@@ -528,17 +555,98 @@ const MethodEntry s_surface[] = {
     D3D_TRAP(ReleaseDC),
 };
 
+// Buffer Lock / Unlock: a D3DLOCK_DISCARD lock while the game thread's calls are queued writes a private copy and its
+// Unlock queues the bytes (Buffer::lockPrivate), so neither waits for the queue; the others drain as usual.
+void bufferLock(WinApplication* app, x86::CPU& cpu)
+{
+    bridge::gate(cpu);
+    const x86::reg32 self = app->getMemory<x86::reg32>(cpu.esp + 4);
+    const x86::reg32 offset = app->getMemory<x86::reg32>(cpu.esp + 8);
+    const x86::reg32 size = app->getMemory<x86::reg32>(cpu.esp + 12);
+    const x86::reg32 out = app->getMemory<x86::reg32>(cpu.esp + 16);
+    const x86::reg32 flags = app->getMemory<x86::reg32>(cpu.esp + 20);
+    Object* const object = lookup(self);
+    static pf::LazyBool s_locks_setting;
+    if (s_locks_setting.get("defer_locks", true) && out && (flags & D3DLOCK_DISCARD) && !(flags & D3DLOCK_READONLY) && object
+        && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer) && bridge::deferringLock(cpu))
+    {
+        // Still privately locked: a queued flush job may unlock it (Carbon's quad buffers are locked by the game
+        // thread and unlocked in the flush, 007262c0), so the copy is not reused before that job ran. Still locked
+        // after the drain: the game thread's own nested lock.
+        if (static_cast<Buffer*>(object)->lockedPrivate())
+        {
+            static uint32_t s_count = 0;
+            bridge::drain();
+            const bool still = static_cast<Buffer*>(object)->lockedPrivate();
+            if (++s_count <= 8 || s_count % 500 == 0)
+                pf::logInfo("d3d9: Lock of a privately locked buffer 0x%08x (%u so far), %s after the drain",
+                            unsigned(self), unsigned(s_count), still ? "still locked (nested)" : "unlocked");
+        }
+    }
+    if (s_locks_setting.get("defer_locks", true) && out && (flags & D3DLOCK_DISCARD) && !(flags & D3DLOCK_READONLY) && object
+        && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer)
+        && !static_cast<Buffer*>(object)->locked() && bridge::deferringLock(cpu))
+    {
+        x86::reg32 data = 0;
+        cpu.eax = static_cast<x86::reg32>(static_cast<Buffer*>(object)->lockPrivate(offset, size, &data, flags));
+        app->getMemory<x86::reg32>(out) = data;
+        cpu.esp += 24;
+        return;
+    }
+    drained<&Wrapper<decltype(&Buffer::Lock), &Buffer::Lock>::stdcall>(app, cpu);
+}
+
+void bufferUnlock(WinApplication* app, x86::CPU& cpu)
+{
+    bridge::gate(cpu);
+    const x86::reg32 self = app->getMemory<x86::reg32>(cpu.esp + 4);
+    Object* const object = lookup(self);
+    if (object && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer)
+        && static_cast<Buffer*>(object)->lockedPrivate())
+    {
+        Buffer* const b = static_cast<Buffer*>(object);
+        UINT offset = 0, size = 0;
+        DWORD flags = 0;
+        const uint8_t* bytes = nullptr;
+        HRESULT h = D3D_OK;
+        if (b->unlockPrivate(cpu, offset, size, flags, bytes, h))
+        {
+            // The queue thread (a flush job) runs in queue order: the bytes go in at once.
+            if (bridge::onQueueThread())
+            {
+                static bool s_logged = false;
+                if (!s_logged)
+                {
+                    s_logged = true;
+                    pf::logInfo("d3d9: a private buffer lock is unlocked on the queue thread (buffer 0x%08x, %u bytes)",
+                                unsigned(self), unsigned(size));
+                }
+                b->upload(offset, size, flags, bytes);
+            }
+            else if (!bridge::queueUpload(cpu, self, offset, size, flags, bytes))
+            {
+                bridge::drain();
+                b->upload(offset, size, flags, bytes);
+            }
+        }
+        cpu.eax = static_cast<x86::reg32>(h);
+        cpu.esp += 8;
+        return;
+    }
+    drained<&Wrapper<decltype(&Buffer::Unlock), &Buffer::Unlock>::stdcall>(app, cpu);
+}
+
 const MethodEntry s_vertexBuffer[] = {
     D3D_RESOURCE(Buffer),
-    D3D_METHOD(Buffer, Lock),
-    D3D_METHOD(Buffer, Unlock),
+    { "Lock", &bufferLock },
+    { "Unlock", &bufferUnlock },
     D3D_FIXED_NAMED("GetDesc", Buffer, GetVertexDesc),
 };
 
 const MethodEntry s_indexBuffer[] = {
     D3D_RESOURCE(Buffer),
-    D3D_METHOD(Buffer, Lock),
-    D3D_METHOD(Buffer, Unlock),
+    { "Lock", &bufferLock },
+    { "Unlock", &bufferUnlock },
     D3D_FIXED_NAMED("GetDesc", Buffer, GetIndexDesc),
 };
 
@@ -580,6 +688,11 @@ void initInterfaces(WinApplication* app)
     s_objectEnd = s_objectStart + s_objectMemory->getBlockSize();
     g_objectStart = s_objectStart;
     g_objectSpan = s_objectEnd - s_objectStart;
+    // Objects are also created on the Direct3D queue thread (a flush job's CreateVertexBuffer) while the game thread
+    // looks objects up: the table never moves.
+    s_objects.reserve(65536);
+    g_objectTable = s_objects.data();
+    g_objectCount = uint32_t(s_objects.size());
     s_vtableMemory = new MemMap(VtableArena);
     D3D_BUILD(KindDirect3D, "IDirect3D9", s_direct3D);
     D3D_BUILD(KindDevice, "IDirect3DDevice9", s_device);

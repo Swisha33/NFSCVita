@@ -27,6 +27,8 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include "nfsc_reloc.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -39,6 +41,7 @@ namespace nfsc
 {
 
 void sub_727230_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_55cfd0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace
 {
@@ -63,6 +66,9 @@ struct Worker
 
 Worker* s_worker = nullptr;
 bool s_on = false;
+// Texture lookup 0x55cfd0 (hash cache 0xa8f208, most-recently-used pack list 0xa90084): one thread at a time while
+// flush jobs run beside the game thread.
+pf::LwMutex* s_lookupLock = nullptr;
 
 // Setting d3d_defer (default off): the game thread's Direct3D and effect calls wait on the queue thread
 // (d3d9_native.cpp deferral, UG1VITA's flush_async) from the first flush on; Present runs at once.
@@ -115,6 +121,9 @@ struct FrameTiming
     uint32_t lastPresentUs = 0;
     uint32_t endUs = 0, freeUs = 0;                     // last flush end; game work after flushes before a d3d call
     uint64_t freeSum = 0;
+    // Per call index of the frame (0..7): time, count, return address of the last.
+    uint64_t indexUs[8] = {}, indexCount[8] = {};
+    reg32 indexCaller[8] = {};
     uint64_t frames = 0, frameUs = 0, beforeUs = 0, flushUs = 0, afterUs = 0, callSum = 0;
     uint32_t sinceUs = 0;
 };
@@ -184,8 +193,96 @@ void start(win32::WinApplication& app)
 
 }
 
+namespace
+{
+
+// Globals probe (flush_globals_probe, flush on the game thread): which .data globals of the flush's call tree
+// (work/flush_globals.py 727230 plus the effect-wrapper vtables, --follow) the game thread changes between two
+// flushes, and which the flush changes.
+const x86::reg32 s_probeGlobals[] = {
+    0x00a4e298, 0x00a62f04, 0x00a650e0, 0x00a650e4, 0x00a651a4, 0x00a6523c, 0x00a65370, 0x00a65398,
+    0x00a6b980, 0x00a6c204, 0x00a6c208, 0x00a6c210, 0x00a6c214, 0x00a6c224, 0x00a6c228, 0x00a71258,
+    0x00a84a10, 0x00a84b24, 0x00a84c18, 0x00a84c20, 0x00a84c24, 0x00a84c28, 0x00a84c2c, 0x00a84c30,
+    0x00a84c60, 0x00a84cdf, 0x00a85340, 0x00a85344, 0x00a85348, 0x00a8534c, 0x00a85350, 0x00a85368,
+    0x00a8536c, 0x00a85370, 0x00a85374, 0x00a85384, 0x00a8539c, 0x00a853a0, 0x00a87dd9, 0x00a8f208,
+    0x00a8f608, 0x00a8fa08, 0x00a8faa8, 0x00a8ff5c, 0x00a8ffb0, 0x00a90084, 0x00a921b4, 0x00a996f8,
+    0x00a99720, 0x00a99bbc, 0x00a99c3c, 0x00a99c60, 0x00ab08f4, 0x00ab0920, 0x00ab0954, 0x00ab095c,
+    0x00ab09ac, 0x00ab09d0, 0x00ab09e4, 0x00ab09e8, 0x00ab0abc, 0x00ab0af0, 0x00ab0b88, 0x00ab0b8c,
+    0x00ab0b98, 0x00ab0ba4, 0x00ab0bb4, 0x00ab0bb8, 0x00ab0bec, 0x00ab0bf0, 0x00ab0bf8, 0x00ab0c04,
+    0x00ab0c0c, 0x00ab2780, 0x00b1db70, 0x00b1db78, 0x00b1db7c, 0x00b1db80, 0x00b1db84, 0x00b1db88,
+    0x00b1db90, 0x00b1def0, 0x00b1df44, 0x00b1df48, 0x00b1df4c, 0x00b1df54, 0x00b1df60, 0x00b1df64,
+    0x00b1f2e4, 0x00b1f2e8, 0x00b4295c, 0x00b42ea8, 0x00b43030, 0x00b4303c, 0x00b47a90, 0x00b4af10,
+    0x00b4cfa8, 0x00b4cfac, 0x00b4cfb0, 0x00b4cfb4, 0x00b77f34
+};
+const uint32_t ProbeGlobalCount = sizeof(s_probeGlobals) / sizeof(s_probeGlobals[0]);
+struct GlobalsProbe
+{
+    reg32 atEnd[ProbeGlobalCount] = {}, atStart[ProbeGlobalCount] = {};
+    uint32_t byGame[ProbeGlobalCount] = {}, byFlush[ProbeGlobalCount] = {};
+    bool haveEnd = false;
+    uint32_t flushes = 0;
+};
+GlobalsProbe* s_globals = nullptr;
+
+void globalsBefore(win32::WinApplication* app)
+{
+    GlobalsProbe& g = *s_globals;
+    for (uint32_t i = 0; i < ProbeGlobalCount; ++i)
+    {
+        g.atStart[i] = app->getMemory<reg32>(s_probeGlobals[i]);
+        if (g.haveEnd && g.atStart[i] != g.atEnd[i])
+            ++g.byGame[i];
+    }
+}
+
+void globalsAfter(win32::WinApplication* app)
+{
+    GlobalsProbe& g = *s_globals;
+    for (uint32_t i = 0; i < ProbeGlobalCount; ++i)
+    {
+        g.atEnd[i] = app->getMemory<reg32>(s_probeGlobals[i]);
+        if (g.atEnd[i] != g.atStart[i])
+            ++g.byFlush[i];
+    }
+    g.haveEnd = true;
+    if (++g.flushes % 1500 != 0)
+        return;
+    std::string game, flush;
+    char buf[32];
+    for (uint32_t i = 0; i < ProbeGlobalCount; ++i)
+    {
+        if (g.byGame[i])
+        {
+            snprintf(buf, sizeof(buf), " %06x:%u", unsigned(s_probeGlobals[i]), unsigned(g.byGame[i]));
+            game += buf;
+        }
+        if (g.byFlush[i])
+        {
+            snprintf(buf, sizeof(buf), " %06x:%u", unsigned(s_probeGlobals[i]), unsigned(g.byFlush[i]));
+            flush += buf;
+        }
+    }
+    pf::logInfo("flush_globals: of %u flushes, changed between flushes:%s", unsigned(g.flushes), game.c_str());
+    pf::logInfo("flush_globals: changed by flushes:%s", flush.c_str());
+}
+
+}
+
+struct Async;
+extern Async* s_async;
+void submitAsync(win32::WinApplication* app, x86::CPU& cpu);
+
 namespace native
 {
+
+void sub_55cfd0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!s_lookupLock)
+        return sub_55cfd0_guest(app, cpu);
+    s_lookupLock->lock();
+    sub_55cfd0_guest(app, cpu);
+    s_lookupLock->unlock();
+}
 
 void sub_727230(win32::WinApplication* app, x86::CPU& cpu)
 {
@@ -194,14 +291,27 @@ void sub_727230(win32::WinApplication* app, x86::CPU& cpu)
         if (!s_deferOpen)
             openDefer(app, cpu);
         deferStatsLine();
+        if (s_async && s_deferOpen && win32::d3d9::bridge::deferringFrame(cpu))
+            return submitAsync(app, cpu);
     }
     if (!s_on || !s_worker)
     {
         const uint32_t t0 = pf::ticksUsLow();
         if (!s_frame.firstUs)
             s_frame.firstUs = t0;
+        const reg32 caller = app->getMemory<reg32>(cpu.esp);
+        if (s_globals)
+            globalsBefore(app);
         sub_727230_guest(app, cpu);
+        if (s_globals)
+            globalsAfter(app);
         s_frame.endUs = pf::ticksUsLow();
+        if (s_frame.calls < 8)
+        {
+            s_frame.indexUs[s_frame.calls] += s_frame.endUs - t0;
+            ++s_frame.indexCount[s_frame.calls];
+            s_frame.indexCaller[s_frame.calls] = caller;
+        }
         s_frame.busyUs += s_frame.endUs - t0;
         ++s_frame.calls;
         return;
@@ -356,11 +466,327 @@ void probePresent()
     p.frames = 0;
 }
 
+// ---- Asynchronous flush (flush_offload=async, with d3d_defer) ----
+//
+// The flush is queued as a guest job on the Direct3D queue thread (bridge::queueGuestCall), after the calls the game
+// thread queued before it and before the ones it queues later, so device and effect calls stay in order and only the
+// queue thread runs them. The job's CPU has relocation offsets (generate.py RELOC_GROUPS): in the flush's call tree
+// the relocated globals are the job context's copies, made when the job was queued. The game thread does what the
+// flush's end does to its copies (counts, current wrapper and index buffer 0) and forgets the caches both use
+// (71e660's texture and material, 7234a0's), so its next draws set their state again after the job's in queue order.
+// The flush returns each drawn record's node to the pool [0xab09ac] (inline: next = head, head = node, count - 1); the
+// job frees into a private pool header, whose chain the game thread links into the pool once the job ran. Present
+// drains the queue (setPresentAtOnce): every job of a frame ends before its Present.
+
+const reg32 RecordTable = 0x00ab2780, RecordSize = 0x68, RecordCapacity = 0x1000;
+const reg32 RecordCount = 0x00ab0bf0, ListCount = 0x00ab0bec, ListPointer = 0x00b1db90, PoolPointer = 0x00ab09ac;
+const reg32 CurrentWrapper = 0x00ab0ba4, CurrentIndices = 0x00ab0bb8, CurrentDraw = 0x00ab0bb4;
+const reg32 PoolHead = 0x10, PoolCount = 0x18, PoolHeaderBytes = 0x40;
+const reg32 Forgotten = 0xdeadbee0;
+// Caches both the job and the game thread use: forgotten on the game thread's side when a job is queued.
+const reg32 ForgetOnSubmit[] = { 0x00ab0b88, 0x00ab0b8c, 0x00a651a4, 0x00b1f2e4, 0x00b1f2e8 };
+const uint32_t TableGroup = 3;
+const uint32_t MaxContexts = 4;
+
+// Setting flush_check=on (diagnostics): the 64 bytes behind each record's pointer fields are hashed when the job is
+// queued and again when it runs; changes are counted per field (data the game thread rewrote meanwhile).
+const uint32_t CheckFields[] = { 0x1c, 0x24, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x60 };
+const uint32_t CheckFieldCount = sizeof(CheckFields) / sizeof(CheckFields[0]);
+bool s_check = false;
+std::atomic<uint32_t> s_checkChanged[CheckFieldCount];
+std::atomic<uint32_t> s_checkTotal{0};
+
+uint32_t hash64(reg32 address)
+{
+    if (!address || !win32::MemMap::isGuestRange(address, 64))
+        return 0;
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < 64; i += 4)
+        h = (h ^ rc::ld32(address + i)) * 16777619u;
+    return h;
+}
+
+struct Context
+{
+    std::vector<uint32_t> hashes;               // flush_check: per record and field
+    win32::MemMap* block = nullptr;
+    reg32 groupAt[reloc::GroupCount] = {};      // copy of each group's span (the table group: its records)
+    reg32 groupLo[reloc::GroupCount] = {};
+    reg32 list = 0;                             // list copy, RecordCapacity entries of 8 bytes
+    reg32 pool = 0;                             // private pool header
+    reg32 realPool = 0;                         // the pool its frees belong to
+    reg32 fpscr = 0, fpuControl = 0;
+    std::atomic<int> running{0};                // queued until the job ran
+    bool frees = false;                         // a chain to link into realPool
+};
+
+struct Async
+{
+    win32::WinApplication* app = nullptr;
+    Context contexts[MaxContexts];
+    uint32_t count = 2, next = 0;
+    // The job CPU (queue thread).
+    x86::CPU cpu;
+    reg32 stackTop = 0;
+    // Statistics for the 10 s line.
+    uint32_t jobs = 0, waits = 0, waitUs = 0, submitUs = 0, records = 0, linked = 0, fences = 0, fenceUs = 0;
+    std::atomic<uint32_t> runUs{0};
+};
+Async* s_async = nullptr;
+
+// The pool node chain of a context's job, linked into its pool; game thread, job done.
+void linkFrees(Context& c)
+{
+    if (!c.frees)
+        return;
+    win32::WinApplication& app = *s_async->app;
+    const reg32 head = app.getMemory<reg32>(c.pool + PoolHead);
+    const reg32 freed = reg32(-int32_t(app.getMemory<reg32>(c.pool + PoolCount)));
+    if (head)
+    {
+        reg32 last = head;
+        uint32_t n = 1;
+        while (app.getMemory<reg32>(last) && n < 100000)
+        {
+            last = app.getMemory<reg32>(last);
+            ++n;
+        }
+        app.getMemory<reg32>(last) = app.getMemory<reg32>(c.realPool + PoolHead);
+        app.getMemory<reg32>(c.realPool + PoolHead) = head;
+        app.getMemory<reg32>(c.realPool + PoolCount) -= freed;
+        s_async->linked += n;
+    }
+    c.frees = false;
+}
+
+// Queue thread: the queued flush of context self.
+void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
+{
+    const uint32_t t0 = pf::ticksUsLow();
+    Async& a = *s_async;
+    const reg32 index = app->getMemory<reg32>(queueCpu.esp + 4);
+    Context& c = a.contexts[index];
+    x86::CPU& cpu = a.cpu;
+    for (uint32_t g = 0; g < reloc::GroupCount; ++g)
+        cpu.reloc[g] = c.groupAt[g] - c.groupLo[g];
+    cpu.fpu.init();
+    cpu.fpu.control.word = uint16_t(c.fpuControl);
+    cpu.terminate = false;
+    cpu.esp = a.stackTop - 16;
+    app->getMemory<reg32>(cpu.esp) = 0;
+    if (s_check)
+    {
+        const reg32 table = c.groupAt[TableGroup];
+        const uint32_t n = uint32_t(c.hashes.size() / CheckFieldCount);
+        for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t f = 0; f < CheckFieldCount; ++f)
+                if (hash64(rc::ld32(table + i * RecordSize + CheckFields[f])) != c.hashes[i * CheckFieldCount + f])
+                    s_checkChanged[f].fetch_add(1, std::memory_order_relaxed);
+        s_checkTotal.fetch_add(n, std::memory_order_relaxed);
+    }
+    win32::d3d9::bridge::jobBegin();
+    sub_727230_guest(app, cpu);
+    win32::d3d9::bridge::jobEnd();
+    if (cpu.terminate)
+        pf::logError("flush_offload: a flush job ended with terminate");
+    c.frees = true;
+    c.running.store(0, std::memory_order_release);
+    a.runUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
+    queueCpu.eax = 0;
+}
+
+void startAsync(win32::WinApplication& app)
+{
+    Async* a = new Async();
+    a->app = &app;
+    a->count = uint32_t(std::min(std::max(pf::Config::getInt("flush_contexts", 2), 1), int(MaxContexts)));
+    s_check = pf::Config::getBool("flush_check", false);
+    // Group spans and the context layout.
+    reg32 lo[reloc::GroupCount], hi[reloc::GroupCount];
+    for (uint32_t g = 0; g < reloc::GroupCount; ++g)
+    {
+        lo[g] = 0xffffffffu;
+        hi[g] = 0;
+    }
+    for (const reloc::Range& r : reloc::Ranges)
+    {
+        lo[r.group] = std::min(lo[r.group], r.lo);
+        hi[r.group] = std::max(hi[r.group], r.hi);
+    }
+    uint32_t bytes = 0, at[reloc::GroupCount];
+    for (uint32_t g = 0; g < reloc::GroupCount; ++g)
+    {
+        at[g] = bytes;
+        bytes += (hi[g] - lo[g] + 15) & ~15u;
+    }
+    const uint32_t listAt = bytes, poolAt = listAt + RecordCapacity * 8;
+    bytes = poolAt + PoolHeaderBytes;
+    for (uint32_t i = 0; i < a->count; ++i)
+    {
+        Context& c = a->contexts[i];
+        c.block = new win32::MemMap(bytes, win32::MemMap::Low);
+        const reg32 base = c.block->getBlockStart();
+        memset(&app.getMemory<x86::reg8>(base), 0, bytes);
+        for (uint32_t g = 0; g < reloc::GroupCount; ++g)
+        {
+            c.groupAt[g] = base + at[g];
+            c.groupLo[g] = lo[g];
+        }
+        c.list = base + listAt;
+        c.pool = base + poolAt;
+    }
+    // The job CPU: a thread block and stack of its own.
+    win32::MemMap* block = new win32::MemMap(win32::teb::Size, win32::MemMap::Low);
+    win32::MemMap* stack = new win32::MemMap(256 * 1024, win32::MemMap::Low);
+    const reg32 fs = block->getBlockStart();
+    a->stackTop = stack->getBlockStart() + stack->getBlockSize();
+    memset(&app.getMemory<x86::reg8>(fs), 0, win32::teb::Size);
+    a->cpu.init(fs, Flush);
+    app.getMemory<reg32>(fs + win32::teb::ExceptionList) = 0xffffffff;
+    app.getMemory<reg32>(fs + win32::teb::StackBase) = a->stackTop;
+    app.getMemory<reg32>(fs + win32::teb::StackLimit) = stack->getBlockStart();
+    app.getMemory<reg32>(fs + win32::teb::Self) = fs;
+    app.getMemory<reg32>(fs + win32::teb::ProcessId) = win32::teb::GuestProcessId;
+    app.getMemory<reg32>(fs + win32::teb::ThreadId) = win32::Thread::currentThreadId();
+    app.getMemory<win32::Mutex*>(fs + win32::teb::HostLock) = nullptr;
+    app.getMemory<win32::ThreadControl*>(fs + win32::teb::HostControl) = win32::scheduler::currentControl();
+    s_lookupLock = new pf::LwMutex("nfsc_texlookup", true);
+    s_async = a;
+    pf::logInfo("flush_offload: asynchronous flush jobs on the Direct3D queue, %u contexts of %u KB, %u relocated "
+                "ranges in %u groups", unsigned(a->count), unsigned(bytes / 1024), unsigned(reloc::RangeCount),
+                unsigned(reloc::GroupCount));
+}
+
+// Game thread: queues the flush the guest called (cpu: its call, return address at esp).
+void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
+{
+    Async& a = *s_async;
+    const uint32_t t0 = pf::ticksUsLow();
+    Context& c = a.contexts[a.next];
+    a.next = (a.next + 1) % a.count;
+    if (c.running.load(std::memory_order_acquire))
+    {
+        ++a.waits;
+        win32::d3d9::bridge::drain();
+        a.waitUs += pf::ticksUsLow() - t0;
+    }
+    for (uint32_t i = 0; i < a.count; ++i)
+        if (!a.contexts[i].running.load(std::memory_order_acquire))
+            linkFrees(a.contexts[i]);
+    // The copies: the relocated ranges, the records, the list and the pool.
+    for (const reloc::Range& r : reloc::Ranges)
+        if (r.group != TableGroup)
+            memcpy(&app->getMemory<x86::reg8>(c.groupAt[r.group] + (r.lo - c.groupLo[r.group])),
+                   &app->getMemory<x86::reg8>(r.lo), r.hi - r.lo);
+    const auto copyOf = [&](reg32 address) -> reg32& {
+        for (const reloc::Range& r : reloc::Ranges)
+            if (address >= r.lo && address < r.hi)
+                return *&app->getMemory<reg32>(c.groupAt[r.group] + (address - c.groupLo[r.group]));
+        pf::fatal("flush_offload: 0x%08x is not relocated", unsigned(address));
+        static reg32 s_none = 0;
+        return s_none;
+    };
+    uint32_t n = app->getMemory<reg32>(RecordCount);
+    if (n > RecordCapacity)
+        n = RecordCapacity;
+    memcpy(&app->getMemory<x86::reg8>(c.groupAt[TableGroup]), &app->getMemory<x86::reg8>(RecordTable), n * RecordSize);
+    if (s_check)
+    {
+        c.hashes.resize(size_t(n) * CheckFieldCount);
+        for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t f = 0; f < CheckFieldCount; ++f)
+                c.hashes[i * CheckFieldCount + f] = hash64(rc::ld32(RecordTable + i * RecordSize + CheckFields[f]));
+    }
+    const reg32 list = app->getMemory<reg32>(ListPointer);
+    if (list && n)
+        memcpy(&app->getMemory<x86::reg8>(c.list), &app->getMemory<x86::reg8>(list), n * 8);
+    copyOf(ListPointer) = c.list;
+    c.realPool = app->getMemory<reg32>(PoolPointer);
+    memcpy(&app->getMemory<x86::reg8>(c.pool), &app->getMemory<x86::reg8>(c.realPool), PoolHeaderBytes);
+    app->getMemory<reg32>(c.pool + PoolHead) = 0;
+    app->getMemory<reg32>(c.pool + PoolCount) = 0;
+    copyOf(PoolPointer) = c.pool;
+    // The game thread's side: as the flush leaves it, and the shared caches forgotten.
+    app->getMemory<reg32>(CurrentWrapper) = 0;
+    app->getMemory<reg32>(CurrentIndices) = 0;
+    app->getMemory<reg32>(CurrentDraw) = 0;
+    app->getMemory<reg32>(ListCount) = 0;
+    app->getMemory<reg32>(RecordCount) = 0;
+    for (reg32 address : ForgetOnSubmit)
+        app->getMemory<reg32>(address) = Forgotten;
+    c.fpuControl = cpu.fpu.control.word;
+    c.running.store(1, std::memory_order_release);
+    const reg32 args[1] = { 0 };
+    win32::d3d9::bridge::queueGuestCall(&runJob, reg32(&c - a.contexts), args, 1, 0xff, nullptr, 0);
+    win32::d3d9::bridge::publishQueue();
+    ++a.jobs;
+    a.records += n;
+    a.submitUs += pf::ticksUsLow() - t0;
+    cpu.eax = 0;
+    cpu.esp += 4;
+}
+
+// Before the render pass (load_trace.cpp sub_6b68d0, the call at 006b7b6a): the previous frame's jobs read data the
+// render pass rewrites (the records' matrices: wheels drawn at other cars' places), so they end first; the
+// simulation before it still runs beside them. Game thread.
+void flushFence()
+{
+    Async* const a = s_async;
+    if (!a)
+        return;
+    bool running = false;
+    for (uint32_t i = 0; i < a->count; ++i)
+        running |= a->contexts[i].running.load(std::memory_order_acquire) != 0;
+    if (!running)
+        return;
+    const uint32_t t0 = pf::ticksUsLow();
+    for (uint32_t i = 0; i < a->count; ++i)
+        while (a->contexts[i].running.load(std::memory_order_acquire))
+            pf::sleepUs(50);
+    ++a->fences;
+    a->fenceUs += pf::ticksUsLow() - t0;
+}
+
+// Present (after its drain: every job ran): the pool chains, and the 10 s line.
+void asyncPresent()
+{
+    Async& a = *s_async;
+    for (uint32_t i = 0; i < a.count; ++i)
+        if (!a.contexts[i].running.load(std::memory_order_acquire))
+            linkFrees(a.contexts[i]);
+    static uint32_t s_since = 0;
+    const uint32_t now = pf::ticksUsLow();
+    if (!s_since)
+        s_since = now;
+    if (now - s_since < 10000000u)
+        return;
+    s_since = now;
+    const double jobs = a.jobs ? double(a.jobs) : 1.0;
+    pf::logInfo("flush_offload: %u jobs in 10 s, %.0f records each; queue ran them %.2f ms each, the game thread "
+                "queued each in %.2f ms; %u waits for a context (%.1f ms); %u nodes linked back; %u render fences "
+                "waited (%.1f ms)",
+                unsigned(a.jobs), double(a.records) / jobs, double(a.runUs.exchange(0)) / 1000.0 / jobs,
+                double(a.submitUs) / 1000.0 / jobs, unsigned(a.waits), double(a.waitUs) / 1000.0, unsigned(a.linked),
+                unsigned(a.fences), double(a.fenceUs) / 1000.0);
+    a.jobs = a.waits = a.waitUs = a.submitUs = a.records = a.linked = a.fences = a.fenceUs = 0;
+    if (s_check)
+    {
+        char line[256];
+        int at = snprintf(line, sizeof(line), "flush_check: %u records; changed by field:", unsigned(s_checkTotal.exchange(0)));
+        for (uint32_t f = 0; f < CheckFieldCount && at < int(sizeof(line)) - 24; ++f)
+            at += snprintf(line + at, sizeof(line) - at, " +0x%02x %u", unsigned(CheckFields[f]),
+                           unsigned(s_checkChanged[f].exchange(0)));
+        pf::logInfo("%s", line);
+    }
+}
+
 // Present hook: the frame splits into before the first flush, the flushes, and the rest after the first flush
 // (queueing of later views, HUD, front end, Present) that an asynchronous flush could run beside.
 void flushOffloadPresent(win32::WinApplication* app)
 {
     RC_USE(app);
+    if (s_async)
+        asyncPresent();
     if (!s_timing)
         return;
     if (s_probe)
@@ -390,6 +816,17 @@ void flushOffloadPresent(win32::WinApplication* app)
                     "%.1f other work after the first flush, of it %.1f after a flush before a d3d call", unsigned(f.frames),
                     f.frameUs / n, f.beforeUs / n, f.flushUs / n, double(f.callSum) / double(f.frames), f.afterUs / n,
                     f.freeSum / n);
+        char parts[256];
+        size_t at = 0;
+        parts[0] = 0;
+        for (int i = 0; i < 8; ++i)
+            if (f.indexCount[i])
+                at += size_t(snprintf(parts + at, sizeof(parts) - at, " #%d %.2f ms x%.2f from %06x", i,
+                                      double(f.indexUs[i]) / 1000.0 / double(f.indexCount[i]),
+                                      double(f.indexCount[i]) / double(f.frames), unsigned(f.indexCaller[i])));
+        pf::logInfo("flush_timing: per call of the frame:%s", parts);
+        memset(f.indexUs, 0, sizeof(f.indexUs));
+        memset(f.indexCount, 0, sizeof(f.indexCount));
         f.frames = f.frameUs = f.beforeUs = f.flushUs = f.afterUs = f.callSum = f.freeSum = 0;
         f.sinceUs = now;
     }
@@ -405,7 +842,9 @@ void installFlushOffload(win32::WinApplication& app)
         const int core = pf::cores::core3Waited() ? 3 : 1;
         br::configureDeferral(mode == "inline" ? br::DeferInline : br::DeferThread, true, core,
                               pf::Thread::PriorityHigh + 6);
-        br::setPresentAtOnce(true);
+        // present_queued=on: Present is queued too (its hook runs on the game thread at once), so the game thread
+        // starts the next frame while the queue thread finishes this one.
+        br::setPresentAtOnce(!pf::Config::getBool("present_queued", false));
         s_defer = true;
         pf::logInfo("d3d_defer: %s mode, queue thread on core %d", mode.c_str(), core);
     }
@@ -416,7 +855,17 @@ void installFlushOffload(win32::WinApplication& app)
         s_probe = new Probe();
         win32::d3d9::bridge::g_gateHook = &probeGate;
     }
-    s_on = pf::Config::getBool("flush_offload", false);
+    const std::string offload = pf::Config::getString("flush_offload", "off");
+    s_on = offload == "on" || offload == "sync";
+    if (offload == "async")
+    {
+        if (s_defer)
+            startAsync(app);
+        else
+            pf::logError("flush_offload=async needs d3d_defer: the flush runs on the game thread");
+    }
+    if (pf::Config::getBool("flush_globals_probe", false))
+        s_globals = new GlobalsProbe();
     if (s_on)
         start(app);
 }
