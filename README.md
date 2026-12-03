@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.2.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
+> **Version 0.3.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
 > and police chases work. The game holds its 30 fps cap most of the time (about 33 fps uncapped in a race with
 > traffic at 444 MHz) and there are known issues. Expect bugs; save often.
 
@@ -137,8 +137,12 @@ in its Options menu and are kept between starts.
 | Setting | Values | Effect |
 |---------|--------|--------|
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
-| `gfx_detail` | `low` (default), `medium`, `high` | The game's Level of Detail preset (higher is slower) |
+| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Race speed: about 29 / 24 / 22 fps |
 | `scenery_scale` | `0.5` (default) to `1` | Small or distant scenery is skipped earlier below `1` (the game's own value); faster |
+| `post_effects` | `on` (default), `off` | The PC's colour grading, glow (bloom) and vignette |
+| `widescreen_fov` | `0`, `1` (default), `2` | Field of view in 16:9: the PC's, wider, widest |
+| `headlights` | `on` (default), `off` | The player's headlight on the road |
+| `carbon_particles` / `carbon_sky` | `on` (default), `off` | Smoke and flares / the moving cloud sky |
 | `car_reflections` | `on` (default), `off` | The car environment pass; off is faster but cars look flat in dark streets |
 | `frame_rate` | `30` (default), `60` | Frame cap |
 | `skip_movies` | `on` (default), `off` | Movies are slow and grey in this version, so they are skipped |
@@ -153,7 +157,7 @@ in its Options menu and are kept between starts.
 
 - Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- The picture is darker than on PC: the game's colour grading and glow are not drawn yet.
+- Depth of field is not drawn, and motion blur (High preset) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are as dark as on PC: raise Brightness in the game's Video options.
 - Movies are skipped: the game's VP6 decoder is too slow on the Vita in this version.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Report crashes with the log, please.

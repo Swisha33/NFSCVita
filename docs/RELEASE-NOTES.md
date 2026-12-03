@@ -1,5 +1,66 @@
 # Release notes
 
+## v0.3.0 (pre-release)
+
+The PC's colour grading and glow, working graphics presets, and your video settings are kept. Install the new
+`NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay.
+
+### New
+- **Colour grading and glow.** Carbon's own look is now drawn in races, free roam and menus: the colour grading
+  (the cool blue tint instead of the plain yellow-brown picture), the glow around lights and the vignette. It costs
+  almost no speed (Low: 29.0 fps with it, 28.7-29.9 without, in the same race). It can be turned off with
+  `post_effects` in the Settings screen.
+- **Medium and High presets work.** `gfx_detail` = `medium` adds road reflections and more world detail; `high`
+  also turns on motion blur. High used to crash when a race loaded; that is fixed. Race speed on this build: about
+  29 fps (Low), 24 (Medium), 22 (High).
+
+### Fixed
+- **Your video settings are kept.** The detail preset was applied again at every start, so changes in the game's
+  Video options were lost. Now the preset is applied once, and again only when you change `gfx_detail` in the
+  Settings screen.
+- The cause of both the missing effects and the High crash was one bug in the port's Direct3D layer (a screen copy
+  left the game's stack 4 bytes off).
+
+### Known issues
+- Depth of field is not drawn, and motion blur (High) uses a simple stand-in.
+- Night scenes are as dark as on PC: raise Brightness in the game's Video options if you need to.
+- The career is tested up to just after the first boss; please report anything that stops you later on, with
+  `nfscvita.log` and `nfscvita.prev.log` attached.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
+Unofficial, non-commercial fan port, not affiliated with or endorsed by Electronic Arts.
+
+## v0.2.0 (pre-release)
+
+Faster, a settings screen on the Vita, and a working Brightness slider. Install the new `NFSCVita.vpk` over the old
+one with VitaShell; your game files, saves and settings stay.
+
+### New
+- **Settings button on the LiveArea.** The game's LiveArea page now has a *Settings* button at the bottom (like the
+  GTA: San Andreas port). It opens a settings screen where you can change the port's options (frame rate, detail,
+  widescreen, audio rate, rear touch, ...) with the D-pad or touch, then save and start the game. *Start* still
+  boots the game directly. You no longer need to edit `nfscvita.cfg` by hand. The screen comes from
+  [NFSUG2_VITA](https://github.com/danos-x5/NFSUG2_VITA) by danos-x5.
+- **Brightness works.** The Brightness slider in the game's Video options now changes the picture.
+
+### Faster
+- The game's draw-list work now runs on a second CPU core while the game prepares the next frame (the approach
+  NFSUG2_VITA uses). In a career test the in-world frame rate went from about 22.6 to 26.2 fps; a race with full
+  traffic runs at about 33 fps with the 30 fps cap off (444 MHz, CapUnlocker). The speed profile (PGO) was
+  re-recorded for this build.
+- Test builds with this change showed a glitched player car now and then (giant car, ghost body, wheels off the
+  car). That is fixed in this release: each draw job now keeps its own copy of the camera data.
+
+### Known issues
+- The picture is darker than on PC: the game's colour grading and glow are not drawn yet.
+- The career is tested up to just after the first boss; please report anything that stops you later on, with
+  `nfscvita.log` and `nfscvita.prev.log` attached.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
+Unofficial, non-commercial fan port, not affiliated with or endorsed by Electronic Arts.
+
 ## v0.1.9 (pre-release)
 
 A fix for the black screen after the first boss race. Install the new `NFSCVita.vpk` over the old one; your game
