@@ -116,6 +116,8 @@ enum FragmentProgram : uint8_t
     FpCParticle,                // Carbon particles and flares (cparticle_f.cg)
     FpCSky,                     // Carbon sky, technique 0 (csky_f.cg)
     FpCWorldHeadlight,          // Carbon world family with the player's headlight (cworldhl_f.cg)
+    FpCPost,                    // Carbon screen effects' tap filters: downscale, bright pass, blur (cpost_f.cg)
+    FpCVt,                      // Carbon visual treatment: bloom, colour-grading LUT, vignette (cvt_f.cg)
     FpCount
 };
 
@@ -253,6 +255,20 @@ struct CScreenFragmentConstants
 {
     float alphaTest[4];
     float debug[4];             // x 1: debug_carbon_colors
+};
+
+struct CPostFragmentConstants
+{
+    float alphaTest[4];
+    float offsets[64];          // 16 tap offsets (xy)
+    float weights[64];          // 16 tap weights (rgba)
+    float mode[4];              // x 1: bright pass
+};
+
+struct CVtFragmentConstants
+{
+    float alphaTest[4];
+    float params[4];            // brightness, bloom scale, LUT on, vignette on
 };
 
 struct CCarVertexConstants

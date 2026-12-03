@@ -1,0 +1,38 @@
+// Carbon screen effects, Vita preset: IDI_VISUALTREATMENT_FX technique 0 (ps_2_0) as on the PC:
+//   c = scene + bloom * cfBloomScale; out.rgb = LUT3D(c) * vignette.z * cvVisualTreatmentParams.x; out.a = scene.a
+// Samplers: 0 scene (DIFFUSEMAP), 1 vignette (MISCMAP2), 2 bloom (MISCMAP3), 3 the colour-grading LUT as a 2D atlas
+// (VolumeTexture::atlas: 32 slices of 32x32 side by side, 1024x32). uParams: x brightness, y bloom scale,
+// z 1: grade with the LUT (0: technique 7, no LUT), w 1: vignette.
+
+float4 main(
+    float2 vTex0 : TEXCOORD0,
+    uniform sampler2D uTex0,
+    uniform sampler2D uTex1,
+    uniform sampler2D uTex2,
+    uniform sampler2D uTex3,
+    uniform float4 uAlphaTest,
+    uniform float4 uParams) : COLOR
+{
+    const float N = 32.0;
+    float4 scene = tex2D(uTex0, vTex0);
+    float3 c = scene.rgb + tex2D(uTex2, vTex0).rgb * uParams.y;
+    if (uParams.z > 0.5)
+    {
+        float3 s = saturate(c);
+        float z = clamp(s.b * N - 0.5, 0.0, N - 1.0);
+        float z0 = floor(z);
+        float z1 = min(z0 + 1.0, N - 1.0);
+        float u = clamp(s.r * N, 0.5, N - 0.5);
+        float v = clamp(s.g * N, 0.5, N - 0.5) / N;
+        float3 a = tex2D(uTex3, float2((z0 * N + u) / (N * N), v)).rgb;
+        float3 b = tex2D(uTex3, float2((z1 * N + u) / (N * N), v)).rgb;
+        c = lerp(a, b, z - z0);
+    }
+    float vignette = lerp(1.0, tex2D(uTex1, vTex0).z, uParams.w);
+    float4 o = float4(c * vignette * uParams.x, scene.a);
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(o.a) < uAlphaTest.y)
+        discard;
+#endif
+    return o;
+}

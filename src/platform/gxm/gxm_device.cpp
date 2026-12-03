@@ -183,6 +183,7 @@ struct Shot
     uint32_t    frame = 0;
 };
 std::atomic<Shot*> s_pendingShot{nullptr};
+std::atomic<Shot*> s_pendingPair{nullptr};    // screenshot_pairs: the second frame of a pair
 SceUID s_shotThread = -1;
 
 void writeShot(const Shot& shot);
@@ -191,12 +192,15 @@ int shotThread(SceSize, void*)
 {
     for (;;)
     {
-        Shot* shot = s_pendingShot.exchange(nullptr);
-        if (shot)
+        for (std::atomic<Shot*>* slot : { &s_pendingShot, &s_pendingPair })
         {
-            writeShot(*shot);
-            free(shot->pixels);
-            delete shot;
+            Shot* shot = slot->exchange(nullptr);
+            if (shot)
+            {
+                writeShot(*shot);
+                free(shot->pixels);
+                delete shot;
+            }
         }
         sceKernelDelayThread(200 * 1000);
     }
@@ -231,10 +235,15 @@ void screenshot(const DisplayData* display)
     // screenshot_from: first frame considered; screenshot_count: how many (default 6).
     static const uint32_t from = uint32_t(Config::getInt("screenshot_from", 0));
     static const int count = Config::getInt("screenshot_count", 6);
+    // screenshot_pairs: also the frame after each one (debug_post_ab draws it without the post effects).
+    static const uint32_t pairs = Config::getBool("screenshot_pairs", false) ? 1u : 0u;
     static int taken = 0;
     if (every <= 0 || taken >= count || !display->frameIndex || display->frameIndex < from
-        || display->frameIndex % uint32_t(every) != 0
-        || s_pendingShot.load())
+        || display->frameIndex % uint32_t(every) > pairs)
+        return;
+    const bool second = display->frameIndex % uint32_t(every) == 1;
+    std::atomic<Shot*>& slot = second ? s_pendingPair : s_pendingShot;
+    if (slot.load())
         return;
     if (s_shotThread < 0)
     {
@@ -250,7 +259,7 @@ void screenshot(const DisplayData* display)
     memcpy(pixels, display->address, bytes);
     ++taken;
     Shot* shot = new Shot{ pixels, display->frameIndex };
-    s_pendingShot.store(shot);
+    slot.store(shot);
 }
 
 void writeShot(const Shot& shot)

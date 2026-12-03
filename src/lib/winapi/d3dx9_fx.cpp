@@ -7,6 +7,7 @@
 // (github.com/vasist15-source/nfs-carbon-mac, MIT), which follows Wine's d3dx9 effect.c.
 
 #include <winapi/d3d9_internal.h>
+#include <winapi/d3d9_native.h>
 #include <winapi/kernel32.h>
 #include <platform/config.h>
 #include <platform/log.h>
@@ -159,7 +160,8 @@ struct FxParam
     void changed()                          { (slot ? slot->version : version) = ++g_fxVersion; }
 };
 
-enum FxName : uint8_t { FxNameUnknown, FxNameOther, FxNameSky, FxNameWorldReflect, FxNameWorldPrelit };
+enum FxName : uint8_t { FxNameUnknown, FxNameOther, FxNameSky, FxNameWorldReflect, FxNameWorldPrelit,
+                        FxNameScreenEffect };
 
 struct FxPass
 {
@@ -323,7 +325,7 @@ enum FxFamily : uint8_t
 {
     FamilyNone,
     FamilyWorld,        // cworld: the "lowlod" world shaders
-    FamilyScreen,       // cscreen: clip-space quads, the texture of sampler 0 shown as it is
+    FamilyScreen,       // clip-space quads: cscreen (sampler 0 as it is), cpost (tap filters), cvt (visual treatment)
     FamilyCar,          // ccar: harmonic diffuse light, paint and decals, no specular or environment map
     FamilyMask,         // cmask: front-end quads cut out by a mask texture (the minimap)
     FamilyParticle,     // cparticle: camera-facing particle and flare quads (not streak_flares)
@@ -344,6 +346,10 @@ FxFamily familyOf(const std::string& name)
             return FamilyWorld;
     // The scene is drawn into a 640x480 target; visual treatment puts it on the back buffer (run 53's dump).
     if (name == "IDI_VISUALTREATMENT_FX")
+        return FamilyScreen;
+    // The bloom chain before it: bright pass and downscales (DownScaleForBloom, DownScale4x4, ...). Through the
+    // stand-in they were plain copies: no bloom, no glow (run vtprobe).
+    if (name == "IDI_SCREENEFFECT_FX")
         return FamilyScreen;
     // IDI_CARNORMALMAP_FX (the tyres) has IDI_CAR_FX's inputs; drawn without its normal map. Through the stand-in its
     // model-space positions landed as clip coordinates: a tread-textured block mid-screen (runs 87-91).
@@ -517,7 +523,7 @@ public:
                     : m_family == FamilyUcap ? EffectKindCarbonUcap
                     : m_skyProcedural ? EffectKindCarbonSky : EffectKindCarbonWorld;
         // Car family: the stage the diffuse map is on (s0 in IDI_CAR_FX technique 2, s1 in technique 3).
-        effect.pass = m_family == FamilyCar ? m_diffuseStage : 0;
+        effect.pass = m_family == FamilyCar ? m_diffuseStage : m_family == FamilyScreen ? m_screenVariant : 0;
         effect.pad[0] = effect.pad[1] = 0;
         for (uint32_t i = 0; i < render::MaxSamplers; ++i)
             textures[i] = nullptr;
@@ -555,7 +561,8 @@ public:
     {
         if (m_nameKind == FxNameUnknown)
             m_nameKind = m_name == "IDI_SKY_FX" ? FxNameSky : m_name == "IDI_WORLDREFLECT_FX" ? FxNameWorldReflect
-                       : m_name == "IDI_WORLDPRELIT_FX" ? FxNameWorldPrelit : FxNameOther;
+                       : m_name == "IDI_WORLDPRELIT_FX" ? FxNameWorldPrelit
+                       : m_name == "IDI_SCREENEFFECT_FX" ? FxNameScreenEffect : FxNameOther;
         return m_nameKind;
     }
     // Floats of a numeric parameter (n of them, zero-filled), false when the effect has no such parameter.
@@ -641,6 +648,7 @@ public:
     mutable std::pair<const char*, int> m_literalSlots[32] = {};
     mutable std::vector<std::pair<const char*, int>> m_literalIndices;     // literalIndex cache   // IDI_SKY_FX technique 0 open: csky programs
     uint8_t                     m_diffuseStage = 1;     // car family: stage of DIFFUSEMAP_SAMPLER in the open pass
+    uint8_t                     m_screenVariant = 0;    // screen family: the pass's program (screenPass)
 
 private:
     Object*                     m_device;
@@ -1577,6 +1585,68 @@ void logStandIn(const FxEffect& fx)
                     unsigned(fx.m_technique), technique.c_str());
 }
 
+// Screen family pass: its program (m_screenVariant, the draw's EffectDraw::pass) and values. False: the stand-in.
+//   IDI_SCREENEFFECT_FX (ps_2_0 tap filters, work/fx): t5 DownScaleForBloom 16 taps / 16 then rgb^3 * sat(a); t2
+//   DownScale4x4 16 taps / 16; t3 DownScale2x2 4 taps / 4; t1 GaussBlur5x5 13 weighted taps; t0 TwoPassBlur 15. The
+//   others (motion blur downscale, texture blends) keep the stand-in.
+//   IDI_VISUALTREATMENT_FX t0: scene + bloom * cfBloomScale through the LUT, times vignette.z and
+//   cvVisualTreatmentParams.x; t1 (depth of field, LUT on stage 5) the same without the LUT; other techniques show
+//   the scene (cscreen). Setting post_effects (default on): off draws the visual treatment as cscreen did.
+bool screenPass(FxEffect& fx, Device& device)
+{
+    static pf::LazyBool post_setting;
+    const bool post = post_setting.get("post_effects", true);
+    Device* d = &device;
+    const uint32_t t = fx.m_technique;
+    fx.m_screenVariant = 0;
+    if (fx.nameKind() == FxNameScreenEffect)
+    {
+        uint32_t taps = 0;
+        float weight = 0.0f, bright = 0.0f;
+        switch (t)
+        {
+        case 5: taps = 16; weight = 1.0f / 16.0f; bright = 1.0f; break;
+        case 2: taps = 16; weight = 1.0f / 16.0f; break;
+        case 3: taps = 4; weight = 0.25f; break;
+        case 1: taps = 13; break;
+        case 0: taps = 15; break;
+        default: return false;
+        }
+        if (!post)
+            return false;
+        float offsets[64], weights[64], mode[4] = { bright, 0.0f, 0.0f, 0.0f };
+        fx.floatsOf("cavSampleOffsets", offsets, 64);
+        if (weight > 0.0f)
+            for (uint32_t i = 0; i < 64; ++i)
+                weights[i] = i < taps * 4 ? weight : 0.0f;
+        else
+        {
+            fx.floatsOf("cavSampleWeights", weights, 64);
+            for (uint32_t i = taps * 4; i < 64; ++i)
+                weights[i] = 0.0f;
+        }
+        fx.plainStore(d, CarbonSampleOffsets, offsets, 64);
+        fx.plainStore(d, CarbonSampleWeights, weights, 64);
+        fx.plainStore(d, CarbonTextureOffset, mode, 4);
+        fx.m_screenVariant = 1;
+        return true;
+    }
+    if (!post || (t != 0 && t != 1))
+        return true;
+    float vt[4] = { 1.0f, 0.0f, 0.0f, 0.0f }, bloom = 0.0f;
+    if (!fx.floatsOf("cvVisualTreatmentParams", vt, 4))
+        vt[0] = 1.0f;
+    fx.floatsOf("cfBloomScale", &bloom, 1);
+    const float params[4] = { vt[0], bloom, 0.0f, 1.0f };
+    fx.plainStore(d, CarbonTextureOffset, params, 4);
+    fx.m_screenVariant = t == 0 ? 2 : 3;
+    static uint32_t s_draws = 0;
+    if (s_draws++ % 600 == 0)
+        pf::logInfo("d3dx9: visual treatment technique %u: params %.3f %.3f %.3f %.3f, bloom scale %.3f", unsigned(t),
+                    vt[0], vt[1], vt[2], vt[3], bloom);
+    return true;
+}
+
 // A family pass: its values into the effect's block, and the effect becomes the device's pass for the draws.
 void applyFamily(FxEffect& fx, Device& device)
 {
@@ -1589,8 +1659,14 @@ void applyFamily(FxEffect& fx, Device& device)
     }
     if (fx.family() == FamilyScreen)
     {
+        if (!screenPass(fx, device))
+        {
+            logStandIn(fx);
+            return;
+        }
         device.setEffectPass(&fx);
-        D3D_LOG_ONCE("d3dx9: Carbon screen effects draw with cscreen_v / cscreen_f");
+        D3D_LOG_ONCE("d3dx9: Carbon screen effects draw with cscreen_f, cpost_f (bloom chain), cvt_f (visual "
+                     "treatment)");
         return;
     }
     Device* d = &device;
@@ -1985,6 +2061,9 @@ reg32 BeginPass(FxEffect& fx, const x86::CPU& cpu)
     if (fx.m_technique >= fx.m_techniques.size() || pass >= fx.m_techniques[fx.m_technique].passes.size())
         return D3DERR_INVALIDCALL;
     fx.m_pass = pass;
+    if (bridge::dumpingFrame())
+        pf::logInfo("dump: BeginPass %s technique %u %s pass %u", fx.name().c_str(), unsigned(fx.m_technique),
+                    fx.m_techniques[fx.m_technique].name.c_str(), unsigned(pass));
     D3D_LOG_ONCE("d3dx9: effect passes begin (no shader translation yet: draws use the fixed-function path with the "
                  "passes' states and sampler textures)");
     applyPass(fx, cpu, true);

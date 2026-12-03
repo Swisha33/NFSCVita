@@ -553,6 +553,9 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
     // World: stages 1 and 2 hold the projected headlight's textures (cworldhl; unused by cworld).
     if (effect.kind == EffectKindCarbonWorld)
         return slot < 3 ? int(slot) : -1;
+    // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp).
+    if (effect.kind == EffectKindCarbonScreen && effect.pass >= 2)
+        return slot < 4 ? int(slot) : -1;
     if (effect.kind == EffectKindCarbonScreen
         || effect.kind == EffectKindCarbonParticle || effect.kind == EffectKindCarbonBone
         || effect.kind == EffectKindCarbonUcap)
@@ -580,10 +583,13 @@ namespace
 const int s_carbonSlots[CarbonSlotCount] = { PWorldViewProj, PTextureOffset, PDiffuseMin, PDiffuseRange,
                                              PHarmonicCoeff, PLocalEyePos, PSpecularMin, PSpecularRange,
                                              PEnvmapMin, PEnvmapRange, PHeadlightColor, PWorldView, PBlendMatrices,
-                                             PBlendMatrices, PBlendMatrices, PBlendMatrices, PWorld, PHeadlightWVP };
+                                             PBlendMatrices, PBlendMatrices, PBlendMatrices, PWorld, PHeadlightWVP,
+                                             PBlendMatrices, PBlendMatrices };
 // Offset of a slot inside its parameter: Carbon's UCAP PCA weights follow the 16 bone matrices (BlendMatrices holds
 // 256 + 3 * 32 floats).
-const uint32_t s_carbonSlotOffsets[CarbonSlotCount] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 288, 320, 0, 0 };
+// The screen effects' tap offsets and weights use the bone matrices' floats too.
+const uint32_t s_carbonSlotOffsets[CarbonSlotCount] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 288, 320, 0, 0,
+                                                        0, 64 };
 }
 
 uint16_t carbonBlockCreate()
@@ -705,10 +711,13 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     }
     if (effect.kind == EffectKindCarbonScreen)
     {
+        // Pass (d3dx9_fx.cpp screenVariant): 0 the scene as it is, 1 tap filter, 2 visual treatment with the LUT,
+        // 3 without it.
         b.vertexProgram = render::VpCScreen;
-        b.fragmentProgram = render::FpCScreen;
-        b.samplerCount = 1;
-        b.samplers[0] = samplerOf(render::AddressClamp, false);
+        b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
+        b.samplerCount = effect.pass >= 2 ? 4 : 1;
+        for (uint32_t i = 0; i < b.samplerCount; ++i)
+            b.samplers[i] = samplerOf(render::AddressClamp, false);
         b.deviceStates = true;
         return;
     }
@@ -925,6 +934,21 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
 {
     static pf::LazyBool debug_setting;
     const float debug = debug_setting.get("debug_carbon_colors", false) ? 1.0f : 0.0f;
+    if (effect.kind == EffectKindCarbonScreen && effect.pass == 1)
+    {
+        render::CPostFragmentConstants& c = *reinterpret_cast<render::CPostFragmentConstants*>(out);
+        memcpy(c.offsets, own + s_offsets[PBlendMatrices], sizeof(c.offsets));
+        memcpy(c.weights, own + s_offsets[PBlendMatrices] + 64, sizeof(c.weights));
+        memcpy(c.mode, own + s_offsets[PTextureOffset], sizeof(c.mode));
+        return;
+    }
+    if (effect.kind == EffectKindCarbonScreen && effect.pass >= 2)
+    {
+        render::CVtFragmentConstants& c = *reinterpret_cast<render::CVtFragmentConstants*>(out);
+        memcpy(c.params, own + s_offsets[PTextureOffset], sizeof(c.params));
+        c.params[2] = effect.pass == 2 ? 1.0f : 0.0f;
+        return;
+    }
     if (effect.kind == EffectKindCarbonScreen)
     {
         render::CScreenFragmentConstants& c = *reinterpret_cast<render::CScreenFragmentConstants*>(out);

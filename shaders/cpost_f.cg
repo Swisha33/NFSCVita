@@ -1,0 +1,25 @@
+// Carbon screen effects, Vita preset: IDI_SCREENEFFECT_FX's tap filters (DownScaleForBloom, DownScale4x4,
+// DownScale2x2, GaussBlur5x5, TwoPassBlur). Up to 16 taps of sampler 0 at uv + uOffsets[i].xy, each times
+// uWeights[i] (unused taps weigh 0). uMode.x 1: DownScaleForBloom's bright pass, rgb = c.rgb^3 * saturate(c.a).
+
+float4 main(
+    float2 vTex0 : TEXCOORD0,
+    uniform sampler2D uTex0,
+    uniform float4 uAlphaTest,
+    uniform float4 uOffsets[16],
+    uniform float4 uWeights[16],
+    uniform float4 uMode) : COLOR
+{
+    float4 c = float4(0.0, 0.0, 0.0, 0.0);
+    for (int i = 0; i < 16; ++i)
+        c += tex2D(uTex0, vTex0 + uOffsets[i].xy) * uWeights[i];
+    float a = saturate(c.a);
+    float3 bright = c.rgb * c.rgb * c.rgb * a;
+    c.rgb = lerp(c.rgb, bright, uMode.x);
+    c.a = lerp(c.a, a, uMode.x);
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
+        discard;
+#endif
+    return c;
+}

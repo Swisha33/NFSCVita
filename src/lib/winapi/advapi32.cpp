@@ -98,10 +98,16 @@ LSTATUS RegQueryValueExA(WinApplication* app, x86::CPU& cpu,
     RC_USE(lpReserved);
     registry::Key* key = keyOf(app, hKey);
     if (!key)
+    {
+        pf::logInfo("RegQueryValueExA(0x%08x, %s): invalid key", unsigned(hKey), lpValueName ? lpValueName : "");
         return ERROR_INVALID_HANDLE;
+    }
     const LSTATUS result = LSTATUS(registry::query(key, lpValueName ? lpValueName : "", lpType, lpData, lpcbData));
     if (result == ERROR_FILE_NOT_FOUND)
         pf::logInfo("RegQueryValueExA: no value %s", lpValueName ? lpValueName : "(default)");
+    else if (lpValueName && !strcmp(lpValueName, "FirstTime"))
+        pf::logInfo("RegQueryValueExA: FirstTime -> %u, data %u (from 0x%08x)", unsigned(result),
+                    lpData ? unsigned(lpData[0]) : 0u, callerAddress(app, cpu));
     return result;
 }
 
@@ -109,10 +115,20 @@ LSTATUS RegSetValueExA(WinApplication* app, x86::CPU& cpu,
                        HKEY hKey, LPCSTR lpValueName, DWORD Reserved, DWORD dwType, const BYTE* lpData,
                        DWORD cbData)
 {
-    RC_USE(Reserved);
     registry::Key* key = keyOf(app, hKey);
     if (!key)
+    {
+        pf::logInfo("RegSetValueExA(0x%08x, %s): invalid key", unsigned(hKey), lpValueName ? lpValueName : "");
         return ERROR_INVALID_HANDLE;
+    }
+    // Windows refuses a nonzero Reserved. Carbon's start-up 007346b0 writes "FirstTime" with Reserved 1, so on PC that
+    // write fails and FirstTime keeps the 0 the settings save stored; storing it here made every start a first start,
+    // which re-applied the detail preset over the player's video settings.
+    if (Reserved != 0)
+    {
+        pf::logInfo("RegSetValueExA: %s refused (Reserved %u)", lpValueName ? lpValueName : "", unsigned(Reserved));
+        return 87;  // ERROR_INVALID_PARAMETER
+    }
     // The game's video settings (g_*): who writes which value (the Vita preset kept coming back as Medium, run 98).
     if (lpValueName && lpValueName[0] == 'g' && lpValueName[1] == '_' && dwType == 4 && lpData && cbData >= 4)
     {

@@ -943,7 +943,18 @@ uint32_t runRecords(uint32_t from, uint32_t to, bool publish)
             r += QueueWords - (r & QueueMask);
             continue;
         }
+        // Setting debug_queue_watch=<guest address> (hex, default off): logs the queued records that change that word.
+        static const reg32 s_watch = reg32(strtoul(pf::Config::getString("debug_queue_watch", "0"), nullptr, 16));
+        const reg32 before = s_watch ? reg32(d.app->getMemory<reg32>(s_watch)) : 0u;
         r += runRecord(p);
+        if (__builtin_expect(s_watch != 0, 0) && reg32(d.app->getMemory<reg32>(s_watch)) != before)
+        {
+            static int s_logged = 0;
+            if (s_logged++ < 20)
+                pf::logError("debug_queue_watch: [0x%08x] 0x%08x -> 0x%08x by queued %s, words %08x %08x %08x %08x %08x %08x",
+                             unsigned(s_watch), unsigned(before), unsigned(reg32(d.app->getMemory<reg32>(s_watch))),
+                             opName(p[0] & 0xff), p[1], p[2], p[3], p[4], p[5], p[6]);
+        }
         if (publish && (++n & ReadPublishMask) == 0)
         {
             d.read.store(r, std::memory_order_seq_cst);
@@ -1412,7 +1423,11 @@ void queueGuestCall(void (*method)(WinApplication*, x86::CPU&), reg32 self, cons
 {
     Deferral& d = s_defer;
     if (!d.scratch)
+    {
         d.scratch = new win32::MemMap(64 * 1024, win32::MemMap::Low);
+        pf::logInfo("d3d_defer: guest-call stack 0x%08x..0x%08x", unsigned(d.scratch->getBlockStart()),
+                    unsigned(d.scratch->getBlockStart() + d.scratch->getBlockSize()));
+    }
     const uint32_t blobWords = blobArg < count ? (blobBytes + 3) / 4 : 0;
     uint32_t* w = put(OpGuestCall, 3 + count + blobWords);
     w[0] = uint32_t(reinterpret_cast<uintptr_t>(method));

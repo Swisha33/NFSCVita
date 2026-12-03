@@ -1361,11 +1361,56 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         107-116 mph clean (work/shots_viewfix1). Light contexts are not copied yet (UG2 copies them too).
       - Brightness: SetGammaRamp turns the game's ramp into an exponent for the GXM present blit (game_gamma);
         g_Brightness 52 -> 0.98. The Video menu values persist in registry.txt (detection 0071d0a0 runs only
-        while FirstTime=1). Still darker than PC: no LUT colour grade / bloom yet.
+        while FirstTime=1). (LUT colour grade and bloom: see Post effects below.)
       - Launcher (0.2.0): eboot.bin = settings screen from NFSUG2_VITA (src/launcher, CPU-drawn), the game is
         app0:game.bin (sceAppMgrLoadExec). LiveArea a1 gate = Start straight into the game; frame3 Settings
         button (psla:-config, read with sceAppUtilAppEventParseLiveArea, as gtasa_vita). PGO re-recorded
         (pgo_async2); boot race uncapped at 444 MHz ~33 fps (work/vita_rel020.log).
+      - **Post effects (2026-12-03, after 0.2.0):** the game runs IDI_SCREENEFFECT_FX t5 DownScaleForBloom, t2
+        DownScale4x4 and IDI_VISUALTREATMENT_FX t0 every frame (run vtprobe); they drew through the stand-in and
+        cscreen (plain copies). Now: SCREENEFFECT t0-t3/t5 -> cpost_f (16 taps of cavSampleOffsets, weights 1/16 or
+        cavSampleWeights, t5's bright pass rgb^3 * sat(a)); VT t0 -> cvt_f (scene + bloom * cfBloomScale through the
+        LUT, * vignette.z * cvVisualTreatmentParams.x, as visualtreatment_t0p0_ps), t1 the same without its LUT. The
+        32^3 LUT volume is sampled as a 1024x32 2D atlas (VolumeTexture::atlas, two slice taps lerped). Setting
+        post_effects (Display, default on). No fps cost at the 30 cap (work/vita_bloom1.log). Brightness about the
+        same as before (avg rgb ~12/16/18), now teal-graded like the PC; the PC's own night frame (pcref f34801) is
+        darker still (4/5/7). Not done: t4 motion-blur downscale, t6/t7, VT t1's depth of field.
+        **Correction (same day, runs ab/ab2/ab4/roam2):** in races the chain does NOT run. vtprobe only logged the
+        first 40 passes (loading screens). VT draws: ~600 in the first ~200 frames, then none for 2600 race frames;
+        race frame dumps (debug_frame_dump) have no SCREENEFFECT/VISUALTREATMENT BeginPass. Cause: the frame-end
+        code runs the post chain 00726430 (motionblur, bloom, VT; called at 0072e756) only inside
+        `if [0xa65360]` (g_MotionBlurEnable, 0072e705), and 00726430 also needs [0xab0908], the motion-blur
+        texture created by 0071ab60 (also only with motion blur) as format 0x71 = A16B16G16R16F, which our
+        CheckDeviceFormat does not offer. The Low preset (gfx_detail) sets g_MotionBlurEnable = 0. The other VT
+        users: 007268e0 ("uvesovercliff", needs [[0xab0b80]+0x98], set by 0064ca00, a scripted effect) and
+        00726a00. So the on/off screenshot pairs (work/release/screens) differ by motion only. Test switches
+        added: debug_post_ab (frame 150n+1 drawn without the post effects), debug_post_bloom (that frame shows
+        the bloom texture), screenshot_pairs. Effect object table: [0xb42fb8 + 4 * index of 0xa6408c's list]
+        (VT = 0xb42fe8, Particles 0xb42ff0, SCREENEFFECT 0xb43010).
+        Presets (007115d0, level [0xab0ae8]): Low = VT off/motion blur off, Medium (>= 1) = VT on, High (>= 2) =
+        motion blur on. Motion blur is capped by [0xa653c8] (0x723760: VT effect has a valid "motionblur"
+        technique) and cleared again by 00712d40 when its two render targets (format [0xa63e5c]) fail. Run
+        vita_high (gfx_detail=high, registry g_MotionBlurEnable=1): the game keeps g_MotionBlurEnable = 1 but
+        "CreateTexture 640x480 format 0x71 usage 0x1 not supported", then while loading into the world
+        "SetRenderTarget returned 0x8876086c", "D3DXSaveSurfaceToFileInMemory not supported yet" and
+        "dynamic_call: no method registered at guest address 0x00000000" (crash). Medium changes nothing for
+        the post chain (motion blur stays off). Registry, cfg and launcher restored; saves unchanged.
+        **Fixed (same day, runs high2-high4, race_high*, race_low/medium, ab_fixed, preset_a-d):**
+        (1) A16B16G16R16F (0x71) render targets are offered (CheckDeviceFormat with RENDERTARGET) and kept as
+        A8R8G8B8, like the Mac/Android ports offer the format; High's motion-blur targets now exist.
+        (2) The real crash and the reason the post chain never ran in races: the queued StretchRect
+        (d3d9.cpp deviceStretchRect, d3d_defer) popped 24 bytes instead of 28 (return address + this + 5 args),
+        leaving the game's stack 4 bytes off. On High it crashed in 007311b0/00743380 (a "photo" capture state
+        compared with a garbage ebp, then a jump through an empty callback); on Low it silently broke the
+        frame-end post code. With 28: the visual treatment draws every race frame on all presets (A/B pairs
+        work/release/screens/post_fixed_low_*.png show the grading and glow).
+        (3) Presets were re-applied on every start: 007346b0 writes "FirstTime" with RegSetValueExA Reserved = 1,
+        which Windows refuses; we stored FirstTime = 1, so every start was a first start and Video-menu changes
+        were reset. RegSetValueExA now refuses Reserved != 0; main.cpp removes FirstTime once when gfx_detail
+        differs from the stored VitaDetail value, so a changed preset applies on the next start.
+        Race fps (non-PGO test build, boot_race, ~100 s): Low 29.0 (28.7-29.9 before, so the effects cost ~0),
+        Medium 23.9, High 17.2 (13.4 with d3d_defer/flush_offload off). Diagnostics added: callAddressZero logs
+        the host caller and registers; debug_queue_watch=<hex address> logs queued records that change a word.
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

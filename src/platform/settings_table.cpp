@@ -34,12 +34,17 @@ const Setting s_table[] =
 
     // ---- Display ----
     ENUM("frame_rate", Display, 0, "30|60", "30 locks to 30 fps for steady pacing; 60 shows each frame for one vblank.", 0),
-    ENUM("gfx_detail", Display, 0, "low|medium|high", "The game's level of detail preset for first starts; higher is slower. Change single options in the game's Video menu.", 0),
+    ENUM("gfx_detail", Display, 0, "low|medium|high", "The game's detail preset, applied on the next start after a change; higher is slower. Video menu changes are kept until then.", 0),
     BOOL("game_gamma", Display, 1, "Apply the game's Brightness option (Options, Video) to the picture.", 0),
     BOOL("widescreen", Display, 1, "16:9 picture; off is the original 4:3 stretched.", 0),
     BOOL("hud_widescreen", Display, 1, "HUD laid out for 16:9.", 0),
     BOOL("menu_widescreen", Display, 1, "Menus laid out for 16:9.", 0),
     ENUM("fit_4_3", Display, 0, "stretch|pillarbox", "How a 4:3 picture fills the screen: stretched, or with black bars.", 0),
+    BOOL("post_effects", Display, 1, "The PC's colour grading, bloom glow and vignette (visual treatment); off shows the plain scene.", 0),
+    INT("widescreen_fov", Display, 1, 0, 2, 1, "Field of view in 16:9: 0 the PC's hor+ view, 1 wider (default), 2 widest.", 0),
+    BOOL("headlights", Display, 1, "The player's headlight lights the road and scenery.", 0),
+    BOOL("carbon_particles", Display, 1, "Smoke, sparks and light flares drawn with the port's shaders; off uses a plainer fallback.", 0),
+    BOOL("carbon_sky", Display, 1, "The PC's moving sky with clouds; off draws the simpler sky.", 0),
     BOOL("car_reflections", Display, 1, "The car environment reflections; off is faster but cars look flat in dark streets.", 0),
     INT("envmap_interval", Display, 3, 1, 6, 1, "The car reflection's six faces are redrawn over this many frames; 1 is every frame (slowest).", 0),
     ENUM("scenery_scale", Display, 0, "0.5|0.6|0.7|0.8|0.9|1", "Small or distant scenery is skipped earlier below 1 (the game's own value); lower is faster.", 0),
@@ -54,6 +59,8 @@ const Setting s_table[] =
     // ---- Performance ----
     BOOL("use_core3", Performance, 1, "Use the Vita's fourth CPU core when CapUnlocker opens it.", 0),
     INT("stream_track_kb", Performance, 46000, 30000, 60000, 1000, "Track streaming pool in KB; larger can crash at the career start.", 0),
+    INT("stream_subpool_kb", Performance, 46000, 30000, 60000, 1000, "Streaming sub-pool in KB (cars and the track); smaller can stop a race with top-tier cars from loading.", 0),
+    INT("audio_pool_kb", Performance, 32768, 16384, 32768, 1024, "Audio pool in KB; smaller frees memory but sounds may drop.", 0),
     INT("texture_cache_mb", Performance, 12, 0, 64, 1, "Memory for kept texture levels in MB.", 0),
 
     // ---- Developer ----

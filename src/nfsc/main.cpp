@@ -1043,6 +1043,22 @@ int main(int, char**)
     // Carbon reads HKLM\SOFTWARE\Electronic Arts\EA GAMES\Need for Speed Carbon (Install Dir, Language, ...) in
     // 007346b0; registry.txt in the data folder supplies them.
     win32::registry::load(dataPath("registry.txt").c_str());
+    {
+        // The game applies its detail preset (from the adapter id, setting gfx_detail) only on a first start: no
+        // "FirstTime" value in HKLM\Software\Electronic Arts\Need for Speed Carbon (007346b0); later starts keep the
+        // player's video settings. A changed gfx_detail removes FirstTime once, so the new preset applies.
+        using namespace win32::registry;
+        Key* key = find(root(win32::HKEY_LOCAL_MACHINE), "Software\\Electronic Arts\\Need for Speed Carbon", true);
+        const std::string detail = pf::Config::getString("gfx_detail", "low");
+        char applied[16] = {};
+        x86::reg32 type = 0, size = sizeof(applied) - 1;
+        if (query(key, "VitaDetail", &type, applied, &size) != 0 || detail != applied)
+        {
+            removeValue(key, "FirstTime");
+            setValue(key, "VitaDetail", REG_SZ, detail.c_str(), x86::reg32(detail.size() + 1));
+            pf::logInfo("registry: detail preset %s applies on this start", detail.c_str());
+        }
+    }
     win32::kernel32::setModulePath(s_guestExePath);
     win32::kernel32::setResourceSection(nfsc::layout::imageBase, nfsc::layout::resourceSection);
     {

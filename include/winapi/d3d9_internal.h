@@ -92,6 +92,7 @@ enum : DWORD
     D3DFMT_D16      = 80,
     D3DFMT_INDEX16  = 101,
     D3DFMT_INDEX32  = 102,
+    D3DFMT_A16B16G16R16F = 113,   // offered for render targets only, stored as A8R8G8B8 (d3d9_device.cpp)
     D3DFMT_DXT1     = 0x31545844,
     D3DFMT_DXT3     = 0x33545844,
     D3DFMT_DXT5     = 0x35545844
@@ -691,6 +692,11 @@ public:
     static uint32_t pixelBytes(DWORD format);
     // Levels of a full chain down to 1x1x1.
     static uint32_t fullChain(UINT width, UINT height, UINT depth);
+    // Level 0 as a 2D texture for the visual treatment's LUT lookup (cvt_f.cg): AtlasSize slices of
+    // AtlasSize x AtlasSize side by side, resampled when the volume has another size. Rebuilt after the guest wrote
+    // the levels (levelAddress hands them out); null for formats other than A8R8G8B8 / X8R8G8B8.
+    enum { AtlasSize = 32 };
+    const render::TextureStorage* atlas() const;
 
     HRESULT GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device);
     DWORD SetPriority(WinApplication* app, x86::CPU& cpu, DWORD priority);
@@ -714,6 +720,8 @@ private:
     MemMap*                 m_memory = nullptr;
     std::vector<uint32_t>   m_offsets;      // per level, into m_memory
     std::vector<bool>       m_locked;
+    mutable render::TextureStorage* m_atlas = nullptr;
+    mutable bool            m_atlasDirty = true;
 };
 
 // IDirect3DQuery9 (Carbon): an event query is always finished, an occlusion query always sees QueryVisiblePixels
@@ -919,6 +927,8 @@ enum CarbonSlot : uint8_t
     CarbonPcaZ,                     // 32
     CarbonHeadlightWvp,             // 16: cmHeadlight1WVP
     CarbonHeadlight,                // 4: x headlight_colour_scale.x while the pass projects the headlight, else 0
+    CarbonSampleOffsets,            // 64: screen effects' 16 tap offsets (in the bone matrices' floats)
+    CarbonSampleWeights,            // 64: their 16 tap weights
     CarbonSlotCount
 };
 // debug_frame_dump: the Carbon effect and technique whose pass is open (d3dx9_fx.cpp), or null.

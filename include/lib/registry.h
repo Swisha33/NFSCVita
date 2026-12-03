@@ -40,6 +40,8 @@ Key* find(Key* parent, const char* path, bool create);
 void setValue(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size);
 // Stores a value unless the key has one of that name (defaults); saves the file when it adds one.
 void setDefault(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size);
+// Removes a value if the key has it and saves the file.
+void removeValue(Key* key, const std::string& name);
 // RegQueryValueExA: ERROR_SUCCESS, ERROR_FILE_NOT_FOUND (2) or ERROR_MORE_DATA (234).
 x86::reg32 query(Key* key, const std::string& name, x86::reg32* type, void* data, x86::reg32* size);
 

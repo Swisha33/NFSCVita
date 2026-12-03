@@ -1,9 +1,12 @@
 // IDirect3DVolumeTexture9: levels in guest memory, no GPU copy yet (GXM has no 3D textures). Carbon creates one
 // for its colour-grading LUT (0073c1a0, filled by D3DXFillVolumeTexture with callback 0073c100) and loads a 32^3
-// DDS volume from GLOBALB.BUN (0070f670). The visual treatment needs the LUT as a 2D atlas later.
+// DDS volume from GLOBALB.BUN (0070f670). The visual treatment samples level 0 as a 2D atlas (atlas()).
 
 #include <winapi/d3d9_internal.h>
 #include <platform/log.h>
+#include <platform/gxm.h>
+#include <cmath>
+#include <vector>
 
 namespace win32 { namespace d3d9
 {
@@ -52,12 +55,105 @@ VolumeTexture::VolumeTexture(Device* device, UINT width, UINT height, UINT depth
 
 VolumeTexture::~VolumeTexture()
 {
+    if (m_atlas)
+        pf::gxm::Device::get().release(m_atlas);
     delete m_memory;
 }
 
 x86::reg32 VolumeTexture::levelAddress(uint32_t level) const
 {
+    // Every writer (LockBox, D3DXFillVolumeTexture, the DDS loader) gets the texels from here.
+    m_atlasDirty = true;
     return m_memory->getBlockStart() + m_offsets[level];
+}
+
+const render::TextureStorage* VolumeTexture::atlas() const
+{
+    if (!m_atlasDirty)
+        return m_atlas;
+    if (!m_memory || pixelBytes(m_format) != 4)
+        return nullptr;
+    const uint32_t n = AtlasSize;
+    if (!m_atlas)
+    {
+        render::TextureDesc desc = {};
+        desc.format = pf::texture::FormatARGB8888;
+        desc.levels = 1;
+        desc.width = uint16_t(n * n);
+        desc.height = uint16_t(n);
+        m_atlas = pf::gxm::Device::get().createTexture(desc);
+        if (!m_atlas)
+            return nullptr;
+    }
+    m_atlasDirty = false;
+    const uint8_t* src = g_guestBase + m_memory->getBlockStart() + m_offsets[0];
+    const uint32_t w = width(0), h = height(0), d = depth(0), row = rowPitch(0), slice = slicePitch(0);
+    const bool opaque = m_format == D3DFMT_X8R8G8B8;
+    std::vector<uint8_t> pixels(size_t(n) * n * n * 4);
+    // Atlas texel (z * n + x, y) = volume texel (x, y, z); another size is resampled trilinearly at the centres.
+    for (uint32_t z = 0; z < n; ++z)
+        for (uint32_t y = 0; y < n; ++y)
+            for (uint32_t x = 0; x < n; ++x)
+            {
+                uint8_t* out = &pixels[(size_t(y) * n * n + z * n + x) * 4];
+                if (w == n && h == n && d == n)
+                {
+                    memcpy(out, src + z * slice + y * row + x * 4, 4);
+                }
+                else
+                {
+                    const uint32_t size[3] = { w, h, d };
+                    const uint32_t at[3] = { x, y, z };
+                    uint32_t i0[3], i1[3];
+                    float f[3];
+                    for (int a = 0; a < 3; ++a)
+                    {
+                        float p = (float(at[a]) + 0.5f) * float(size[a]) / float(n) - 0.5f;
+                        p = p < 0.0f ? 0.0f : p > float(size[a] - 1) ? float(size[a] - 1) : p;
+                        i0[a] = uint32_t(p);
+                        i1[a] = i0[a] + 1 < size[a] ? i0[a] + 1 : i0[a];
+                        f[a] = p - float(i0[a]);
+                    }
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        float v = 0.0f;
+                        for (int k = 0; k < 8; ++k)
+                        {
+                            const uint32_t tx = k & 1 ? i1[0] : i0[0], ty = k & 2 ? i1[1] : i0[1];
+                            const uint32_t tz = k & 4 ? i1[2] : i0[2];
+                            const float wgt = (k & 1 ? f[0] : 1.0f - f[0]) * (k & 2 ? f[1] : 1.0f - f[1])
+                                            * (k & 4 ? f[2] : 1.0f - f[2]);
+                            v += wgt * float(src[tz * slice + ty * row + tx * 4 + c]);
+                        }
+                        out[c] = uint8_t(v + 0.5f);
+                    }
+                }
+                if (opaque)
+                    out[3] = 255;
+            }
+    pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, pixels.data(), n * n * 4);
+    static int s_logged = 0;
+    if (s_logged < 8)
+    {
+        ++s_logged;
+        // How far the table is from "no change" (texel (r, g, b) = colour (r, g, b)), 0..255 per channel.
+        double dev = 0.0;
+        for (uint32_t z = 0; z < n; ++z)
+            for (uint32_t y = 0; y < n; ++y)
+                for (uint32_t x = 0; x < n; ++x)
+                {
+                    const uint8_t* t = &pixels[(size_t(y) * n * n + z * n + x) * 4];
+                    const float e[3] = { float(z) * 255.0f / float(n - 1), float(y) * 255.0f / float(n - 1),
+                                         float(x) * 255.0f / float(n - 1) };   // BGRA bytes: b = z, g = y, r = x
+                    for (int c = 0; c < 3; ++c)
+                        dev += fabsf(float(t[c]) - e[c]);
+                }
+        const uint8_t* mid = &pixels[(size_t(n / 2) * n * n + (n / 2) * n + n / 2) * 4];
+        pf::logInfo("d3d9: volume %p %ux%ux%u (format %u) -> LUT atlas %ux%u, mean distance from identity %.1f, "
+                    "centre texel BGRA %u %u %u %u", static_cast<const void*>(this), w, h, d, unsigned(m_format),
+                    n * n, n, dev / (double(n) * n * n * 3), mid[0], mid[1], mid[2], mid[3]);
+    }
+    return m_atlas;
 }
 
 HRESULT VolumeTexture::GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device)
@@ -178,6 +274,7 @@ HRESULT VolumeTexture::UnlockBox(WinApplication* app, x86::CPU& cpu, UINT level)
     if (level >= m_levels || !m_locked[level])
         return D3DERR_INVALIDCALL;
     m_locked[level] = false;
+    m_atlasDirty = true;
     return D3D_OK;
 }
 
@@ -211,7 +308,7 @@ HRESULT Device::CreateVolumeTexture(WinApplication* app, x86::CPU& cpu, UINT wid
         delete t;
         return D3DERR_OUTOFVIDEOMEMORY;
     }
-    D3D_LOG_ONCE("d3d9: volume textures kept in guest memory, not sampled yet (first %ux%ux%u, %u levels, "
+    D3D_LOG_ONCE("d3d9: volume textures kept in guest memory, sampled as 2D LUT atlases (first %ux%ux%u, %u levels, "
                  "format %u)", width, height, depth, t->levels(), format);
     *texture = publish(app, t);
     return D3D_OK;

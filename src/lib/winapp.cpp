@@ -443,7 +443,7 @@ void setForeignCodeResolver(ForeignCodeResolver resolver)
     s_foreignCodeResolver = resolver;
 }
 
-[[noreturn]] static void missingMethod(x86::reg32 address)
+[[noreturn]] static void missingMethod(x86::reg32 address, const x86::CPU* caller = nullptr)
 {
     pf::logError("dynamic_call: no method registered at guest address 0x%08x", address);
     // Evidence for code the game made at run time: the bytes there, the nearest audio bank header ("ABKC") below it
@@ -465,16 +465,33 @@ void setForeignCodeResolver(ForeignCodeResolver resolver)
             }
         }
     }
-    logGuestStack("caller", s_holderCpu.load(std::memory_order_relaxed));
+    // The calling thread's stack (the d3d queue thread has its own CPU, not the lock holder's).
+    const x86::CPU* holder = s_holderCpu.load(std::memory_order_relaxed);
+    logGuestStack("caller", caller ? caller : holder);
+    if (caller && holder && holder != caller)
+        logGuestStack("lock holder", holder);
+    pf::logSync();
     __builtin_trap();
 }
 
 // Empty slots hold address 0, so only a call to guest address 0 reaches this.
-static void callAddressZero(WinApplication* application, x86::CPU& cpu)
+__attribute__((noinline)) static void callAddressZero(WinApplication* application, x86::CPU& cpu)
 {
     RC_USE(application);
-    RC_USE(cpu);
-    missingMethod(0);
+    // The native caller (look the offsets up in the ELF: callAddressZero's own address minus the offset).
+    const uintptr_t self = uintptr_t(&callAddressZero);
+    pf::logError("dynamic_call: address 0 called from host 0x%08x (callAddressZero 0x%08x)",
+                 unsigned(uintptr_t(__builtin_return_address(0))), unsigned(self));
+    pf::logError("dynamic_call: eax %08x ecx %08x edx %08x ebx %08x esi %08x edi %08x ebp %08x", unsigned(cpu.eax),
+                 unsigned(cpu.ecx), unsigned(cpu.edx), unsigned(cpu.ebx), unsigned(cpu.esi), unsigned(cpu.edi),
+                 unsigned(cpu.ebp));
+    if (cpu.edx >= 0x1000 && cpu.edx < 0xfff00000)
+    {
+        const x86::reg32* v = reinterpret_cast<const x86::reg32*>(g_guestBase + (cpu.edx & ~3u));
+        pf::logError("dynamic_call: words at edx: %08x %08x %08x %08x ... +0xa0: %08x %08x %08x %08x", v[0], v[1], v[2],
+                     v[3], v[40], v[41], v[42], v[43]);
+    }
+    missingMethod(0, &cpu);
 }
 
 GenericResource::GenericResource()

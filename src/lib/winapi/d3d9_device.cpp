@@ -165,6 +165,8 @@ void color(DWORD argb, float out[4])
 
 const render::TextureStorage* storageOf(const Object* object)
 {
+    if (object && object->kind() == KindVolumeTexture)
+        return static_cast<const VolumeTexture*>(object)->atlas();
     if (!object || (object->kind() != KindTexture && object->kind() != KindCubeTexture))
         return nullptr;
     return static_cast<const Texture*>(object)->storage();
@@ -562,6 +564,35 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
                     r.textures[i] = storageOf(m_state.textures[stage]);
             }
         }
+        // Visual treatment (cvt_f): without its vignette or bloom texture it would be black, so the scene as it is;
+        // without the LUT atlas, no grading.
+        if (r.effect.kind == EffectKindCarbonScreen && r.effect.pass >= 2)
+        {
+            // debug_post_ab (development): every frame 150n + 1 without the post effects, for on/off screenshot
+            // pairs (screenshot_pairs).
+            static int s_vtLogged = 0;
+            if (s_vtLogged < 6 && f->index > 600 && f->index % 100 == 0)
+            {
+                ++s_vtLogged;
+                for (int i = 0; i < 4; ++i)
+                    pf::logInfo("d3d9: frame %u visual treatment sampler %d: %p %ux%u", f->index, i,
+                                static_cast<const void*>(r.textures[i]),
+                                r.textures[i] ? unsigned(r.textures[i]->desc.width) : 0u,
+                                r.textures[i] ? unsigned(r.textures[i]->desc.height) : 0u);
+            }
+            // debug_post_bloom: that frame shows the bloom texture instead.
+            static pf::LazyBool ab_setting, bloom_setting;
+            const bool ab = __builtin_expect(ab_setting.get("debug_post_ab", false), 0) && f->index % 150 == 1;
+            if (ab && r.textures[2] && bloom_setting.get("debug_post_bloom", false))
+            {
+                r.textures[0] = r.textures[2];
+                r.effect.pass = 0;
+            }
+            else if (!r.textures[0] || !r.textures[1] || !r.textures[2] || ab)
+                r.effect.pass = 0;
+            else if (!r.textures[3])
+                r.effect.pass = 3;
+        }
     }
     else
     {
@@ -863,6 +894,12 @@ texture::Format textureFormat(DWORD format)
     case D3DFMT_DXT1:     return texture::FormatBC1;
     case D3DFMT_DXT3:     return texture::FormatBC2;
     case D3DFMT_DXT5:     return texture::FormatBC3;
+    case D3DFMT_A16B16G16R16F:
+        // Carbon's motion-blur / post chain targets (00712d40, 0071ab60; High preset). The Mac and Android ports
+        // offer the real half-float format; colours there stay in 0..1, so 8 bits per channel do the job here at
+        // half the memory and bandwidth.
+        D3D_LOG_ONCE("d3d9: A16B16G16R16F render targets are kept as A8R8G8B8");
+        return texture::FormatARGB8888;
     default:              return texture::FormatNone;
     }
 }
@@ -889,7 +926,7 @@ HRESULT Device::CreateTexture(WinApplication* app, x86::CPU& cpu, UINT width, UI
     RC_USE(sharedHandle);
     const texture::Format f = textureFormat(format);
     const bool target = (usage & D3DUSAGE_RENDERTARGET) != 0;
-    if (!texture || !width || !height || f == texture::FormatNone)
+    if (!texture || !width || !height || f == texture::FormatNone || (format == D3DFMT_A16B16G16R16F && !target))
     {
         pf::logError("d3d9: CreateTexture %ux%u format 0x%x usage 0x%x not supported", width, height, format, usage);
         return D3DERR_INVALIDCALL;
@@ -1063,6 +1100,8 @@ HRESULT Device::StretchRect(WinApplication* app, x86::CPU& cpu, Surface* source,
 {
     if (!source || !dest)
         return D3DERR_INVALIDCALL;
+    if (s_dumping.load(std::memory_order_relaxed))
+        pf::logInfo("dump: StretchRect role %d -> role %d", int(source->role()), int(dest->role()));
     // A colour copy from a texture level: a quad on the destination's target sampling the source (cscreen
     // programs). Carbon renders its scene into one 640x480 target and copies it into the texture that visual
     // treatment shows (run 61: the shown texture stayed black while this was a no-op).
@@ -1499,7 +1538,7 @@ HRESULT Device::SetTexture(WinApplication* app, x86::CPU& cpu, DWORD stage, Obje
         && texture->kind() != KindVolumeTexture)
         return D3DERR_INVALIDCALL;
     if (texture && texture->kind() == KindVolumeTexture)
-        D3D_LOG_ONCE("d3d9: volume texture bound to stage %u: samples nothing yet", stage);
+        D3D_LOG_ONCE("d3d9: volume texture bound to stage %u: sampled as a 2D atlas (visual treatment LUT)", stage);
     if (stage < render::MaxSamplers)
         m_deviceSamplers |= uint32_t(DeviceTexture) << (stage * 8);
     bindSlot(m_state.textures[stage], texture);

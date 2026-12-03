@@ -251,6 +251,20 @@ void setDefault(Key* key, const std::string& name, x86::reg32 type, const void* 
     save();
 }
 
+void removeValue(Key* key, const std::string& name)
+{
+    pf::LwLockGuard guard(s_mutex);
+    for (auto it = key->values.begin(); it != key->values.end(); ++it)
+    {
+        if (strcasecmp(it->name.c_str(), name.c_str()) == 0)
+        {
+            key->values.erase(it);
+            save();
+            return;
+        }
+    }
+}
+
 // Without data only the type and size are returned; data that does not fit gives ERROR_MORE_DATA with the size
 // needed.
 x86::reg32 query(Key* key, const std::string& name, x86::reg32* type, void* data, x86::reg32* size)

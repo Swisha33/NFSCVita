@@ -350,7 +350,8 @@ void deviceStretchRect(WinApplication* app, x86::CPU& cpu)
         bridge::queueGuestCall(&StretchRectCall::stdcall, app->getMemory<x86::reg32>(cpu.esp + 4), args, 5, blobArg, rect,
                                rect ? 16 : 0);
         cpu.eax = D3D_OK;
-        cpu.esp += 24;
+        cpu.esp += 28;      // stdcall: the return address, this and 5 arguments (24 left the game's stack 4 bytes off:
+                            // High preset's motion blur StretchRects, then 007311b0 called through a garbage ebp)
         return;
     }
     drained<&StretchRectCall::stdcall>(app, cpu);
@@ -694,6 +695,9 @@ void initInterfaces(WinApplication* app)
     g_objectTable = s_objects.data();
     g_objectCount = uint32_t(s_objects.size());
     s_vtableMemory = new MemMap(VtableArena);
+    pf::logInfo("d3d9: objects 0x%08x..0x%08x, vtables 0x%08x..0x%08x", unsigned(s_objectStart), unsigned(s_objectEnd),
+                unsigned(s_vtableMemory->getBlockStart()),
+                unsigned(s_vtableMemory->getBlockStart() + s_vtableMemory->getBlockSize()));
     D3D_BUILD(KindDirect3D, "IDirect3D9", s_direct3D);
     D3D_BUILD(KindDevice, "IDirect3DDevice9", s_device);
     D3D_BUILD(KindTexture, "IDirect3DTexture9", s_texture);
@@ -765,8 +769,7 @@ HRESULT Direct3D::GetAdapterIdentifier(WinApplication* app, x86::CPU& cpu, UINT 
     // (0x9e8000, the Radeon 9700) -> Medium, anything else -> Low. Setting gfx_detail: low (default, a Radeon
     // 9200 id on neither list), medium, high (a Radeon X1800 id).
     static const std::string detail = pf::Config::getString("gfx_detail", "low");
-    identifier->DeviceId = detail == "high" ? 0x7100 : detail == "medium" ? DeviceRadeon9700 : 0x5961;
-    identifier->WHQLLevel = 1;
+    identifier->DeviceId = detail == "high" ? 0x7100 : detail == "medium" ? DeviceRadeon9700 : 0x5961;    identifier->WHQLLevel = 1;
     return D3D_OK;
 }
 
@@ -832,6 +835,8 @@ HRESULT Direct3D::CheckDeviceFormat(WinApplication* app, x86::CPU& cpu, UINT ada
     case D3DFMT_D16:
     case D3DFMT_INDEX16:
         return D3D_OK;
+    case D3DFMT_A16B16G16R16F:   // render targets only (CreateTexture keeps them as A8R8G8B8)
+        return (usage & D3DUSAGE_RENDERTARGET) ? D3D_OK : D3DERR_NOTAVAILABLE;
     default:
         return D3DERR_NOTAVAILABLE;
     }

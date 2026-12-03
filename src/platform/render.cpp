@@ -144,6 +144,16 @@ const UniformField s_cscreenFragment[] = {
     FIELD(CScreenFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CScreenFragmentConstants, debug, "uDebug"),
 };
+const UniformField s_cpostFragment[] = {
+    FIELD(CPostFragmentConstants, alphaTest, "uAlphaTest"),
+    FIELD(CPostFragmentConstants, offsets, "uOffsets"),
+    FIELD(CPostFragmentConstants, weights, "uWeights"),
+    FIELD(CPostFragmentConstants, mode, "uMode"),
+};
+const UniformField s_cvtFragment[] = {
+    FIELD(CVtFragmentConstants, alphaTest, "uAlphaTest"),
+    FIELD(CVtFragmentConstants, params, "uParams"),
+};
 const UniformField s_cworldFragment[] = {
     FIELD(CWorldFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CWorldFragmentConstants, scale, "uScale"),
@@ -206,6 +216,8 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "csky_f", FLOATS(CSkyFragmentConstants), COUNT(s_cskyFragment), s_cskyFragment, 2, 0 },
     { "cworldhl_f", FLOATS(CWorldHeadlightFragmentConstants), COUNT(s_cworldHeadlightFragment),
       s_cworldHeadlightFragment, 3, 0 },
+    { "cpost_f", FLOATS(CPostFragmentConstants), COUNT(s_cpostFragment), s_cpostFragment, 1, 0 },
+    { "cvt_f", FLOATS(CVtFragmentConstants), COUNT(s_cvtFragment), s_cvtFragment, 4, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {
