@@ -1,22 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<livearea style="ad0" format-ver="01.00" content-rev="1">
+<!-- Start (the gate) boots the game directly; Settings (frame3, as in gtasa_vita) starts the launcher with the
+     LiveArea parameter "-config", which opens its settings screen (src/launcher/main.cpp). -->
+<livearea style="a1" format-ver="01.00" content-rev="5">
   <livearea-background>
     <image>bg.png</image>
   </livearea-background>
 
-  <frame id="frame1" multi="o" autoflip="1">
-    <liveitem>
-      <target>psla:eboot</target>
-      <image valign="bottom" width="560" height="176">startup.png</image>
-    </liveitem>
-  </frame>
+  <gate>
+    <startup-image>startup.png</startup-image>
+  </gate>
 
   <frame id="frame3">
     <liveitem>
-      <text valign="bottom" align="left" text-align="left" text-valign="bottom" word-wrap="off" ellipsis="on">
-        <str size="22" color="#ffffff" shadow="on">v@NFSU_VERSION@</str>
-      </text>
+      <target>psla:-config</target>
+      <background valign="bottom" align="center">config.png</background>
     </liveitem>
   </frame>
-
 </livearea>

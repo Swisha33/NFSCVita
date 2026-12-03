@@ -26,9 +26,9 @@
 
 </div>
 
-> **Version 0.1.9, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
-> and police chases work. The game runs at about 28 fps in free roam at 500 MHz (target: 30) and there are known
-> issues. Expect bugs; save often.
+> **Version 0.2.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
+> and police chases work. The game holds its 30 fps cap most of the time (about 33 fps uncapped in a race with
+> traffic at 444 MHz) and there are known issues. Expect bugs; save often.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -126,8 +126,13 @@ Select + Triangle opens the keyboard by hand.
 
 ## Settings
 
-Settings go in `ux0:data/NFSCVITA/nfscvita.cfg`, one `name=value` per line (create the file if it does not exist).
-Lines starting with `#` are comments.
+The **Settings** button at the bottom of the game's LiveArea page opens the settings screen: pick a value with the
+D-pad (or touch), then save and start the game. **Start** boots the game directly. To see the settings screen at
+every start instead, turn on *Show the start-up screen* in it.
+
+The screen edits `ux0:data/NFSCVITA/nfscvita.cfg`, which can also be edited by hand: one `name=value` per line,
+lines starting with `#` are comments. The game's own options (Video: detail levels, brightness; Audio; Controls) are
+in its Options menu and are kept between starts.
 
 | Setting | Values | Effect |
 |---------|--------|--------|
@@ -146,8 +151,8 @@ Lines starting with `#` are comments.
 
 ## Known issues
 
-- About 28 fps in free roam at 500 MHz with CapUnlocker, lower in busy races and while new city sections load (the
-  CPU is the limit; see [docs/STATUS.md](docs/STATUS.md) for the work on it).
+- Below 30 fps in busy places and while new city sections load (the CPU is the limit; see [docs/STATUS.md](docs/STATUS.md) for the work on it).
+- The picture is darker than on PC: the game's colour grading and glow are not drawn yet.
 - Movies are skipped: the game's VP6 decoder is too slow on the Vita in this version.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Report crashes with the log, please.
@@ -199,7 +204,7 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [NDRWhun](https://github.com/NDRWhun): [UG1VITA](https://github.com/NDRWhun/UG1VITA), the Need for Speed
   Underground Vita port this one is built on (runtime, recompiler, renderer)
 - [danos-x5](https://github.com/danos-x5): [NFSUG2_VITA](https://github.com/danos-x5/NFSUG2_VITA) (control layout,
-  on-Vita shader compiler, sampling profiler, LiveArea art script, the recompiler's stack-slot optimization, many
+  on-Vita shader compiler, sampling profiler, LiveArea art script, the settings screen, the recompiler's stack-slot optimization, many
   ideas)
 - [vasist15-source](https://github.com/vasist15-source): [nfs-carbon-mac](https://github.com/vasist15-source/nfs-carbon-mac)
   (Carbon addresses and data layouts: effects, controls, movies, widescreen)
@@ -210,6 +215,8 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [Grarak](https://github.com/Grarak): [psp2-tooling](https://github.com/Grarak/psp2-tooling) and
   [mh3-wii](https://github.com/Grarak/mh3-wii)
 - [GrapheneCt](https://github.com/GrapheneCt): CapUnlocker
+- [TheOfficialFloW](https://github.com/TheOfficialFloW): [gtasa_vita](https://github.com/TheOfficialFloW/gtasa_vita)
+  (the LiveArea Settings button)
 - EA Black Box: *Need for Speed Carbon*
 
 ## License

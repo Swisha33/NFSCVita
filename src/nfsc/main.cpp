@@ -944,6 +944,19 @@ void frameMarkPresent()
 void framePresent(win32::WinApplication* app, x86::CPU& cpu)
 {
     nfsc::flushOffloadPresent(app);
+    if (nfsc::g_presentedFrames == 2000)
+    {
+        // Where Present sits in the main loop (code addresses on the guest stack).
+        char line[512];
+        int at = snprintf(line, sizeof(line), "present: code addresses on the stack:");
+        for (x86::reg32 p = cpu.esp; p < cpu.esp + 0x400 && at < int(sizeof(line)) - 12; p += 4)
+        {
+            const x86::reg32 v = rc::ld32(p);
+            if (v >= 0x00401000u && v < 0x009c1000u)
+                at += snprintf(line + at, sizeof(line) - at, " %06x", unsigned(v));
+        }
+        pf::logInfo("%s", line);
+    }
     ++nfsc::g_presentedFrames;
     frameMarkPresent();
     nfsc::padPresent(app, cpu);

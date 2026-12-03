@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.1.9")
-set(VITA_VERSION  "00.19")
+set(NFSU_VERSION  "0.2.0")
+set(VITA_VERSION  "00.20")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSU_ASSERT_SOFT      "Log failed assertions instead of trapping" OFF)
@@ -180,23 +180,58 @@ target_link_libraries(NFSCVita.elf
 
 vita_create_self(NFSCVita.self NFSCVita.elf UNSAFE)
 
+# The launcher (src/launcher, from NFSUG2_VITA): the start-up screen and settings manager, then the game as a fresh
+# process. With NFSC_LAUNCHER the VPK ships it as eboot.bin and the game as game.bin; NFSCVita.self alone is still
+# the whole game (tools/vita.ps1 test runs upload it as eboot.bin).
+option(NFSC_LAUNCHER "VPK: the launcher as eboot.bin, the game as game.bin" ON)
+add_executable(NFSCLaunch.elf
+  src/launcher/main.cpp src/launcher/cfgui.cpp src/launcher/cfgui_draw.cpp src/launcher/cfgui_assets.cpp
+  src/launcher/cfgui_sysfont.cpp src/launcher/save.cpp src/launcher/log.cpp
+  src/platform/settings_table.cpp src/platform/cfgfile.cpp src/platform/textfile.cpp)
+target_compile_options(NFSCLaunch.elf PRIVATE ${NFSU_COMMON_FLAGS} -O2 -Wno-unused-variable)
+target_compile_definitions(NFSCLaunch.elf PRIVATE ${NFSU_RUNTIME_DEFINES})
+target_include_directories(NFSCLaunch.elf PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/launcher)
+target_link_options(NFSCLaunch.elf PRIVATE -Wl,--gc-sections)
+if(NFSU_CLANG)
+  target_link_options(NFSCLaunch.elf PRIVATE "-Wl,-T,${NFSU_LLD_SCRIPT}")
+endif()
+target_link_libraries(NFSCLaunch.elf
+  stdc++
+  SceAppMgr_stub
+  SceAppUtil_stub
+  SceCtrl_stub
+  SceDisplay_stub
+  SceIofilemgr_stub
+  SceKernelThreadMgr_stub
+  SceLibKernel_stub
+  ScePgf_stub
+  ScePower_stub
+  SceProcessmgr_stub
+  SceSysmem_stub
+  SceSysmodule_stub
+  SceTouch_stub
+  c
+  m
+)
+vita_create_self(NFSCLaunch.self NFSCLaunch.elf UNSAFE)
+if(NFSC_LAUNCHER)
+  set(NFSC_VPK_EBOOT NFSCLaunch.self)
+  set(NFSC_VPK_GAME FILE ${CMAKE_BINARY_DIR}/NFSCVita.self game.bin)
+else()
+  set(NFSC_VPK_EBOOT NFSCVita.self)
+  set(NFSC_VPK_GAME "")
+endif()
+
 # ATTRIBUTE2=12: extended memory budget for the guest arena.
 set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 # Icon and LiveArea images made from the user's game files (tools/vita/livearea_art.py, into sce_sys/game/, never
-# committed) replace the plain defaults. A 280x158 startup image (what livearea_art.py makes) goes in a gate
-# (template_gate.xml.in); a 500x186 logo goes in the LiveArea frame (template_logo.xml.in).
+# committed) replace the plain defaults. The LiveArea (template.xml.in) has the gate (Start, a 280x158 startup.png)
+# and a Settings button (config.png) that opens the launcher's settings screen.
 set(NFSC_ART_DIR "${CMAKE_SOURCE_DIR}/sce_sys")
 set(NFSC_TEMPLATE_IN "${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template.xml.in")
 if(NOT NFSC_PLAIN_ART AND EXISTS "${NFSC_ART_DIR}/game/icon0.png" AND EXISTS "${NFSC_ART_DIR}/game/livearea/contents/bg.png"
    AND EXISTS "${NFSC_ART_DIR}/game/livearea/contents/startup.png")
   set(NFSC_ART_DIR "${NFSC_ART_DIR}/game")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NFSC_ART_DIR}/livearea/contents/startup.png")
-  file(READ "${NFSC_ART_DIR}/livearea/contents/startup.png" NFSC_STARTUP_WIDTH OFFSET 16 LIMIT 4 HEX)
-  if(NFSC_STARTUP_WIDTH STREQUAL "000001f4")
-    set(NFSC_TEMPLATE_IN "${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template_logo.xml.in")
-  else()
-    set(NFSC_TEMPLATE_IN "${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template_gate.xml.in")
-  endif()
 endif()
 message(STATUS "Icon and LiveArea images: ${NFSC_ART_DIR}")
 configure_file(
@@ -204,12 +239,17 @@ configure_file(
   ${CMAKE_BINARY_DIR}/generated/livearea/template.xml
   @ONLY NEWLINE_STYLE LF)
 
-vita_create_vpk(NFSCVita.vpk ${VITA_TITLEID} NFSCVita.self
+vita_create_vpk(NFSCVita.vpk ${VITA_TITLEID} ${NFSC_VPK_EBOOT}
   VERSION ${VITA_VERSION}
+  ${NFSC_VPK_GAME}
   NAME ${VITA_APP_NAME}
   FILE ${NFSC_ART_DIR}/icon0.png sce_sys/icon0.png
   FILE ${NFSC_ART_DIR}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${NFSC_ART_DIR}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE ${CMAKE_BINARY_DIR}/generated/livearea/template.xml sce_sys/livearea/contents/template.xml
+  FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/config.png sce_sys/livearea/contents/config.png
   FILE ${CMAKE_SOURCE_DIR}/assets/glyphs.bin glyphs.bin
 )
+if(NFSC_LAUNCHER)
+  add_dependencies(NFSCVita.vpk-vpk NFSCVita.self-self)
+endif()

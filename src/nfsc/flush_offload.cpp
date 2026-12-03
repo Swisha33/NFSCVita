@@ -483,6 +483,11 @@ const reg32 RecordCount = 0x00ab0bf0, ListCount = 0x00ab0bec, ListPointer = 0x00
 const reg32 CurrentWrapper = 0x00ab0ba4, CurrentIndices = 0x00ab0bb8, CurrentDraw = 0x00ab0bb4;
 const reg32 PoolHead = 0x10, PoolCount = 0x18, PoolHeaderBytes = 0x40;
 const reg32 Forgotten = 0xdeadbee0;
+// The per-view blocks 0xb47a90 + 0x1e0 * view (camera position +0x40, view matrix +0x100, projection +0x140), read
+// through 0073eae0 only. The game thread sets them up for the next views while queued jobs still draw (flush_check:
+// a fifth of the jobs saw their view's block rewritten before they started; cars drawn with the reflection camera
+// inside the car, wheels and a ghost body off the car), so each job draws with a copy made when it was queued.
+const reg32 ViewBlocks = 0x00b47a90, ViewBlockSize = 0x1e0, ViewBlockCount = (0x00b4af10 - 0x00b47a90) / 0x1e0;
 // Caches both the job and the game thread use: forgotten on the game thread's side when a job is queued.
 const reg32 ForgetOnSubmit[] = { 0x00ab0b88, 0x00ab0b8c, 0x00a651a4, 0x00b1f2e4, 0x00b1f2e8 };
 const uint32_t TableGroup = 3;
@@ -490,29 +495,52 @@ const uint32_t MaxContexts = 4;
 
 // Setting flush_check=on (diagnostics): the 64 bytes behind each record's pointer fields are hashed when the job is
 // queued and again when it runs; changes are counted per field (data the game thread rewrote meanwhile).
-const uint32_t CheckFields[] = { 0x1c, 0x24, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x60 };
+const uint32_t CheckFields[] = { 0x1c, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x60 };
 const uint32_t CheckFieldCount = sizeof(CheckFields) / sizeof(CheckFields[0]);
+// The view (+0x2c) whole: its camera matrices lie deep inside (it reads +0x1774).
+const uint32_t CheckBytes[CheckFieldCount] = { 64, 64, 64, 0x1780, 64, 64, 64, 64, 64 };
 bool s_check = false;
 std::atomic<uint32_t> s_checkChanged[CheckFieldCount];
+std::atomic<uint32_t> s_checkEnd[CheckFieldCount];     // changed between submit and the job's end
 std::atomic<uint32_t> s_checkTotal{0};
+// Setting flush_fence (diagnostics): "render" (default) = the jobs of a frame end before the next render pass;
+// "present" = already at its Present (every job ends before the game thread goes on: ~17 % fewer fps uncapped).
+bool s_fenceAtPresent = false;
+std::atomic<uint32_t> s_presentFences{0}, s_presentFenceUs{0};
 
-uint32_t hash64(reg32 address)
+uint32_t hash64(reg32 address, uint32_t bytes = 64)
 {
-    if (!address || !win32::MemMap::isGuestRange(address, 64))
+    if (!address || !win32::MemMap::isGuestRange(address, bytes))
         return 0;
     uint32_t h = 2166136261u;
-    for (uint32_t i = 0; i < 64; i += 4)
+    for (uint32_t i = 0; i < bytes; i += 4)
         h = (h ^ rc::ld32(address + i)) * 16777619u;
     return h;
 }
 
+// flush_check: the word offsets of the views (+0x2c) that change between submit and the job's end.
+const uint32_t ViewCheckBytes = 0x1780;
+std::atomic<uint32_t> s_viewWordChanged[ViewCheckBytes / 4];
+std::atomic<uint32_t> s_viewSeen[8];
+// flush_check: the main view (0xb4af10 + 0x80 * [[0xab08f4] + 4]) and its camera ([view + 0x6c]).
+const uint32_t CamCheckBytes = 0x400;
+const uint32_t PlatBytes = 0x1e0;
+std::atomic<uint32_t> s_vwChanged[PlatBytes / 4], s_vwChangedStart[PlatBytes / 4], s_camChanged[CamCheckBytes / 4];
+std::atomic<uint32_t> s_camSeen{0}, s_vwIndex{0};
+
 struct Context
 {
     std::vector<uint32_t> hashes;               // flush_check: per record and field
+    std::vector<uint32_t> viewWords;            // flush_check: the first record's view at submit
+    reg32 viewAt = 0;
+    reg32 vwAt = 0, camAt = 0;
+    uint32_t vw[PlatBytes / 4] = {}, cam[CamCheckBytes / 4] = {};
+    reg32 platAt = 0;
     win32::MemMap* block = nullptr;
     reg32 groupAt[reloc::GroupCount] = {};      // copy of each group's span (the table group: its records)
     reg32 groupLo[reloc::GroupCount] = {};
     reg32 list = 0;                             // list copy, RecordCapacity entries of 8 bytes
+    reg32 views = 0;                            // copy of the view blocks (ViewBlocks, ViewBlockCount)
     reg32 pool = 0;                             // private pool header
     reg32 realPool = 0;                         // the pool its frees belong to
     reg32 fpscr = 0, fpuControl = 0;
@@ -533,6 +561,8 @@ struct Async
     std::atomic<uint32_t> runUs{0};
 };
 Async* s_async = nullptr;
+Context* s_jobContext = nullptr;    // the context whose job runs (queue thread)
+bool s_viewCopies = true;           // setting flush_view_copies (default on)
 
 // The pool node chain of a context's job, linked into its pool; game thread, job done.
 void linkFrees(Context& c)
@@ -580,13 +610,40 @@ void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
         const uint32_t n = uint32_t(c.hashes.size() / CheckFieldCount);
         for (uint32_t i = 0; i < n; ++i)
             for (uint32_t f = 0; f < CheckFieldCount; ++f)
-                if (hash64(rc::ld32(table + i * RecordSize + CheckFields[f])) != c.hashes[i * CheckFieldCount + f])
+                if (hash64(rc::ld32(table + i * RecordSize + CheckFields[f]), CheckBytes[f]) != c.hashes[i * CheckFieldCount + f])
                     s_checkChanged[f].fetch_add(1, std::memory_order_relaxed);
         s_checkTotal.fetch_add(n, std::memory_order_relaxed);
+        if (c.platAt)
+            for (uint32_t w = 0; w < PlatBytes / 4; ++w)
+                if (rc::ld32(c.platAt + w * 4) != c.vw[w])
+                    s_vwChangedStart[w].fetch_add(1, std::memory_order_relaxed);
     }
     win32::d3d9::bridge::jobBegin();
+    s_jobContext = &c;
     sub_727230_guest(app, cpu);
+    s_jobContext = nullptr;
     win32::d3d9::bridge::jobEnd();
+    if (s_check)
+    {
+        const reg32 table = c.groupAt[TableGroup];
+        const uint32_t n = uint32_t(c.hashes.size() / CheckFieldCount);
+        for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t f = 0; f < CheckFieldCount; ++f)
+                if (hash64(rc::ld32(table + i * RecordSize + CheckFields[f]), CheckBytes[f]) != c.hashes[i * CheckFieldCount + f])
+                    s_checkEnd[f].fetch_add(1, std::memory_order_relaxed);
+        if (c.platAt)
+            for (uint32_t w = 0; w < PlatBytes / 4; ++w)
+                if (rc::ld32(c.platAt + w * 4) != c.vw[w])
+                    s_vwChanged[w].fetch_add(1, std::memory_order_relaxed);
+        if (c.camAt)
+            for (uint32_t w = 0; w < CamCheckBytes / 4; ++w)
+                if (rc::ld32(c.camAt + w * 4) != c.cam[w])
+                    s_camChanged[w].fetch_add(1, std::memory_order_relaxed);
+        if (c.viewAt)
+            for (uint32_t w = 0; w < ViewCheckBytes / 4; ++w)
+                if (rc::ld32(c.viewAt + w * 4) != c.viewWords[w])
+                    s_viewWordChanged[w].fetch_add(1, std::memory_order_relaxed);
+    }
     if (cpu.terminate)
         pf::logError("flush_offload: a flush job ended with terminate");
     c.frees = true;
@@ -601,6 +658,8 @@ void startAsync(win32::WinApplication& app)
     a->app = &app;
     a->count = uint32_t(std::min(std::max(pf::Config::getInt("flush_contexts", 4), 1), int(MaxContexts)));
     s_check = pf::Config::getBool("flush_check", false);
+    s_fenceAtPresent = std::string(pf::Config::getString("flush_fence", "render")) == "present";
+    s_viewCopies = pf::Config::getBool("flush_view_copies", true);
     // Group spans and the context layout.
     reg32 lo[reloc::GroupCount], hi[reloc::GroupCount];
     for (uint32_t g = 0; g < reloc::GroupCount; ++g)
@@ -620,7 +679,8 @@ void startAsync(win32::WinApplication& app)
         bytes += (hi[g] - lo[g] + 15) & ~15u;
     }
     const uint32_t listAt = bytes, poolAt = listAt + RecordCapacity * 8;
-    bytes = poolAt + PoolHeaderBytes;
+    const uint32_t viewsAt = (poolAt + PoolHeaderBytes + 15) & ~15u;
+    bytes = viewsAt + ViewBlockCount * ViewBlockSize;
     for (uint32_t i = 0; i < a->count; ++i)
     {
         Context& c = a->contexts[i];
@@ -634,6 +694,7 @@ void startAsync(win32::WinApplication& app)
         }
         c.list = base + listAt;
         c.pool = base + poolAt;
+        c.views = base + viewsAt;
     }
     // The job CPU: a thread block and stack of its own.
     win32::MemMap* block = new win32::MemMap(win32::teb::Size, win32::MemMap::Low);
@@ -695,7 +756,49 @@ void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
         c.hashes.resize(size_t(n) * CheckFieldCount);
         for (uint32_t i = 0; i < n; ++i)
             for (uint32_t f = 0; f < CheckFieldCount; ++f)
-                c.hashes[i * CheckFieldCount + f] = hash64(rc::ld32(RecordTable + i * RecordSize + CheckFields[f]));
+                c.hashes[i * CheckFieldCount + f] = hash64(rc::ld32(RecordTable + i * RecordSize + CheckFields[f]), CheckBytes[f]);
+        c.vwAt = c.camAt = 0;
+        const reg32 rctx = rc::ld32(0x00ab08f4);
+        if (rctx && win32::MemMap::isGuestRange(rctx, 8))
+        {
+            const reg32 idx = rc::ld32(rctx + 4);
+            if (idx < 64)
+            {
+                c.vwAt = 0x00b4af10 + idx * 0x80;
+                c.platAt = 0x00b47a90 + idx * PlatBytes;
+                s_vwIndex.store(idx, std::memory_order_relaxed);
+                for (uint32_t w = 0; w < PlatBytes / 4; ++w)
+                    c.vw[w] = rc::ld32(c.platAt + w * 4);
+                const reg32 cam = rc::ld32(c.vwAt + 0x6c);
+                if (cam && win32::MemMap::isGuestRange(cam, CamCheckBytes))
+                {
+                    c.camAt = cam;
+                    s_camSeen.store(cam, std::memory_order_relaxed);
+                    for (uint32_t w = 0; w < CamCheckBytes / 4; ++w)
+                        c.cam[w] = rc::ld32(cam + w * 4);
+                }
+            }
+        }
+        c.viewAt = n ? rc::ld32(RecordTable + 0x2c) : 0;
+        if (c.viewAt && win32::MemMap::isGuestRange(c.viewAt, ViewCheckBytes))
+        {
+            c.viewWords.resize(ViewCheckBytes / 4);
+            for (uint32_t w = 0; w < ViewCheckBytes / 4; ++w)
+                c.viewWords[w] = rc::ld32(c.viewAt + w * 4);
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                uint32_t seen = s_viewSeen[k].load(std::memory_order_relaxed);
+                if (seen == c.viewAt)
+                    break;
+                if (!seen)
+                {
+                    s_viewSeen[k].store(c.viewAt, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        }
+        else
+            c.viewAt = 0;
     }
     const reg32 list = app->getMemory<reg32>(ListPointer);
     if (list && n)
@@ -706,6 +809,9 @@ void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
     app->getMemory<reg32>(c.pool + PoolHead) = 0;
     app->getMemory<reg32>(c.pool + PoolCount) = 0;
     copyOf(PoolPointer) = c.pool;
+    if (s_viewCopies)
+        memcpy(&app->getMemory<x86::reg8>(c.views), &app->getMemory<x86::reg8>(ViewBlocks),
+               ViewBlockCount * ViewBlockSize);
     // The game thread's side: as the flush leaves it, and the shared caches forgotten.
     app->getMemory<reg32>(CurrentWrapper) = 0;
     app->getMemory<reg32>(CurrentIndices) = 0;
@@ -751,6 +857,23 @@ void flushFence()
 void asyncPresent()
 {
     Async& a = *s_async;
+    bool running = false;
+    for (uint32_t i = 0; i < a.count; ++i)
+        running |= a.contexts[i].running.load(std::memory_order_acquire) != 0;
+    if (running && !s_fenceAtPresent)
+        s_presentFences.fetch_add(1, std::memory_order_relaxed);    // jobs still running at Present (not waited)
+    if (s_fenceAtPresent)
+    {
+        if (running)
+        {
+            const uint32_t t0 = pf::ticksUsLow();
+            for (uint32_t i = 0; i < a.count; ++i)
+                while (a.contexts[i].running.load(std::memory_order_acquire))
+                    pf::sleepUs(50);
+            s_presentFences.fetch_add(1, std::memory_order_relaxed);
+            s_presentFenceUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
+        }
+    }
     for (uint32_t i = 0; i < a.count; ++i)
         if (!a.contexts[i].running.load(std::memory_order_acquire))
             linkFrees(a.contexts[i]);
@@ -764,10 +887,11 @@ void asyncPresent()
     const double jobs = a.jobs ? double(a.jobs) : 1.0;
     pf::logInfo("flush_offload: %u jobs in 10 s, %.0f records each; queue ran them %.2f ms each, the game thread "
                 "queued each in %.2f ms; %u waits for a context (%.1f ms); %u nodes linked back; %u render fences "
-                "waited (%.1f ms)",
+                "waited (%.1f ms); %u Present fences waited (%.1f ms)",
                 unsigned(a.jobs), double(a.records) / jobs, double(a.runUs.exchange(0)) / 1000.0 / jobs,
                 double(a.submitUs) / 1000.0 / jobs, unsigned(a.waits), double(a.waitUs) / 1000.0, unsigned(a.linked),
-                unsigned(a.fences), double(a.fenceUs) / 1000.0);
+                unsigned(a.fences), double(a.fenceUs) / 1000.0, unsigned(s_presentFences.exchange(0)),
+                double(s_presentFenceUs.exchange(0)) / 1000.0);
     a.jobs = a.waits = a.waitUs = a.submitUs = a.records = a.linked = a.fences = a.fenceUs = 0;
     if (s_check)
     {
@@ -776,6 +900,54 @@ void asyncPresent()
         for (uint32_t f = 0; f < CheckFieldCount && at < int(sizeof(line)) - 24; ++f)
             at += snprintf(line + at, sizeof(line) - at, " +0x%02x %u", unsigned(CheckFields[f]),
                            unsigned(s_checkChanged[f].exchange(0)));
+        pf::logInfo("%s", line);
+        {
+            std::string v = "flush_check: views seen:";
+            char b[48];
+            for (uint32_t k = 0; k < 8; ++k)
+                if (uint32_t seen = s_viewSeen[k].load())
+                {
+                    snprintf(b, sizeof(b), " %08x", unsigned(seen));
+                    v += b;
+                }
+            v += "; changed view words (offset:count):";
+            for (uint32_t w = 0; w < ViewCheckBytes / 4; ++w)
+                if (uint32_t k = s_viewWordChanged[w].exchange(0))
+                {
+                    snprintf(b, sizeof(b), " %x:%u", unsigned(w * 4), unsigned(k));
+                    v += b;
+                }
+            pf::logInfo("%s", v.c_str());
+            snprintf(b, sizeof(b), "flush_check: view %u camera %08x; view words:", unsigned(s_vwIndex.load()),
+                     unsigned(s_camSeen.load()));
+            v = b;
+            v += " plat at start:";
+            for (uint32_t w = 0; w < PlatBytes / 4; ++w)
+                if (uint32_t k = s_vwChangedStart[w].exchange(0))
+                {
+                    snprintf(b, sizeof(b), " %x:%u", unsigned(w * 4), unsigned(k));
+                    v += b;
+                }
+            v += "; plat at end:";
+            for (uint32_t w = 0; w < PlatBytes / 4; ++w)
+                if (uint32_t k = s_vwChanged[w].exchange(0))
+                {
+                    snprintf(b, sizeof(b), " %x:%u", unsigned(w * 4), unsigned(k));
+                    v += b;
+                }
+            v += "; camera words:";
+            for (uint32_t w = 0; w < CamCheckBytes / 4; ++w)
+                if (uint32_t k = s_camChanged[w].exchange(0))
+                {
+                    snprintf(b, sizeof(b), " %x:%u", unsigned(w * 4), unsigned(k));
+                    v += b;
+                }
+            pf::logInfo("%s", v.c_str());
+        }
+        at = snprintf(line, sizeof(line), "flush_check: changed by the job's end:");
+        for (uint32_t f = 0; f < CheckFieldCount && at < int(sizeof(line)) - 24; ++f)
+            at += snprintf(line + at, sizeof(line) - at, " +0x%02x %u", unsigned(CheckFields[f]),
+                           unsigned(s_checkEnd[f].exchange(0)));
         pf::logInfo("%s", line);
     }
 }
@@ -868,6 +1040,25 @@ void installFlushOffload(win32::WinApplication& app)
         s_globals = new GlobalsProbe();
     if (s_on)
         start(app);
+}
+
+
+namespace native
+{
+
+// 0073eae0 (cdecl, view index): the view's block. A flush job reads its context's copy.
+void sub_73eae0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    RC_USE(app);
+    const reg32 view = rc::ld32(cpu.esp + 4);
+    const Context* c = s_jobContext;
+    if (c && s_viewCopies && s_async && &cpu == &s_async->cpu && view < ViewBlockCount)
+        cpu.eax = c->views + view * ViewBlockSize;
+    else
+        cpu.eax = ViewBlocks + view * ViewBlockSize;
+    cpu.esp += 4;
+}
+
 }
 
 }

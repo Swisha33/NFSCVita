@@ -15,7 +15,9 @@ version 2018.8.8), MIT License. The license text is in `tools/recompiler/disasm/
 compile mode), and `src/platform/sampler.cpp` / `include/platform/sampler.h` (sampling profiler), from NFSUG2_VITA
 by danos-x5 (github.com/danos-x5/NFSUG2_VITA), MIT License. Also based on it: `tools/vita/livearea_art.py`, the
 Vita control layout (`src/nfsc/pad.cpp`) and the audio bank translation design (`tools/recompiler/bankcode.py`,
-`src/nfsc/bankcode.cpp`).
+`src/nfsc/bankcode.cpp`). The launcher and settings screen (`src/launcher/`, `src/platform/cfgfile.cpp`,
+`src/platform/textfile.cpp`, `src/platform/settings_table.cpp` and their headers) are adapted from its launcher; its
+font atlas is made from Noto Sans, SIL Open Font License 1.1 (`src/launcher/fonts/OFL.txt`).
 
 ## nfs-carbon-mac
 

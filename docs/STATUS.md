@@ -1353,6 +1353,19 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
         soak psoak1 (PGO, same save, 20 min, 4 races, no crash, 61 shots clean); in-world fps (perf windows with
         >= 400 calls): baseline bsoak1 22.6, asoak5 (non-PGO) 23.7, psoak1 (PGO) 26.2; work/fpsof.sh (after frame
         3000): 23.4 / 24.3 / 26.5. Release builds now use -PgoUse work\pgo_async1.profdata.
+      - **Car bug (giant car, ghost body, wheels off; 2026-12-03):** async 727230 jobs read the 28 view blocks
+        (0xb47a90 + idx*0x1e0: camera +0x40, view +0x100, projection +0x140) through 0073eae0 while the game thread
+        rewrites them for the next frame (flush_check diffs). Fix as UG2 Vita: each job context gets a copy of the
+        view blocks at submit (flush_view_copies, default on) and native 0073eae0 returns the copy on the queue
+        CPU. flush_fence=present (wait for all jobs at Present) also fixes it but costs ~17 %. Boot race at
+        107-116 mph clean (work/shots_viewfix1). Light contexts are not copied yet (UG2 copies them too).
+      - Brightness: SetGammaRamp turns the game's ramp into an exponent for the GXM present blit (game_gamma);
+        g_Brightness 52 -> 0.98. The Video menu values persist in registry.txt (detection 0071d0a0 runs only
+        while FirstTime=1). Still darker than PC: no LUT colour grade / bloom yet.
+      - Launcher (0.2.0): eboot.bin = settings screen from NFSUG2_VITA (src/launcher, CPU-drawn), the game is
+        app0:game.bin (sceAppMgrLoadExec). LiveArea a1 gate = Start straight into the game; frame3 Settings
+        button (psla:-config, read with sceAppUtilAppEventParseLiveArea, as gtasa_vita). PGO re-recorded
+        (pgo_async2); boot race uncapped at 444 MHz ~33 fps (work/vita_rel020.log).
       **Earlier next list (runs 224 / 226 baseline 19.2-19.9 fps):** (1) the rest of applyPass
       (2.4 %) and carbonBlockStore (1 %); (2) more guest hot spots: 71e660, 727230, 79fa60 (bigger, with calls),
       7e83e0 (x87 leaf, 0.8 %); (3) UG2's frame-memory path for DISCARD locks of busy buffers; (4) audio bank

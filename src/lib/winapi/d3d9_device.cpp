@@ -793,14 +793,42 @@ void Device::SetDialogBoxMode(WinApplication* app, x86::CPU& cpu, BOOL enable)
     RC_USE(enable);
 }
 
+namespace
+{
+// The game's gamma ramp (Carbon's Brightness option, g_Brightness): kept for GetGammaRamp, shown by the GXM present
+// blit as one exponent fitted at mid grey (pow(c, e) through the ramp's value at 128/255).
+WORD s_gammaRamp[768];
+bool s_gammaSet = false;
+}
+
 void Device::SetGammaRamp(WinApplication* app, x86::CPU& cpu, UINT swapChain, DWORD flags, const WORD* ramp)
 {
     RC_USE(app);
     RC_USE(cpu);
     RC_USE(swapChain);
     RC_USE(flags);
-    RC_USE(ramp);
-    D3D_LOG_ONCE("d3d9: gamma ramps are ignored");
+    if (!ramp)
+        return;
+    if (s_gammaSet && !memcmp(s_gammaRamp, ramp, sizeof(s_gammaRamp)))
+        return;
+    memcpy(s_gammaRamp, ramp, sizeof(s_gammaRamp));
+    s_gammaSet = true;
+    // Exponent e with (128/255)^e = ramp[128] / 65535, averaged over the channels; the blit draws c^(1/gamma).
+    double e = 0.0;
+    for (int c = 0; c < 3; ++c)
+    {
+        const double mid = std::max(double(ramp[c * 256 + 128]) / 65535.0, 1e-4);
+        e += std::log(mid) / std::log(128.0 / 255.0);
+    }
+    e = std::min(std::max(e / 3.0, 0.2), 5.0);
+    // Setting game_gamma (default on): off shows the picture without the game's ramp.
+    static pf::LazyBool s_gamma_setting;
+    const bool apply = s_gamma_setting.get("game_gamma", true);
+    if (apply)
+        gpu().setGamma(float(1.0 / e));
+    pf::logInfo("d3d9: gamma ramp from the game (r: %u %u %u %u %u of 65535 at 0 64 128 192 255): exponent %.3f%s",
+                unsigned(ramp[0]), unsigned(ramp[64]), unsigned(ramp[128]), unsigned(ramp[192]), unsigned(ramp[255]), e,
+                apply ? "" : " (not applied: game_gamma=off)");
 }
 
 void Device::GetGammaRamp(WinApplication* app, x86::CPU& cpu, UINT swapChain, WORD* ramp)
@@ -810,6 +838,11 @@ void Device::GetGammaRamp(WinApplication* app, x86::CPU& cpu, UINT swapChain, WO
     RC_USE(swapChain);
     if (!ramp)
         return;
+    if (s_gammaSet)
+    {
+        memcpy(ramp, s_gammaRamp, sizeof(s_gammaRamp));
+        return;
+    }
     for (int c = 0; c < 3; ++c)
         for (int i = 0; i < 256; ++i)
             ramp[c * 256 + i] = WORD(i * 257);
