@@ -151,7 +151,8 @@ in its Options menu and are kept between starts.
 
 ## Known issues
 
-- Below 30 fps in busy places and while new city sections load (the CPU is the limit; see [docs/STATUS.md](docs/STATUS.md) for the work on it).
+- Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
+  [docs/STATUS.md](docs/STATUS.md) for the work on it).
 - The picture is darker than on PC: the game's colour grading and glow are not drawn yet.
 - Movies are skipped: the game's VP6 decoder is too slow on the Vita in this version.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
