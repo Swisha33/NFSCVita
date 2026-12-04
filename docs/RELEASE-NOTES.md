@@ -1,10 +1,19 @@
 # Release notes
 
-## v0.5.0 (pre-release)
+## v0.5.0 — Tune-Up (pre-release)
 
 Memory fixes, smoother movies, a steadier touch screen, and several fixes found by reviewing another fork's
 change list. Install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings
 stay.
+
+**An early release.** My Vita is on its last legs (failing charging port and cable), so I am putting out what is
+finished and tested now instead of waiting. Some things still need more work: real races run slower than free
+roam, the sound can still double, and the items under Known issues below are still open.
+
+**PlayStation buttons in the menus:** the port cannot ship the button icons, so you fetch them yourself once. Download
+`NFSCVita-button-icons.zip` below, double-click `Get button icons.bat` on your PC and copy the
+`XtendedInputButtons.tpk` it fetches to `ux0:data/NFSCVITA/GLOBAL/`. Without that file the menus show the PC's
+keys. Already did this for v0.4.0? The file stays, nothing to do.
 
 **Required plugins:** [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (the fourth CPU core) and
 [PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz. The port still leaves the CPU clock to
@@ -31,12 +40,28 @@ PSVshell (`cpu_clock=0`).
   close to its end.
 
 ### Faster
-- **High preset: about +1.4 fps in races.** The six car reflection faces are no longer drawn while no car shader
-  reads them (race cars use a shader without the environment map).
+- **High preset: about +1.8 fps in free roam.** The six car reflection faces are no longer drawn while no car
+  shader reads them (race cars use a shader without the environment map).
 - **Movies:** the colour conversion of each movie frame runs on two spare CPU cores instead of the game thread.
+  The 720p attract movie (6.4 s of video) now plays in about 8.7 s instead of about 11.5 s; the other movies
+  play 5-8 % faster.
 - **Scenery:** the game's scenery tree walk runs as native code (checked against the game's own walk: 300 of 300
-  identical). Races are often at the 30 fps cap already, so the frame rate barely changes (28.1 / 28.3 vs 28.0 /
-  28.2 fps on High), but the game thread has more room.
+  identical). Free roam is often at the 30 fps cap already, so the frame rate barely changes on its own, but the
+  game thread has more room.
+
+**v0.4.0 vs v0.5.0, frame rate per detail preset** (the same 150 s free-roam drive for both versions, back to back
+on one Vita, 500 MHz, 30 fps lock, 640x480; average of the 10-second windows while driving, worst window in
+brackets):
+
+| Preset | v0.4.0 | v0.5.0 |
+|---|---|---|
+| Low | 29.4 fps (27.1) | 29.3 fps (26.7) |
+| Medium | 28.4 fps (25.7) | 29.1 fps (27.0) |
+| High | 26.4 fps (21.0) | 28.2 fps (25.1) |
+
+Low already sits at the 30 fps lock, so it cannot gain. One run each: differences of a few tenths are noise.
+Real races with AI cars run slower than free roam (about 19-20 fps on Low in a Quick Race);
+speeding up races is next.
 
 ### Changed
 - The online dialogs say "Online play: coming soon." instead of "Cannot connect to EA Nation".
@@ -48,7 +73,7 @@ checked each one against the game's code and our port, and wrote our own fixes; 
 Helped us (their finding, our own fix):
 - the EA timer (UTC), the boss picture-in-picture inset, car reflection faces by age, safe award points / cash,
   render target retries, video memory freed before it grows;
-- skipping the car reflection faces nobody reads (+1.4 fps on High);
+- skipping the car reflection faces nobody reads (+1.8 fps on High in free roam);
 - releasing queued textures / vertex buffers at once and trimming the car cache (our rule: only at loading
   screens; trimming in the menus left the car-select preview loading forever, and while driving the game reloads
   its traffic cars at once);
