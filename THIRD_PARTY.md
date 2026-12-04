@@ -17,13 +17,39 @@ by danos-x5 (github.com/danos-x5/NFSUG2_VITA), MIT License. Also based on it: `t
 Vita control layout (`src/nfsc/pad.cpp`) and the audio bank translation design (`tools/recompiler/bankcode.py`,
 `src/nfsc/bankcode.cpp`). The launcher and settings screen (`src/launcher/`, `src/platform/cfgfile.cpp`,
 `src/platform/textfile.cpp`, `src/platform/settings_table.cpp` and their headers) are adapted from its launcher; its
-font atlas is made from Noto Sans, SIL Open Font License 1.1 (`src/launcher/fonts/OFL.txt`).
+font atlas is made from Noto Sans, SIL Open Font License 1.1 (`src/launcher/fonts/OFL.txt`). The native VP6 movie
+decoder `src/nfsc/vp6native.cpp` / `.h`, `tools/vita/build_ffmpeg_vp6.py` and the FFmpeg patches in
+`tools/vita/ffmpeg-patches/` (LGPL, see FFmpeg below) come from it as well, and so does the hardware movie
+player for the .mp4 copies: `src/platform/video.cpp`, `src/platform/mp4.cpp`, `include/platform/video.h` and
+`include/platform/mp4.h` (MIT).
+
+## FFmpeg
+
+The movie decoder for the game's .vp6 files (`src/nfsc/movies.cpp`) links libavcodec and libavutil from FFmpeg 7.1.2
+(https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.xz), under the GNU Lesser General Public License, version 2.1 or later.
+The build uses no GPL or nonfree options: `tools/vita/build_ffmpeg_vp6.py` downloads that release, checks its SHA-256,
+applies NFSUG2_VITA's changes to it (the patches in `tools/vita/ffmpeg-patches/`, also LGPL 2.1 or later) and builds
+only the VP6 decoders as a static library. The port is open source and built from these scripts, so anyone can
+rebuild it with their own copy of FFmpeg: replace the library in `build-ffmpeg-vp6/install` (or point
+`NFSU_FFMPEG_DIR` at it) and build again. FFmpeg's license texts are in its source release.
+
+The movie converter `tools/movies/convert_movies.ps1` (run on the player's PC) downloads a Windows build of FFmpeg
+7.1.1 by Gyan Doshi (https://github.com/GyanD/codexffmpeg, GPL 3, with x264) and checks its SHA-256; the port does not
+include or redistribute it.
 
 ## nfs-carbon-mac
 
 Carbon's addresses and data layouts used in `src/lib/winapi/d3dx9_fx.cpp` (fx_2_0 effect layout),
-`src/nfsc/pad.cpp` (controller binding table) and `src/nfsc/main.cpp`, from nfs-carbon-mac by vasist15-source
+`src/nfsc/pad.cpp` (controller binding table), `src/nfsc/fe_prompts.cpp` (console button prompts, its fe_pad.h)
+and `src/nfsc/main.cpp`, from nfs-carbon-mac by vasist15-source
 (github.com/vasist15-source/nfs-carbon-mac), MIT License.
+
+## NFS-XtendedInput
+
+The console button prompt handling in `src/nfsc/fe_prompts.cpp` (which objects carry which prompt set, the icon
+names) follows XtendedInput by xan1242 (Berkay Yigit) (github.com/xan1242/NFS-XtendedInput), MIT License, as
+nfs-carbon-mac applies it. Its icon art (by Aero_, no stated licence) is not part of this port: the player fetches
+it from XtendedInput's release with `tools/prompts/get_button_icons.ps1`.
 
 ## NFSCarbon.WidescreenFix
 

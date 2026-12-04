@@ -55,20 +55,26 @@ NO_RETURN = []
 # sub_<address>_guest. EA audio kernels (src/nfsc/audio_kernels.cpp): mix 0x8AD305, scale 0x8AD12E, filter 0x89F363.
 # Hot x87 leaves (src/nfsc/native_math.cpp, after NFSUG2_VITA's native _ftol2): _ftol2 0x87EAC0, box transform
 # 0x70F0B0, frustum test 0x71B630, square overlap 0x46FCC0. Widescreen hooks (src/nfsc/widescreen.cpp): projection
-# 0x71B780, FEngHud::SetWideScreenMode 0x5D5280, mirror/PiP quad 0x750B30.
+# 0x71B780, FEngHud::SetWideScreenMode 0x5D5280, mirror/PiP quad 0x750B30, FE quad renderer 0x71C770 (movies fill
+# the screen).
 NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
-                    0x71B780, 0x5D5280, 0x750B30, 0x6A83A0,
+                    0x71B780, 0x5D5280, 0x750B30, 0x6A83A0, 0x71C770, 0x712AC0,
                     0x6997A0, 0x6B68D0, 0x7D7440, 0x7E6E00, 0x7E4B30,  # load_trace.cpp (diagnostic)
                     0x72E460, 0x46CEC0,  # frame_natives.cpp
-                    0x727230, 0x55CFD0, 0x73EAE0]  # flush_offload.cpp
+                    0x727230, 0x55CFD0, 0x73EAE0,  # flush_offload.cpp
+                    0x87F970, 0x87F75D, 0x87F983, 0x57DBA0,  # movies.cpp (VP6 library calls, YUV to RGB)
+                    0x8D3750,  # movies.cpp: EA's memcpy (the movie decoder's plane rows)
+                    0x583D70, 0x5B0920, 0x600C90, 0x5CDBF0, 0x5C3880,
+                    0x59A100]  # fe_prompts.cpp (console button prompts; 59a100: console keyboard accepts)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}
 
 # Native overrides that never run guest code that could wait or set cpu.terminate (--pure-natives): _ftol2 and the
 # x87 leaf maths of native_math.cpp (their native_check mode runs the guest leaf body, which neither waits nor ends
-# the thread), the clock read of frame_natives.cpp, the view block accessor 0073eae0 (flush_offload.cpp).
-PURE_NATIVES = [0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0, 0x46CEC0, 0x73EAE0]
+# the thread), the clock read of frame_natives.cpp, the view block accessor 0073eae0 (flush_offload.cpp), the movie
+# YUV to RGB row 0057dba0 (movies.cpp).
+PURE_NATIVES = [0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0, 0x46CEC0, 0x73EAE0, 0x57DBA0, 0x8D3750]
 
 # Entries no static analysis finds: reached only through pointers, vtables or as thread starts. Found during the
 # macOS port's bring-up as "call to unknown target" (github.com/vasist15-source/nfs-carbon-mac game.toml).
@@ -175,6 +181,9 @@ PATCHES = [
     #   mov eax, [0xa631b8] / neg eax / sbb eax, eax / and eax, 0x1ffc000 / add eax, 0x4000
     #   ->  mov eax, [0xc2b404] / 14 nop
     (0x0051f780, 'a1b831a600f7d81bc02500c0ff010500400000', 'a104b4c200' + '90' * 14),
+    # cFEng's object renderer 005b0920 never draws a console prompt (objects flagged 0x40): test al, 0x40 / jne at
+    # 005b092d. Its native (fe_prompts.cpp, after the Mac port's game.toml) skips whichever prompt set is not shown.
+    (0x005b092d, '753f', '9090'),
 ] + WIDESCREEN_PATCHES
 
 # Busy-wait loops: the generated code releases the execution lock there so other guest threads can run.

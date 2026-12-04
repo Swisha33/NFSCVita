@@ -84,7 +84,7 @@ public:
     // Input pump: reads the pad, posts the key changes as window messages and runs the on-screen keyboard. Called
     // by the message loop, at each presented frame and at each poll. Any thread.
     static void updateKeys();
-    // The mouse pointer (rear touch panel = the screen, right stick moves it, a rear tap clicks): position in a client
+    // The mouse pointer (front touch screen = the screen, right stick moves it, a tap clicks): position in a client
     // area of that size (GetCursorPos), and the motion since the last call plus button 0 (DirectInput mouse).
     static void pointer(int clientWidth, int clientHeight, int* x, int* y);
     static void mouseState(int* dx, int* dy, bool* button);

@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.3.0")
-set(VITA_VERSION  "00.30")
+set(NFSU_VERSION  "0.4.0")
+set(VITA_VERSION  "00.40")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSU_ASSERT_SOFT      "Log failed assertions instead of trapping" OFF)
@@ -55,6 +55,21 @@ include(cmake/shaders.cmake)
 include(cmake/sources.cmake)
 
 nfsu_add_shaders(NFSU_SHADER_SOURCES)
+
+# Native VP6 movies (src/nfsc/movies.cpp, vp6native.cpp from NFSUG2_VITA): the minimal FFmpeg that
+# tools/vita/build_ffmpeg_vp6.py builds (LGPL, VP6 decoders only), linked when present.
+set(NFSU_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/build-ffmpeg-vp6/install" CACHE PATH "FFmpeg for VP6 (build_ffmpeg_vp6.py)")
+set(NFSU_FFMPEG_LIBS "")
+if(EXISTS "${NFSU_FFMPEG_DIR}/lib/libavcodec.a" AND EXISTS "${NFSU_FFMPEG_DIR}/lib/libavutil.a")
+  # FFmpeg is built without short enums: this file uses libavcodec's structures directly, and stays out of LTO,
+  # which refuses to merge modules with different enum sizes.
+  set_source_files_properties(src/nfsc/vp6native.cpp PROPERTIES COMPILE_DEFINITIONS NFSU_VP6_NATIVE
+                              COMPILE_OPTIONS "-I${NFSU_FFMPEG_DIR}/include;-fno-short-enums;-fno-lto")
+  set(NFSU_FFMPEG_LIBS "${NFSU_FFMPEG_DIR}/lib/libavcodec.a" "${NFSU_FFMPEG_DIR}/lib/libavutil.a")
+  message(STATUS "Native VP6 movies: FFmpeg from ${NFSU_FFMPEG_DIR}")
+else()
+  message(STATUS "Native VP6 movies: off (run tools/vita/build_ffmpeg_vp6.py to enable)")
+endif()
 
 if(NFSU_CLANG)
   set(NFSU_ARCH_FLAGS -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard)
@@ -158,6 +173,7 @@ else()
   target_link_options(NFSCVita.elf PRIVATE ${NFSU_GCC_LINK_FLAGS})
 endif()
 target_link_libraries(NFSCVita.elf
+  ${NFSU_FFMPEG_LIBS}
   stdc++
   SceGxm_stub
   SceShaccCg_stub_weak
@@ -174,6 +190,8 @@ target_link_libraries(NFSCVita.elf
   SceKernelThreadMgr_stub
   SceSysmem_stub
   SceProcessmgr_stub
+  SceVideodec_stub
+  SceSysmodule_stub
   c
   m
 )

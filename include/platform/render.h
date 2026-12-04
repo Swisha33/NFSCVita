@@ -118,6 +118,7 @@ enum FragmentProgram : uint8_t
     FpCWorldHeadlight,          // Carbon world family with the player's headlight (cworldhl_f.cg)
     FpCPost,                    // Carbon screen effects' tap filters: downscale, bright pass, blur (cpost_f.cg)
     FpCVt,                      // Carbon visual treatment: bloom, colour-grading LUT, vignette (cvt_f.cg)
+    FpCHeadlightCombine,        // Carbon road reflection colour + headlight alpha, screen effect t7 (chlcomb_f.cg)
     FpCount
 };
 

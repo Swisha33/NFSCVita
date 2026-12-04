@@ -553,9 +553,12 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
     // World: stages 1 and 2 hold the projected headlight's textures (cworldhl; unused by cworld).
     if (effect.kind == EffectKindCarbonWorld)
         return slot < 3 ? int(slot) : -1;
-    // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp).
-    if (effect.kind == EffectKindCarbonScreen && effect.pass >= 2)
+    // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp); pass 4
+    // (headlight combine) stages 0-1: reflection, headlight.
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
         return slot < 4 ? int(slot) : -1;
+    if (effect.kind == EffectKindCarbonScreen && effect.pass == 4)
+        return slot < 2 ? int(slot) : -1;
     if (effect.kind == EffectKindCarbonScreen
         || effect.kind == EffectKindCarbonParticle || effect.kind == EffectKindCarbonBone
         || effect.kind == EffectKindCarbonUcap)
@@ -712,10 +715,11 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     if (effect.kind == EffectKindCarbonScreen)
     {
         // Pass (d3dx9_fx.cpp screenVariant): 0 the scene as it is, 1 tap filter, 2 visual treatment with the LUT,
-        // 3 without it.
+        // 3 without it, 4 road reflection colour + headlight alpha.
         b.vertexProgram = render::VpCScreen;
-        b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
-        b.samplerCount = effect.pass >= 2 ? 4 : 1;
+        b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass == 4 ? render::FpCHeadlightCombine
+                          : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
+        b.samplerCount = effect.pass == 4 ? 2 : effect.pass >= 2 ? 4 : 1;
         for (uint32_t i = 0; i < b.samplerCount; ++i)
             b.samplers[i] = samplerOf(render::AddressClamp, false);
         b.deviceStates = true;
@@ -942,7 +946,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(c.mode, own + s_offsets[PTextureOffset], sizeof(c.mode));
         return;
     }
-    if (effect.kind == EffectKindCarbonScreen && effect.pass >= 2)
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
     {
         render::CVtFragmentConstants& c = *reinterpret_cast<render::CVtFragmentConstants*>(out);
         memcpy(c.params, own + s_offsets[PTextureOffset], sizeof(c.params));

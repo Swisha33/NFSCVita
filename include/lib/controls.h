@@ -20,6 +20,7 @@ enum Input
     Cross, Circle, Square, Triangle, L, R, Select, Start,
     DpadUp, DpadDown, DpadLeft, DpadRight,
     RearL2, RearR2, RearL3, RearR3,     // rear touch quadrants: upper left, upper right, lower left, lower right
+    FrontLeft, FrontRight,              // front touch screen halves
     InputCount
 };
 
@@ -85,6 +86,8 @@ struct PadSample
     float       sticks[4];          // left x, left y, right x, right y: -1..1, y down
     bool        rearTouch;          // a finger on the rear panel (the first one)
     float       rearX, rearY;       // ... where: 0..1 across the panel, y down
+    bool        frontTouch;         // a finger on the front touch screen (the first one)
+    float       frontX, frontY;     // ... where: 0..1 across the screen, y down
 };
 
 PadSample readPad();
@@ -121,8 +124,8 @@ private:
 
 // Radial dead zone and response curve of one stick (x, y in -1..1). deadZone and saturation are DirectInput
 // property values (0..10000 of full deflection); the larger dead zone and the smaller saturation of these and the
-// stick's own apply.
-void shapeStick(float x, float y, uint32_t deadZone, uint32_t saturation, float* outX, float* outY);
+// stick's own apply (stick 0 left, 1 right; the settings of controls.cpp).
+void shapeStick(int stick, float x, float y, uint32_t deadZone, uint32_t saturation, float* outX, float* outY);
 
 }
 

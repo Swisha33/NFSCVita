@@ -1599,6 +1599,13 @@ bool screenPass(FxEffect& fx, Device& device)
     Device* d = &device;
     const uint32_t t = fx.m_technique;
     fx.m_screenVariant = 0;
+    // t7 CombineReflectionColourAndHeadlightAlpha: the road reflection's colour with the headlight's luminance as
+    // alpha, which the road reads its headlight from (Medium/High: road reflections on). Not a post effect.
+    if (fx.nameKind() == FxNameScreenEffect && t == 7)
+    {
+        fx.m_screenVariant = 4;
+        return true;
+    }
     if (fx.nameKind() == FxNameScreenEffect)
     {
         uint32_t taps = 0;

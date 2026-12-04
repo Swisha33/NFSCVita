@@ -64,9 +64,10 @@ uint64_t                s_typedUs;          // when the last one was posted
 bool                    s_typedDown[256];   // typed keys down, by DirectInput code
 Gamepad::PollHook       s_pollHook;         // not guarded: set before the game starts
 
-// The mouse pointer (Carbon's world map and other mouse menus): 0..1 across the game window's client area. The rear
-// touch panel maps onto the whole screen (the cursor goes where the finger is), the right stick moves it, and a
-// short tap on the rear panel without sliding is a left click there.
+// The mouse pointer (Carbon's world map and other mouse menus): 0..1 across the game window's client area. The front
+// touch screen is the screen (the cursor goes where the finger is; the user, 2026-12-04: the rear panel is for the
+// console prompts' L2 / R2 / L3 / R3 now), the right stick moves it, and a short tap without sliding is a left click
+// there.
 const float PointerSpeed = 0.9f;            // screen widths per second at full right-stick deflection
 const float PointerDeadZone = 0.25f;
 const uint64_t TapMaxUs = 300000;           // a tap: lifted within this time ...
@@ -74,7 +75,7 @@ const float TapMaxSlide = 0.04f;            // ... and moved at most this far (f
 const uint64_t ClickHoldUs = 120000;        // the DirectInput mouse button reads down this long after a tap
 float                   s_pointerX = 0.5f, s_pointerY = 0.5f;
 uint64_t                s_pointerUs;        // last pointer update
-bool                    s_touching;         // a finger is on the rear panel
+bool                    s_touching;         // a finger is on the front screen
 uint64_t                s_touchStartUs;
 float                   s_touchStartX, s_touchStartY;
 bool                    s_touchSlid;
@@ -87,8 +88,8 @@ bool                    s_mapScreen = false;        // Gamepad::setMapScreen: a 
 // On a map the pointer stays inside this border; a finger in the border (or the right stick pushing the pointer
 // against it) pushes the left stick that way, which scrolls the map (the user: the left stick and d-pad scroll it).
 const float MapEdge = 0.10f;
-// The rear panel is far wider than tall (1920 x 781): top and bottom get a deeper border and a softer start, else
-// scrolling up / down felt harsh (the user).
+// Top and bottom get a deeper border and a softer start, else scrolling up / down felt harsh (the user; measured on
+// the rear panel, 1920 x 781, kept for the front screen).
 const float MapEdgeY = 0.15f;
 float                   s_edgeX, s_edgeY;           // the left-stick push, -1..1
 
@@ -229,7 +230,7 @@ void typeNext(uint64_t now)
     s_typedUs = now;
 }
 
-// Under s_mutex: moves the pointer and turns a rear-panel tap into a click (window messages at the pointer).
+// Under s_mutex: moves the pointer and turns a front-screen tap into a click (window messages at the pointer).
 void updatePointer(const controls::PadSample& pad, uint64_t now, bool busy)
 {
     const float dt = s_pointerUs ? std::min(float(now - s_pointerUs) * 1e-6f, 0.1f) : 0.0f;
@@ -251,19 +252,19 @@ void updatePointer(const controls::PadSample& pad, uint64_t now, bool busy)
     };
     s_pointerX += stick(pad.sticks[2]) * PointerSpeed * dt;
     s_pointerY += stick(pad.sticks[3]) * PointerSpeed * dt * float(s_clientWidth) / float(s_clientHeight);
-    if (pad.rearTouch)
+    if (pad.frontTouch)
     {
-        s_pointerX = pad.rearX;
-        s_pointerY = pad.rearY;
+        s_pointerX = pad.frontX;
+        s_pointerY = pad.frontY;
         if (!s_touching)
         {
             s_touching = true;
             s_touchStartUs = now;
-            s_touchStartX = pad.rearX;
-            s_touchStartY = pad.rearY;
+            s_touchStartX = pad.frontX;
+            s_touchStartY = pad.frontY;
             s_touchSlid = false;
         }
-        else if (std::fabs(pad.rearX - s_touchStartX) > TapMaxSlide || std::fabs(pad.rearY - s_touchStartY) > TapMaxSlide)
+        else if (std::fabs(pad.frontX - s_touchStartX) > TapMaxSlide || std::fabs(pad.frontY - s_touchStartY) > TapMaxSlide)
         {
             s_touchSlid = true;
         }
@@ -294,11 +295,11 @@ void updatePointer(const controls::PadSample& pad, uint64_t now, bool busy)
                 return (v - (1.0f - border)) / border;
             return 0.0f;
         };
-        if (pad.rearTouch)
+        if (pad.frontTouch)
         {
-            s_edgeX = edge(pad.rearX, MapEdge);
+            s_edgeX = edge(pad.frontX, MapEdge);
             // Up: the first version's 10 % border (the user: back to normal); down: 15 %.
-            s_edgeY = pad.rearY < 0.5f ? edge(pad.rearY, MapEdge) : edge(pad.rearY, MapEdgeY);
+            s_edgeY = pad.frontY < 0.5f ? edge(pad.frontY, MapEdge) : edge(pad.frontY, MapEdgeY);
         }
         else
         {
@@ -322,7 +323,7 @@ void updatePointer(const controls::PadSample& pad, uint64_t now, bool busy)
 
 // Under s_mutex. While the on-screen keyboard is up or its text is being typed, and until the buttons held at its end
 // are released (a button that closed the keyboard does not reach the game), the pad holds no keys or buttons. The
-// rear touch halves are not waited for.
+// touch inputs are not waited for.
 // While a field is edited with the keyboard closed, Cross opens it and Circle cancels the field; neither reaches the
 // game then.
 // Run 415: the game polls several times per frame (DirectInput GetDeviceState for each device and the window
@@ -343,7 +344,8 @@ void pump()
     controls::State state = s_mapper.update(pad, now);
     if (s_imeOpen || !s_typing.empty())
         s_releaseWait = pad.inputs & ~(controls::bit(controls::RearL2) | controls::bit(controls::RearR2)
-                                     | controls::bit(controls::RearL3) | controls::bit(controls::RearR3));
+                                     | controls::bit(controls::RearL3) | controls::bit(controls::RearR3)
+                                     | controls::bit(controls::FrontLeft) | controls::bit(controls::FrontRight));
     else
         s_releaseWait &= pad.inputs;
     const bool busy = s_imeOpen || !s_typing.empty() || s_releaseWait != 0;
@@ -407,7 +409,7 @@ void Gamepad::setPointerEnabled(bool enabled)
 {
     pf::LwLockGuard lock(s_mutex);
     if (enabled != s_pointerEnabled)
-        pf::logInfo("input: pointer (rear touch, right stick) %s", enabled ? "on: menu or map" : "off: driving");
+        pf::logInfo("input: pointer (front touch, right stick) %s", enabled ? "on: menu or map" : "off: driving");
     s_pointerEnabled = enabled;
 }
 
@@ -544,10 +546,10 @@ void Gamepad::getState(x86::reg32* buttons, x86::sreg32 (&axes)[controls::AxisCo
     }
     float shaped[controls::AxisCount] = {};
     const AxisProperties& left = m_axisProperties[controls::AxisX];
-    controls::shapeStick(state.axes[controls::AxisX], state.axes[controls::AxisY], left.deadZone, left.saturation,
+    controls::shapeStick(0, state.axes[controls::AxisX], state.axes[controls::AxisY], left.deadZone, left.saturation,
                          &shaped[controls::AxisX], &shaped[controls::AxisY]);
     const AxisProperties& right = m_axisProperties[controls::AxisRz];
-    controls::shapeStick(state.axes[controls::AxisZ], state.axes[controls::AxisRz], right.deadZone, right.saturation,
+    controls::shapeStick(1, state.axes[controls::AxisZ], state.axes[controls::AxisRz], right.deadZone, right.saturation,
                          &shaped[controls::AxisZ], &shaped[controls::AxisRz]);
     *pov = state.pov;
     *buttons = state.buttons;

@@ -394,6 +394,8 @@ void registerModules(WinApplication* app);
 void setResourceSection(x86::reg32 imageBase, x86::reg32 address);
 // Guest path of the executable (GetModuleFileNameA).
 void setModulePath(const char* path);
+// Called with the path of every file CreateFileA opens (game thread or the guest's own threads); null: none.
+extern void (*g_fileOpened)(const char* path);
 
 // ---- Imports of NFSC.exe (src/lib/winapi/nfsc_imports.cpp) ----
 BOOL GlobalMemoryStatusEx(WinApplication* app, x86::CPU& cpu, x86::reg32 lpBuffer);

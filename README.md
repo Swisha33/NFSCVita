@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.3.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
+> **Version 0.4.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
 > and police chases work. The game holds its 30 fps cap most of the time (about 33 fps uncapped in a race with
 > traffic at 444 MHz) and there are known issues. Expect bugs; save often.
 
@@ -52,12 +52,11 @@ card.
   [Android](https://github.com/codepdbh/nfscarbonpc-androidevolved) ports require. The game checks it at start and
   closes with a message in the log if it differs.
 - PS Vita with HENkaku / Ensō and [VitaShell](https://github.com/TheOfficialFloW/VitaShell)
-- About 5.5 GB free on the memory card (about 4.5 GB without the `MOVIES` folder, which the port skips)
-- [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) is strongly recommended: it lets the port use the
-  Vita's fourth CPU core.
-- [PSVshell](https://github.com/Electry/PSVshell) is strongly recommended: set the CPU to 500 MHz (the speeds below
-  were measured at 500). The
-  port sets the bus and GPU clocks itself but leaves the CPU clock to you (see `cpu_clock` under
+- About 5.5 GB free on the memory card (about 4.5 GB without the `MOVIES` folder; movies are skipped by default)
+- [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (required): it lets the port use the Vita's fourth CPU
+  core.
+- [PSVshell](https://github.com/Electry/PSVshell) (required): set the CPU to 500 MHz (the speeds below were measured
+  at 500). The port sets the bus and GPU clocks itself but leaves the CPU clock to you (see `cpu_clock` under
   [Settings](#settings)).
 
 ## Install
@@ -67,8 +66,9 @@ card.
 2. On your PC, open the game folder (the one with `NFSC.exe`) and copy **everything inside it** to
    `ux0:data/NFSCVITA/` (VitaShell's FTP or USB mode works). `NFSC.exe` must end up at `ux0:data/NFSCVITA/NFSC.exe`.
    The `MOVIES` folder can be left out.
-3. **Highly recommended:** install [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (follow its
-   instructions). It lets the port use the Vita's fourth CPU core; the speeds in this README were measured with it.
+3. **Required:** install [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) and
+   [PSVshell](https://github.com/Electry/PSVshell) (follow their instructions). CapUnlocker lets the port use the
+   Vita's fourth CPU core; in PSVshell set the CPU to 500 MHz. The speeds in this README were measured with both.
 4. Start the game from the home screen.
 
 If the game closes right away, `ux0:data/NFSCVITA/nfscvita.log` says why (most often: a missing file or a different
@@ -76,10 +76,35 @@ If the game closes right away, `ux0:data/NFSCVITA/nfscvita.log` says why (most o
 
 The first start takes a while (shaders and the profile are set up). Saves go to `ux0:data/NFSCVITA/save/`.
 
+### Movies (optional)
+
+The Vita's processor decodes the game's own `.vp6` movies at only about half speed, so they play only once you
+have made H.264 copies on your PC (until then they are skipped): unpack `NFSCVita-movie-converter.zip` from the
+[release](https://github.com/Swisha33/NFSCVita/releases) (or use `tools\movies` from this repository), double-click
+`Convert movies.bat` and choose your Carbon folder. It downloads ffmpeg once (checked against its SHA-256), writes an
+`.mp4` beside each `.vp6` with the right name, and checks each result (all 53 movies: about 10 minutes on a
+laptop, about 440 MB). Then copy the whole `MOVIES` folder (both
+file types) to `ux0:data/NFSCVITA/MOVIES`: the movies now play by themselves (`skip_movies=auto`). The Vita's video
+decoder plays the `.mp4` pictures; the sound and timing still come from the `.vp6`. `skip_movies=on` skips them
+anyway, `off` plays them even without the `.mp4` copies (half speed).
+
+### PlayStation button icons in the menus (optional)
+
+The menus show the PC's keys unless you add the controller icons of
+[XtendedInput](https://github.com/xan1242/NFS-XtendedInput) (xan1242; icon art by Aero_). The port cannot ship them
+(the art has no stated licence), so fetch them yourself: double-click `Get button icons.bat` (in
+`NFSCVita-button-icons.zip` from the [release](https://github.com/Swisha33/NFSCVita/releases), or `tools\prompts` in
+this repository). It downloads XtendedInput 1.22's Carbon pack, checks its SHA-256 and takes out its one icon file,
+`XtendedInputButtons.tpk`; copy that to `ux0:data/NFSCVITA/GLOBAL/` (or give the script `-VitaIp <the Vita's IP>`
+with VitaShell's FTP server running). From the next start the menus show the console versions' prompts with
+PlayStation buttons (`button_prompts=console`).
+
 ## Controls
 
-The default layout follows [NFSUG2_VITA](https://github.com/danos-x5/NFSUG2_VITA). It can be changed on the game's
-Controls screen; a changed layout is kept and saved with the profile.
+The default layout follows [NFSUG2_VITA](https://github.com/danos-x5/NFSUG2_VITA). Every button and touch zone can be
+given another action, for driving and for menus separately, in the Settings screen (`btn_*` and `touch_*`, below);
+the stick dead zones are there too. With `button_layout=game` the buttons are set on the game's Controls screen
+instead, as before.
 
 ### Driving
 
@@ -94,8 +119,9 @@ Controls screen; a changed layout is kept and saved with the profile.
 | D-pad down | Speedbreaker |
 | D-pad left | Crew |
 | D-pad up | Engage event |
-| Rear touch, lower left | Look back |
-| Rear touch, lower right | Change camera |
+| Touch screen, left half | Look back |
+| Touch screen, right half | Change camera |
+| Rear touch corners | Nothing (each touch zone can be set in the Settings screen) |
 | Select | Reset car |
 | Start | Pause |
 
@@ -107,6 +133,9 @@ Controls screen; a changed layout is kept and saved with the profile.
 | Cross | Select |
 | Circle | Back |
 | L / R, Square / Triangle | The menu's extra functions |
+| Select | The menu's extra function shown as SELECT (SHARE icon) |
+| Rear touch, upper left or right corner | The menu's extra function shown as L2 / R2 |
+| Rear touch, lower left or right corner | The menu's extra function shown as L3 / R3 |
 | Start | Start |
 
 ### Maps, mouse menus and text entry
@@ -115,14 +144,16 @@ In the front end and in menus or maps opened while playing (never while driving)
 
 | Input | Action |
 |-------|--------|
-| Rear touch | The cursor: the whole rear panel stands for the screen, the cursor goes where your finger is |
-| Rear touch, short tap | Click (select a race on the map) |
+| Touch screen | The cursor goes where your finger is |
+| Touch screen, short tap | Click (select a race on the map) |
 | Right stick | Move the cursor |
-| Finger at the rear panel's edge (or right stick against it) | Scroll the world map that way |
+| Finger at the screen's edge (or right stick against it) | Scroll the world map that way |
 | L / R | Zoom the world map |
 
 Text fields (profile name and others) open the Vita's keyboard by themselves; the typed text goes into the game.
-Select + Triangle opens the keyboard by hand.
+Select + Triangle opens the keyboard by hand. With `text_entry=console` they open the game's own on-screen keyboard
+from the console versions instead: D-pad or left stick to move, Cross types, Circle deletes (on an empty field it
+cancels), Start accepts.
 
 ## Settings
 
@@ -137,7 +168,10 @@ in its Options menu and are kept between starts.
 | Setting | Values | Effect |
 |---------|--------|--------|
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
-| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Race speed: about 29 / 24 / 22 fps |
+| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Race speed: about 29 / 28 / 26 fps |
+| `motion_blur` | `off` (default), `game` | Motion blur (High preset) costs about a quarter of the speed in races; `game` keeps the Video options' choice |
+| `shader_detail` | `vita` (default), `game` | Keeps the world shader level the port draws fully (with the headlight beam); `game` keeps the Video options' choice |
+| `racing_resolution` | `640x480` (default), `960x544`, `manual` | Resolution races are drawn in. `640x480` and `960x544` (the Vita's screen) are fixed, the Video options cannot change them; `manual` takes the Video options' choice. `960x544` is sharper but runs at about 25 fps where `640x480` holds 30; High picks 800x600, which nearly halves the speed |
 | `scenery_scale` | `0.5` (default) to `1` | Small or distant scenery is skipped earlier below `1` (the game's own value); faster |
 | `post_effects` | `on` (default), `off` | The PC's colour grading, glow (bloom) and vignette |
 | `widescreen_fov` | `0`, `1` (default), `2` | Field of view in 16:9: the PC's, wider, widest |
@@ -145,10 +179,24 @@ in its Options menu and are kept between starts.
 | `carbon_particles` / `carbon_sky` | `on` (default), `off` | Smoke and flares / the moving cloud sky |
 | `car_reflections` | `on` (default), `off` | The car environment pass; off is faster but cars look flat in dark streets |
 | `frame_rate` | `30` (default), `60` | Frame cap |
-| `skip_movies` | `on` (default), `off` | Movies are slow and grey in this version, so they are skipped |
+| `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |
 | `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
-| `rear_touch` | `on` (default), `off` | Rear touch inputs (look back, camera, the map and menu cursor) |
-| `ug2_layout` | `on` (default), `off` | The Vita button layout above, or the game's generic controller layout |
+| `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |
+| `text_entry` | `vita` (default), `console` | Text fields open the Vita's keyboard, or the game's own on-screen keyboard from the console versions |
+| `button_layout` | `settings` (default), `game` | Buttons from the `btn_*` settings, or from the game's Controls screen |
+| `btn_cross`, `btn_circle`, `btn_square`, `btn_triangle`, `btn_l`, `btn_r`, `btn_select`, `btn_start`, `btn_up`, `btn_down`, `btn_left`, `btn_right` | `none`, `gas`, `brake`, `steer_left`, `steer_right`, `handbrake`, `speedbreaker`, `nitrous`, `shift_down`, `shift_up`, `reset_car`, `crew`, `engage_event`, `camera`, `look_back`, `pause` (defaults: the Driving table above) | What each button does while driving (Select only taps) |
+| `btn_..._menu` (same buttons) | `none`, `move_left`, `move_right`, `move_up`, `move_down`, `accept`, `back`, `start`, `menu_l`, `menu_r`, `select`, `l2_r2`, `l3_r3`, `square`, `triangle` (defaults: the Menus table above) | What each button does in menus |
+| `left_stick_deadzone`, `right_stick_deadzone` | `8` (default), `0` to `50` | Stick dead zone in percent; raise it if the car or the cursor drifts |
+| `left_stick_outer`, `right_stick_outer` | `94` (default), `51` to `100` | From this deflection in percent on the stick counts as full |
+| `stick_curve` | `60` (default), `0` to `100` | `100` is a linear response, lower is finer near the centre |
+| `front_touch`, `rear_touch` | `on` (default), `off` | Touch screen / rear touch inputs at all |
+| `front_touch_dead_border`, `rear_touch_dead_border` | `0` (default) to `40` | A border this wide (percent) along the panel's edges presses no touch zone (fingers resting there); the menu cursor still reaches the edges |
+| `front_touch_dead_middle`, `rear_touch_dead_middle` | `0` (default) to `40` | A strip this wide (percent) between the zones presses none |
+| `touch_front_menu` | `cursor` (default), `off` | The touch screen as the menu and map cursor |
+| `touch_front_left`, `touch_front_right` | `look_back` / `camera` (defaults), or any driving action of `btn_*` | What each half of the touch screen does while driving |
+| `touch_rear_ul`, `_ur`, `_ll`, `_lr` | `none` (default), or any driving action | What each rear corner (upper / lower, left / right) does while driving |
+| `touch_rear_ul_menu`, `_ur_menu`, `_ll_menu`, `_lr_menu` | `l2_r2` (upper corners), `l3_r3` (lower corners), or any menu action of `btn_..._menu` | What each rear corner does in menus (the names of the console prompts' buttons) |
+| `ug2_layout` | `on` (default), `off` | With `button_layout=game`: the Vita button layout above for a new profile, or the game's generic controller layout |
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
 | `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
 | `console_log` | `off` (default), `on` | Also print the log to a debug console |
@@ -157,11 +205,12 @@ in its Options menu and are kept between starts.
 
 - Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- Depth of field is not drawn, and motion blur (High preset) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are as dark as on PC: raise Brightness in the game's Video options.
-- Movies are skipped: the game's VP6 decoder is too slow on the Vita in this version.
+- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are as dark as on PC: raise Brightness in the game's Video options.
+- Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Report crashes with the log, please.
 - The career has been played up to just after the first boss (Kenji); later parts are untested.
+- A small mouse arrow (the PC's cursor) stays in the middle of the menus.
 - No online play.
 - Only the one version 1.4 `NFSC.exe` above is supported.
 

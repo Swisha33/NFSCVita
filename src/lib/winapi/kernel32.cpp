@@ -214,6 +214,8 @@ HANDLE CreateSemaphoreA(WinApplication* app, x86::CPU& cpu,
     semaphore->registerHandle(handle);
     return handle;
 }
+void (*g_fileOpened)(const char* path) = nullptr;
+
 HANDLE CreateFileA(WinApplication* app, x86::CPU& cpu,
                    LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
                    LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition,
@@ -240,6 +242,8 @@ HANDLE CreateFileA(WinApplication* app, x86::CPU& cpu,
         static const bool s_fileLog = pf::Config::getBool("file_log", false);
         if (s_fileLog)
             pf::logInfo("CreateFileA \"%s\" from 0x%08x", lpFileName, callerAddress(app, cpu));
+        if (g_fileOpened)
+            g_fileOpened(lpFileName);
         setLastError(app, cpu, error::Success);
         return app->allocateResource(file);
     }

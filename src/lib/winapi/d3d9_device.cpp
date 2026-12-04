@@ -566,7 +566,7 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
         }
         // Visual treatment (cvt_f): without its vignette or bloom texture it would be black, so the scene as it is;
         // without the LUT atlas, no grading.
-        if (r.effect.kind == EffectKindCarbonScreen && r.effect.pass >= 2)
+        if (r.effect.kind == EffectKindCarbonScreen && (r.effect.pass == 2 || r.effect.pass == 3))
         {
             // debug_post_ab (development): every frame 150n + 1 without the post effects, for on/off screenshot
             // pairs (screenshot_pairs).
@@ -931,15 +931,20 @@ HRESULT Device::CreateTexture(WinApplication* app, x86::CPU& cpu, UINT width, UI
         pf::logError("d3d9: CreateTexture %ux%u format 0x%x usage 0x%x not supported", width, height, format, usage);
         return D3DERR_INVALIDCALL;
     }
-    if (!target && (!powerOfTwo(width) || !powerOfTwo(height)))
+    // Other sizes (the 1280x720 movies) only as one uncompressed level in linear rows: swizzled storage needs
+    // powers of two (D3DPTEXTURECAPS_NONPOW2CONDITIONAL rules: no mipmaps).
+    const bool nonPow2 = !target && (!powerOfTwo(width) || !powerOfTwo(height));
+    if (nonPow2 && texture::isBlock(f))
     {
-        pf::logError("d3d9: CreateTexture %ux%u: textures must be powers of two", width, height);
+        pf::logError("d3d9: CreateTexture %ux%u format 0x%x: compressed textures must be powers of two", width,
+                     height, format);
         return D3DERR_INVALIDCALL;
     }
     const uint32_t chain = fullChain(width, height);
     render::TextureDesc desc;
     desc.format = f;
-    desc.levels = uint8_t(target ? 1 : (levels == 0 || levels > chain ? chain : levels));
+    desc.levels = uint8_t(target || nonPow2 ? 1 : (levels == 0 || levels > chain ? chain : levels));
+    desc.linear = nonPow2;
     desc.cube = false;
     desc.target = target;
     desc.width = uint16_t(width);

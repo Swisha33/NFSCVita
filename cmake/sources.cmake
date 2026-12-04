@@ -20,6 +20,8 @@ set(NFSU_D3D9_SOURCES
 set(NFSU_PLATFORM_SOURCES
   ${NFSU_RENDER_SOURCES}
   src/platform/config.cpp
+  src/platform/video.cpp
+  src/platform/mp4.cpp
   src/platform/shadercomp.cpp
   src/platform/sampler.cpp
   src/platform/cores.cpp
@@ -108,7 +110,10 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/audio_thread.cpp
   src/nfsc/bankcode.cpp
   src/nfsc/chunk_unload.cpp
+  src/nfsc/fe_prompts.cpp
   src/nfsc/load_trace.cpp
+  src/nfsc/movies.cpp
+  src/nfsc/vp6native.cpp
   src/nfsc/native_math.cpp
   src/nfsc/frame_natives.cpp
   src/nfsc/flush_offload.cpp

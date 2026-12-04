@@ -23,6 +23,7 @@
 #include <mmx.h>
 #include <nfsc.h>
 #include "bankcode.h"
+#include "racing_resolution.h"
 #include <nfsc_layout.h>
 #include <winapi/d3d9_internal.h>
 #include <winapi/d3d9_native.h>
@@ -36,6 +37,8 @@
 #include <utility>
 #include <vector>
 #include <psp2/ctrl.h>
+#include <psp2/io/dirent.h>
+#include <strings.h>
 
 namespace nfsc { extern uint32_t g_presentedFrames; }   // frame_natives.cpp
 #include <psp2/power.h>
@@ -150,11 +153,13 @@ static bool imageSections(const std::vector<uint8_t>& image, std::vector<win32::
 namespace nfsc
 {
 void installTexturePackFix(win32::WinApplication& app);
+void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
 void installPad();
+extern bool g_padBackLifted;
 void padPresent(win32::WinApplication* app, x86::CPU& cpu);
 }
 
@@ -489,6 +494,75 @@ void carReflectionPresent(win32::WinApplication* app)
     const bool s_off = !s_off_setting.get("car_reflections", true);
     if (s_off)
         app->getMemory<x86::reg32>(0x00a65340) = 0;
+}
+
+// Setting racing_resolution, live: a fixed size (640x480, 960x544) keeps the Video menu's option at 0, so a change
+// there does nothing. debug_resolution_at=FRAME:INDEX (test) sets the option and the video-change request at that
+// Present, as the Video menu's Accept does (004bd11f, 004bd100); the main loop then resets the device (00731211).
+void racingResolutionPresent(win32::WinApplication* app)
+{
+    static uint32_t s_testFrame = 0, s_testIndex = 0;
+    static bool s_parsed = false;
+    if (!s_parsed)
+    {
+        s_parsed = true;
+        const std::string spec = pf::Config::getString("debug_resolution_at", "");
+        const size_t colon = spec.find(':');
+        if (colon != std::string::npos)
+        {
+            s_testFrame = uint32_t(strtoul(spec.substr(0, colon).c_str(), nullptr, 10));
+            s_testIndex = uint32_t(strtoul(spec.substr(colon + 1).c_str(), nullptr, 10));
+        }
+    }
+    const x86::reg32 option = app->getMemory<x86::reg32>(nfsc::RacingResolutionOption);
+    if (s_testFrame && nfsc::g_presentedFrames == s_testFrame)
+    {
+        app->getMemory<x86::reg32>(nfsc::RacingResolutionOption) = s_testIndex;
+        app->getMemory<uint8_t>(nfsc::VideoChangeRequest) = 1;
+        pf::logInfo("racing_resolution: test, option %u and the video-change request set at frame %u",
+                    unsigned(s_testIndex), unsigned(s_testFrame));
+        return;
+    }
+    if (nfsc::racingResolutionMode() != nfsc::RacingManual && option != 0)
+    {
+        pf::logInfo("racing_resolution: the Video menu chose option %u: kept at the fixed size (setting)",
+                    unsigned(option));
+        app->getMemory<x86::reg32>(nfsc::RacingResolutionOption) = 0;
+    }
+}
+
+// Setting shader_detail=vita (default), live: the start-up clamp of g_ShaderDetailLevel (registry, below) did not
+// cover the Video menu: choosing Medium/High there set level 2 at once and the headlight beam was gone until the next
+// start (user report, 0.4.0 test). The level lives at [0xa63e60]; its setter 007111c0 (cdecl, level) stores it and
+// re-selects the techniques (0073e7e0), so a level above 1 is set back to 1 through it.
+void shaderDetailPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static const bool s_vita = std::string(pf::Config::getString("shader_detail", "vita")) != "game";
+    // debug_shader_detail_at=N (test): at Present N the game's setter picks level 2, as the Video menu's Medium/High.
+    static const uint32_t s_testAt = uint32_t(std::max(0, pf::Config::getInt("debug_shader_detail_at", 0)));
+    const auto setLevel = [&](x86::reg32 value) {
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+        cpu.esp -= 8;
+        app->getMemory<x86::reg32>(cpu.esp + 0) = 0x007111c0;
+        app->getMemory<x86::reg32>(cpu.esp + 4) = value;
+        app->dynamic_call(0x007111c0, cpu);
+        cpu.esp += 4;
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+    };
+    if (s_testAt && nfsc::g_presentedFrames == s_testAt)
+    {
+        setLevel(2);
+        pf::logInfo("shader_detail: test, level 2 set at frame %u", unsigned(s_testAt));
+        return;
+    }
+    const x86::reg32 level = app->getMemory<x86::reg32>(0x00a63e60);
+    if (!s_vita || level <= 1)
+        return;
+    setLevel(1);
+    pf::logInfo("shader_detail: the game set shader detail %u (Video menu): back to 1, which keeps the headlights",
+                unsigned(level));
 }
 
 // Setting pool_log (diagnostic, seconds, default 0 = off): every N s, the free lists of the game's bMalloc pools
@@ -850,6 +924,106 @@ void feLogPresent(win32::WinApplication* app)
     }
 }
 
+// Setting text_entry (default vita): console opens the console builds' on-screen keyboard (Keyboard.fng, in
+// FRONTB2.BUN; dead code on the PC) where the Vita keyboard opened. 00849dc0 (never called on the PC: not translated,
+// so its stores are done here) keeps its arguments in 0xbbab44..58 and sets 0xbbab5c; the screen's constructor
+// 0085dd60 (factory 0xa5e448 "Keyboard.fng") makes a new edit object in the manager 0xa604b8 through 005c51b0 with
+// them: max length 0xbbab50, type 0xbbab4c, text 0xbbab54 (the PC dialog 005c5330 passes the same from its request
+// [0xa97b18] +0x20, +0x24, +8). Its handler 0085de20: PAD_START with text accepts (005a00b0: message 0xda5b8712 to
+// every package, as the PC's Enter), PAD_BACK cancels (005a0030) unless 0xbbab48 is -1, 0xc1a6f000 deletes a
+// character (no package or code sends it on the PC), a button's 0x0c407210 types its character. The screen is pushed
+// as the FeDialog code (005c58b0) pushes its package: cFEng [[0xa97a78]] 005f71c0(name, 00584160()).
+// Pad: d-pad / stick and Cross as in every menu, Start accepts. Circle deletes the last character, or cancels when
+// the text is empty (queued with 00598540: 0xc1a6f000, or PAD_BACK with 0xbbab48 = 0). Its own binding (Back, row
+// 38 of the pad table) is lifted while the keyboard is open, so the game's PAD_BACK never races these.
+bool s_consoleKeyboardOpen = false;   // textEntryPresent: push the keyboard at the next Present
+bool s_consoleKeyboard = false;       // the keyboard was pushed for the current field
+
+bool consoleTextEntry()
+{
+    static const bool s_console = std::string(pf::Config::getString("text_entry", "vita")) == "console";
+    return s_console;
+}
+
+void consoleKeyboardPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const x86::reg32 KeyboardName = 0x009cfcf4, Manager = 0x00a604b8, MsgDelete = 0xc1a6f000, PadBack = 0x911ab364;
+    const x86::reg32 BackRow = 0x00a98704 + 38 * 8;   // pad table row 38 (Back): triples, port 0 primary at +24
+    static uint32_t s_previous = 0;
+    static x86::reg32 s_backBinding[3] = {};
+    static bool s_backLifted = false;
+    const auto backTriple = [] { const x86::reg32 rows = rc::ld32(BackRow); return rows ? rows + 2 * 12 : 0; };
+    if (!s_consoleKeyboardOpen && !s_consoleKeyboard)
+    {
+        if (s_backLifted)
+        {
+            if (const x86::reg32 at = backTriple())
+                for (int k = 0; k < 3; ++k)
+                    app->getMemory<x86::reg32>(at + 4 * k) = s_backBinding[k];
+            s_backLifted = false;
+            nfsc::g_padBackLifted = false;
+        }
+        return;
+    }
+    const uint32_t inputs = win32::controls::readPad().inputs;
+    const uint32_t pressed = inputs & ~s_previous;
+    s_previous = inputs;
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    const x86::reg32 fe = rc::ld32(0x00a97a78);
+    if (s_consoleKeyboardOpen && fe)
+    {
+        s_consoleKeyboardOpen = false;
+        s_consoleKeyboard = true;
+        const x86::reg32 request = rc::ld32(0x00a97b18), edit = rc::ld32(Manager + 0x27c);
+        x86::reg32 maxLength = request ? rc::ld32(request + 0x20) : rc::ld32(edit + 0x10);
+        const x86::reg32 type = request ? rc::ld32(request + 0x24) : 0;
+        const x86::reg32 text = request ? rc::ld32(request + 8) : 0;
+        app->getMemory<x86::reg32>(0x00bbab44) = 0;
+        app->getMemory<x86::reg32>(0x00bbab48) = 0xffffffffu;   // no Back: Circle deletes
+        app->getMemory<x86::reg32>(0x00bbab50) = maxLength;
+        app->getMemory<x86::reg32>(0x00bbab4c) = type;
+        app->getMemory<x86::reg32>(0x00bbab54) = text;
+        app->getMemory<x86::reg32>(0x00bbab58) = 0;
+        app->getMemory<uint8_t>(0x00bbab5c) = 1;
+        const x86::reg32 mask = g.call(0x00584160, fe, {});
+        g.call(0x005f71c0, rc::ld32(fe), {KeyboardName, mask});
+        pf::logInfo("fe: console keyboard pushed (request %08x: at most %u characters, type %u, controller mask %u)",
+                    unsigned(request), unsigned(maxLength), unsigned(type), unsigned(mask));
+        s_previous = inputs;   // the press that opened the field does not type
+        if (const x86::reg32 at = backTriple())
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                s_backBinding[k] = rc::ld32(at + 4 * k);
+                app->getMemory<x86::reg32>(at + 4 * k) = 0;
+            }
+            s_backLifted = true;
+            nfsc::g_padBackLifted = true;
+        }
+    }
+    else if (s_consoleKeyboard && fe && rc::ld8(0x00bbab5c))
+    {
+        using namespace win32::controls;
+        if (pressed & bit(Circle))
+        {
+            const x86::reg32 edit = rc::ld32(Manager + 0x27c), text = edit ? rc::ld32(edit + 8) : 0;
+            const bool empty = !text || !win32::MemMap::isGuestRange(text, 2) || x86::reg16(app->getMemory<x86::reg16>(text)) == 0;
+            if (!empty)
+                g.call(0x00598540, fe, {MsgDelete, KeyboardName, 0});
+            else
+            {
+                app->getMemory<x86::reg32>(0x00bbab48) = 0;
+                g.call(0x00598540, fe, {PadBack, KeyboardName, 0});
+                pf::logInfo("fe: console keyboard cancelled (Circle on an empty field)");
+            }
+        }
+    }
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
+}
+
 // Text entry: the front-end manager 0xa604b8 (00570230) sends WM_CHAR (00712219, OnChar 005c5260) to its edit
 // object [+0x27c] while that is set and [+0x280] >= 0x1e; the edit object (append 005836c0) has the text as 16-bit
 // characters at [+8], the longest text at [+0x10]. While a field is active, the Vita keyboard opens for it
@@ -863,14 +1037,24 @@ void textEntryPresent(win32::WinApplication* app, const std::string& screen)
     const bool active = edit && x86::sreg32(word(0x00a604b8 + 0x280)) >= 0x1e;
     if (!active)
     {
-        if (s_editing)
+        if (s_editing && !s_consoleKeyboard)
             win32::Gamepad::endTextEdit();
+        if (s_editing && s_consoleKeyboard)
+            pf::logInfo("fe: console keyboard closed");
         s_editing = false;
+        s_consoleKeyboard = false;
+        s_consoleKeyboardOpen = false;
         return;
     }
     if (s_editing)
         return;
     s_editing = true;
+    if (consoleTextEntry())
+    {
+        s_consoleKeyboardOpen = true;
+        pf::logInfo("fe: text entry on %s: the console keyboard (Keyboard.fng)", screen.c_str());
+        return;
+    }
     const x86::reg32 buffer = word(edit + 8);
     x86::reg32 maxLength = word(edit + 0x10);
     if (maxLength == 0 || maxLength > 63)
@@ -961,9 +1145,12 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     frameMarkPresent();
     nfsc::padPresent(app, cpu);
     carReflectionPresent(app);
+    shaderDetailPresent(app, cpu);
+    racingResolutionPresent(app);
     poolFillPresent(app);
     simRatePresent(app);
     feLogPresent(app);
+    consoleKeyboardPresent(app, cpu);
     pokePresent(app);
     poolLogPresent(app);
     if (s_aiDrive)
@@ -1046,7 +1233,7 @@ int main(int, char**)
     {
         // The game applies its detail preset (from the adapter id, setting gfx_detail) only on a first start: no
         // "FirstTime" value in HKLM\Software\Electronic Arts\Need for Speed Carbon (007346b0); later starts keep the
-        // player's video settings. A changed gfx_detail removes FirstTime once, so the new preset applies.
+        // player's video settings. A changed gfx_detail writes that preset's values once (below).
         using namespace win32::registry;
         Key* key = find(root(win32::HKEY_LOCAL_MACHINE), "Software\\Electronic Arts\\Need for Speed Carbon", true);
         const std::string detail = pf::Config::getString("gfx_detail", "low");
@@ -1054,9 +1241,89 @@ int main(int, char**)
         x86::reg32 type = 0, size = sizeof(applied) - 1;
         if (query(key, "VitaDetail", &type, applied, &size) != 0 || detail != applied)
         {
-            removeValue(key, "FirstTime");
+            // The values the game's own preset (007115d0) writes for each level (registries of runs preset_low,
+            // preset_medium and abl_base; High's g_RacingResolution 1 = 800x600). Written here, with FirstTime, the
+            // preset is the player's settings from the first start on, so the limits below (racing_resolution,
+            // shader_detail, motion_blur) hold on that start too: with the game applying it, that start had motion
+            // blur and no headlight beam (run hl_high5). Brightness and audio stay the player's.
+            static const char* const Names[] = { "g_CarEnvironmentMapEnable", "g_RoadReflectionEnable",
+                "g_MotionBlurEnable", "g_ParticleSystemEnable", "g_WorldLodLevel", "g_CarLodLevel", "g_FSAALevel",
+                "g_RainEnable", "g_TextureFiltering", "g_RacingResolution", "g_PerformanceLevel", "g_VSyncOn",
+                "g_ShadowDetail", "g_VisualTreatment", "g_ShaderDetailLevel" };
+            static const x86::reg32 Values[3][15] = {
+                { 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1 },     // low
+                { 2, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 2 },     // medium
+                { 3, 1, 1, 1, 2, 1, 0, 1, 1, 1, 2, 0, 0, 1, 2 } };   // high
+            const int level = detail == "low" ? 0 : detail == "medium" ? 1 : detail == "high" ? 2 : -1;
+            if (level >= 0)
+            {
+                for (int i = 0; i < 15; ++i)
+                    setValue(key, Names[i], REG_DWORD, &Values[level][i], 4);
+                // A first install has no player values yet: the game's first-start ones.
+                const x86::reg32 brightness = 0x34, audio = 1;
+                x86::reg32 have = 0, haveSize = 4;
+                if (query(key, "g_Brightness", &type, &have, &haveSize) != 0)
+                    setValue(key, "g_Brightness", REG_DWORD, &brightness, 4);
+                haveSize = 4;
+                if (query(key, "g_AudioMode", &type, &have, &haveSize) != 0)
+                    setValue(key, "g_AudioMode", REG_DWORD, &audio, 4);
+                const x86::reg32 zero = 0;
+                setValue(key, "FirstTime", REG_DWORD, &zero, 4);
+                pf::logInfo("registry: detail preset %s written (setting gfx_detail)", detail.c_str());
+            }
+            else
+            {
+                removeValue(key, "FirstTime");
+                pf::logInfo("registry: detail preset %s applies on this start", detail.c_str());
+            }
             setValue(key, "VitaDetail", REG_SZ, detail.c_str(), x86::reg32(detail.size() + 1));
-            pf::logInfo("registry: detail preset %s applies on this start", detail.c_str());
+        }
+        // g_RacingResolution (0xa65388, 0 = 640x480, 1 = 800x600, ...): the High preset picks 800x600, which took a
+        // High race from 21.5 to 12.8 fps (GPU 43 -> 79 ms per frame) on the Vita's 960x544 screen. Setting
+        // racing_resolution=640x480 (default) or 960x544 keeps it at 0 (widescreen.cpp sub_712ac0 gives the size);
+        // manual leaves the Video menu's choice.
+        if (nfsc::racingResolutionMode() != nfsc::RacingManual)
+        {
+            x86::reg32 resolution = 0, resolutionSize = 4;
+            type = 0;
+            if (query(key, "g_RacingResolution", &type, &resolution, &resolutionSize) == 0 && resolution != 0)
+            {
+                const x86::reg32 zero = 0;
+                setValue(key, "g_RacingResolution", REG_DWORD, &zero, 4);
+                pf::logInfo("registry: g_RacingResolution %u -> 0 (640x480, setting racing_resolution)",
+                            unsigned(resolution));
+            }
+        }
+        // g_ShaderDetailLevel above 1 (Medium/High presets: 2) picks the road techniques with per-pixel headlights
+        // (IDI_WORLDREFLECT_FX t0/t4, ps_2_0/3_0), which the port does not draw, and the game then leaves
+        // cmHeadlight1WVP at zero, so the projected beam (level 1: t5, cworldhl) is gone too: no headlights on
+        // Medium/High (runs hl_high, hl_medium1, hl_high4). Level 1 is as fast (abl_shader1 20.4 vs 20.2 fps).
+        // Setting shader_detail=vita (default) keeps it at most 1 (gfx_detail writes the preset's values first);
+        // "game" leaves the Video menu's choice.
+        if (std::string(pf::Config::getString("shader_detail", "vita")) != "game")
+        {
+            x86::reg32 level = 0, levelSize = 4;
+            type = 0;
+            if (query(key, "g_ShaderDetailLevel", &type, &level, &levelSize) == 0 && level > 1)
+            {
+                const x86::reg32 one = 1;
+                setValue(key, "g_ShaderDetailLevel", REG_DWORD, &one, 4);
+                pf::logInfo("registry: g_ShaderDetailLevel %u -> 1 (setting shader_detail)", unsigned(level));
+            }
+        }
+        // g_MotionBlurEnable (High preset): about 40 more render passes and 28k more triangles a race frame; High
+        // race 20.2 -> 26.3 fps without it (runs abl_base / abl_mblur0), colour grading and glow unchanged.
+        // Setting motion_blur=off (default) keeps it 0 for this start; "game" leaves the Video menu's choice.
+        if (std::string(pf::Config::getString("motion_blur", "off")) != "game")
+        {
+            x86::reg32 blur = 0, blurSize = 4;
+            type = 0;
+            if (query(key, "g_MotionBlurEnable", &type, &blur, &blurSize) == 0 && blur != 0)
+            {
+                const x86::reg32 zero = 0;
+                setValue(key, "g_MotionBlurEnable", REG_DWORD, &zero, 4);
+                pf::logInfo("registry: g_MotionBlurEnable %u -> 0 (setting motion_blur)", unsigned(blur));
+            }
         }
     }
     win32::kernel32::setModulePath(s_guestExePath);
@@ -1224,6 +1491,7 @@ int main(int, char**)
             win32::MemMap::reserveTop(74368384);
         // Texture-pack chunk handlers: unlink pending pack data on unload (run 74 crash, texturepacks.cpp).
         nfsc::installTexturePackFix(app);
+        nfsc::installMovies(app);
         // The EA audio thread runs in parallel with the game, as on PC (audio_thread.cpp).
         nfsc::installUnlockedAudio(app);
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
@@ -1249,12 +1517,41 @@ int main(int, char**)
         // Widescreen: HUD/menu layout and projection slots for the 960x544 display (widescreen.cpp).
         nfsc::installWidescreen(app);
         // [0xa9e6d8] is the game's skip-movies switch (Extra Options): a front-end movie object (005baea0, type 7)
-        // that finds it set posts "movie done" (0xc3960eb9) at once. Movies are slow (VP6 decoded by guest code,
-        // ~8 fps) and grey (no shader translation yet), so they are skipped unless skip_movies=off.
-        if (pf::Config::getBool("skip_movies", true))
+        // that finds it set posts "movie done" (0xc3960eb9) at once. Movies play (libavcodec's VP6, movies.cpp) but
+        // below real time (~47 ms per 1024x512 frame on the Vita); with the PC converter's .mp4 copies the hardware
+        // decoder plays them at full speed. skip_movies: auto (default) plays them when the movies folder holds .mp4
+        // files, on skips them, off plays them (also from the .vp6 alone). Old values 1/0 mean on/off.
         {
-            app.getMemory<x86::reg32>(0x00a9e6d8) = 1;
-            pf::logInfo("movies: skipped ([0xa9e6d8] = 1, setting skip_movies)");
+            const std::string mode = pf::Config::getString("skip_movies", "auto");
+            bool skip;
+            if (mode == "on" || mode == "1" || mode == "true")
+                skip = true;
+            else if (mode == "off" || mode == "0" || mode == "false")
+                skip = false;
+            else
+            {
+                int mp4 = 0;
+                const SceUID dir = sceIoDopen((s_dataDirectory + "/MOVIES").c_str());
+                if (dir >= 0)
+                {
+                    SceIoDirent entry;
+                    while (sceIoDread(dir, &entry) > 0)
+                    {
+                        const size_t n = strlen(entry.d_name);
+                        if (n > 4 && strcasecmp(entry.d_name + n - 4, ".mp4") == 0)
+                            ++mp4;
+                    }
+                    sceIoDclose(dir);
+                }
+                skip = mp4 == 0;
+                pf::logInfo("movies: skip_movies=auto, %d .mp4 copies in MOVIES: %s", mp4,
+                            skip ? "skipped" : "played");
+            }
+            if (skip)
+            {
+                app.getMemory<x86::reg32>(0x00a9e6d8) = 1;
+                pf::logInfo("movies: skipped ([0xa9e6d8] = 1, setting skip_movies)");
+            }
         }
         // EA's audio thread (start 008a800c, loop 008a7de6) mixes what is due since its start time (008a7c75:
         // elapsed ms * rate - mixed) in 256-sample chunks under the execution lock; after a stall it mixed slower
@@ -1292,6 +1589,17 @@ int main(int, char**)
             app.getMemory<x86::reg8>(0x00a9e644) = 0;
             pf::logInfo("boot: SkipFE race ([0xa9e620] = 1), track %d, %d opponents, traffic %.2f", track, opponents,
                         double(traffic));
+            // Setting boot_car: the player's car preset (pointer [0xa63184], PC "M3GTRCAREERSTART"); the Quick Race
+            // presets in GLOBAL/gameplay.bin are CS_<car>, e.g. CS_RX7 (tier 1), CS_DB9, CS_GALLARDO, CS_SLR.
+            const std::string car = pf::Config::getString("boot_car", "");
+            if (!car.empty() && car.size() < 64)
+            {
+                static win32::MemMap* s_carName = new win32::MemMap(4096, win32::MemMap::High, pf::perf::AllocOther);
+                const x86::reg32 name = s_carName->getBlockStart();
+                memcpy(win32::g_guestBase + name, car.c_str(), car.size() + 1);
+                app.getMemory<x86::reg32>(0x00a63184) = name;
+                pf::logInfo("boot: player car preset %s", car.c_str());
+            }
         }
         std::vector<win32::Section>().swap(sections);
         std::vector<uint8_t>().swap(image);

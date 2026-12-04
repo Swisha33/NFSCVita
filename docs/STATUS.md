@@ -1437,6 +1437,120 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
    overrides of hot functions (as UG1VITA did: culling, draw queue, mixer, math), PGO.
 5. **Comfort**: skip intro movies, rear-touch shifting, Vita button prompts, widescreen (Mac port's slots).
 
+## 0.4.0: movies, races with opponents, headlights on Medium/High (2026-12-03)
+- Movies: libavcodec's VP6F decoder replaces the guest VP6 library calls (src/nfsc/movies.cpp; 0x87f970 decode,
+  0x87f75d frame info, 0x87f983 free, 0x57dba0 YUV->RGB, all NATIVE_OVERRIDES). Picture and colours right (run
+  movies4 screenshots), but ~47 ms per 1024x512 frame on any core, with or without the coefficient thread
+  (movie_split) or a raised priority: the intro takes 22.7 s for 11.9 s of video. skip_movies stays on. Full
+  speed: UG2's route (H.264 copies + the Vita's decoder). 1280x720 movies needed non-power-of-two textures
+  (CreateTexture: one linear level).
+- Races (non-PGO, track 5000, boot_opponents 2/5, boot_car CS_SLR): Low 29.6 fps everywhere (cap; 5 opponents +
+  SLR min 21.7). High 20-21.7, GPU-bound. One-at-a-time registry ablation on High (work/vita_abl_*.log):
+  base 20.2, envmap 0 23.1, road reflections 0 21.1, motion blur 0 26.3 (all scenes 55-69 -> 16-25 a frame,
+  72k -> 43k triangles), world LOD 1 23.2, shader detail 1 20.4, visual treatment 0 23.7.
+  New setting motion_blur (default off: g_MotionBlurEnable forced 0 at start; game = Video menu): High, 5
+  opponents, SLR preset 27.8 fps (was 20.3), grading and glow kept. racing_resolution keeps 640x480 (High picks
+  800x600: 21.5 -> 12.8 fps).
+- Headlights on Medium/High (user, 2026-12-03: no beam in the High screenshots). Shader detail 2 (Medium/High
+  presets) picks IDI_WORLDREFLECT_FX t0/t4 (per-pixel headlight from cavWorldHeadlightPosition/Direction, not
+  drawn) and the game then leaves cmHeadlight1WVP at zero, so the projected beam (level 1: t5, cworldhl) is gone.
+  Remapping the technique in SetTechnique does not help (zero matrix, run hl_high4); a per-frame poke of
+  [0xa63e60] comes too late (hl_high5). Fix: setting shader_detail (default vita: g_ShaderDetailLevel <= 1 in the
+  registry; same speed, abl_shader1), and a changed gfx_detail now writes the preset's values itself (table in
+  main.cpp from runs preset_low / preset_medium / abl_base) with FirstTime, so the limits hold on the first start
+  too (hl_high6: beam, 25.8 fps; first install Medium hl_fresh: beam, 27.8 fps). Also: IDI_SCREENEFFECT_FX t7
+  (CombineReflectionColourAndHeadlightAlpha: rgb of s0, alpha = luminance of s1) is now drawn (chlcomb_f, screen
+  variant 4) instead of the stand-in.
+- Low dips: texture Release drains (61 per 10 s, ~7 ms each). Queuing Release needs refcounts safe across the
+  game and queue threads (bindings): not done.
+- Movies at full speed, UG2's route: an H.264 .mp4 beside each .vp6 (made on the PC by tools/movies/convert_movies.ps1:
+  strips SCEl chunks, which stop ffmpeg's EA demuxer, then libx264 main 3.1, no B-frames, one frame per packet,
+  checked frame count and size) is decoded by SceVideodec (src/platform/video.cpp / mp4.cpp from NFSUG2_VITA). The
+  game keeps its own demuxer, sound and timing; 0x87f970 takes the next .mp4 picture instead of decoding the VP6
+  packet (I420, flipped into the bordered bottom-up YV12 layout) and falls back to libav when the sizes differ or
+  no .mp4 exists (run movies8: "has no .mp4 beside it", VP6 path unchanged).
+- MP4 path tested (2026-12-04): the converter made all 53 .mp4 (438 MB, ~10 min) after two fixes: PowerShell 5.1
+  made ffmpeg's stderr warnings fatal under "Stop" (Run now collects them), and attract_english_ntsc's last
+  packet does not decode in ffmpeg (193 of 194; a missing tail is accepted, a gap is not). Vita run movies_mp4:
+  hardware decode 11-12 ms per 1024x512 frame (VP6: ~47), but each movie lost its last 4 pictures (decoder keeps
+  numOfRefFrames: now drained with sceAvcdecDecodeStop, not in VitaSDK's header) and 1280x720 movies did not open
+  (13 MB phycont block: 0x80024302; now falls back to CDRAM). Run movies_mp4b: ea_bumper 91/91, psa_nikki
+  356/356, 0 errors; attract 720p plays from its .mp4 at 15.4 ms.
+- Release build (2026-12-04): PGO re-recorded (work/pgo_040.profdata, runs pgo_040_a/b/c), PGO build. Test races
+  (boot_race, ai_drive, 3 opponents, last 80 s of 150 s, runs rel040_*): Low 29.1 fps (worst 10 s 26.0), Medium
+  27.6 (24.5), High 26.6 (23.5); no crashes.
+- skip_movies=auto (new default, 2026-12-04): main.cpp counts the .mp4 files in ux0:data/NFSCVITA/MOVIES at start;
+  any -> movies play, none -> skipped. on/off (and the old 1/0) force it.
+- Movie fixes (user, 2026-12-04: slow, not full screen, sound cut). Full screen: the FE quad renderer 0071c770
+  (native, widescreen.cpp) scales a movie's >= 600-unit quad about the HUD centre by centre/320 while a movie plays
+  (run movfill2: full screen). Speed: the game thread waited ~25 ms a frame for the execution lock held by the
+  decoder thread inside the translated EA memcpy 008d3750 (timing_log, run movtime) -> native memcpy (PURE_NATIVES);
+  YUV->RGB 0057dba0 is linear in its tables (largest difference 2), converted 8 pixels a step with NEON.
+- shader_detail now also holds after a Video-menu change while playing: Present clamps [0xa63e60] > 1 back to 1
+  through the setter 007111c0 (run hlclamp: beam kept; debug_shader_detail_at=N tests it).
+- racing_resolution = 640x480 | 960x544 | manual (user: 960x544 does not show, a higher Video-menu resolution
+  crashed). The resolution getter 00712ac0 (native) returns the fixed size; manual runs the game's. Fixed modes
+  also clamp the Video-menu option [0xa65388] back to 0 at Present. Start-up at 800/1024/1280 does not crash (runs
+  res1-3); the crash is the run-time device Reset after a Video-menu change (to test: debug_resolution_at=F:I).
+- Console keyboard (text_entry=console, default vita until verified). Keyboard.fng is in FRONTB2.BUN (work/fng_scan.py);
+  00849dc0 and 00849e30 have no callers on the PC (not translated); the screen's constructor 0085dd60 (factory
+  0xa5e448) and handler 0085de20 are. textEntryPresent: when the PC field opens (manager 0xa604b8 +0x27c / +0x280),
+  main.cpp stores 849dc0's arguments (request [0xa97b18] +0x20 max length, +0x24 type, +8 text; 0xbbab48 = -1 so
+  Back does not cancel) and pushes the package as FeDialog does (cFEng [[0xa97a78]] 005f71c0(name, 00584160())).
+  Accept (PAD_START with text) runs 005a00b0, the same message 0xda5b8712 the PC's Enter sends. Circle queues the
+  delete message 0xc1a6f000 (00598540), or on an empty field PAD_BACK with 0xbbab48 = 0 (cancel); the Back binding
+  (pad row 38) is lifted while the keyboard is open. No regeneration needed.
+  Typing did nothing at first: the PC text field's filter 0059a100 (called directly from 005a19d0) commits the
+  field (manager vtable +0x18 = 005a00b0) and sends PAD_DOWN on every PAD_ACCEPT / 0x0c407210 while the manager has
+  an edit, so the keyboard's Select never reached Keyboard.fng. Native 0059a100 (fe_prompts.cpp, regeneration):
+  while the keyboard is open (byte 0xbbab5c), accepts go on to the keyboard screen (vtable 0x9fb080) and are held
+  back from the screens below it. Runs kb6/kb7 (release PGO build, 2026-12-04): Cross types, Square (the screen's
+  Backspace) deletes, Start (Done) takes the name and the game asks to enable Autosave; Circle with text does
+  nothing yet (on screen it is Cancel). Race run rel040: 640x480 fixed, 28-30 fps, no errors.
+- Console button prompts (button_prompts=console|pc, src/nfsc/fe_prompts.cpp, after the Mac port's fe_pad.h stage
+  2): natives 00583d70 (load-time hide), 005b0920 (render; JNZ at 005b092d NOP'd in PATCHES), 00600c90 (walk of
+  every package's objects before cFEng::Service), 005cdbf0 / 005c3880 (career map quick list focus). PS2 image names
+  -> PS4_* in GLOBAL/XtendedInputButtons.tpk (XtendedInput 1.22 Carbon pack, zip SHA-256 86c019cd..., tpk 8a2c6e4e...,
+  fetched by tools/prompts/get_button_icons.ps1; never in git or the VPK), loaded at the first Service with
+  006b32c0 / 006b5910 / 006b68d0 (path string in the slot 0x00c2b800). One Vita input per prompt (the user): L1/R1
+  menu triggers on L/R, SELECT (FE button 0) Select (PS4_SHARE icon), L2/R2 (FE button 1) the rear upper corners,
+  L3/R3 (FE button 3, row 44) the rear lower corners. Without the file the PC prompts stay.
+- Touch (the user, 2026-12-04): the menu pointer follows the front touch screen (gamepad.cpp; front panel 1920x1088
+  = the screen), front halves are joystick buttons 16/17 (look back / camera, rows 25/24; setting front_touch); the
+  rear quadrants are FE buttons 1 and 3 (rows 43/44), Select FE button 0 (row 42). Every zone has a driving and a
+  menu setting (touch_front_left/right, touch_rear_ul/ur/ll/lr[_menu], touch_front_menu cursor|off; the user):
+  pad.cpp applyZones owns the touch buttons (4 5 10 11 16 17) at every Present, taking them out of rows not chosen
+  and into the chosen ones (free primary, else secondary), so old saved layouts follow; moveFeButtons moves a saved
+  42/43 on R/L to Select / free. The same for every button (btn_<name> / btn_<name>_menu, defaults = the UG2
+  layout) unless button_layout=game; row 38 is skipped while the console keyboard has lifted it (g_padBackLifted).
+  Stick dead zone / outer zone / curve settings (controls.cpp shapeStick; a given dead zone replaces the larger of
+  ours and DIPROP_DEADZONE). Config entries raised to 160. Touch dead areas (front/rear_touch_dead_border, _dead_middle,
+  percent; controls.cpp inDeadArea): border along the panel's edges and strips on the zone splits (rear: x 960,
+  y 553 in panel units) press no zone; the front cursor ignores them.
+
+## PC coverage check (DynamoRIO drcov, 2026-12-04)
+- Question: does the PC game run any NFSC.exe code the recompiler never translated (would be "dynamic_call: no
+  method registered" on the Vita)? DynamoRIO 11.3.0 drcov on the PC game, tools/drcov_compare.py against
+  work/analysis_cur.json (its code ranges cover 74.6 % of .text, so the check is not vacuous).
+- Result: 8 sessions, 123,343 executed blocks in 15,370 functions, 0 outside the translated code. Covered: boot,
+  alias create/save, main menu, all Options pages incl. Video Advanced and Credits, Statistics, new career prologue
+  (movie + chase), Quick Race setup and car select, a circuit race (NOS, handbrake, camera, pause menu), a drift
+  race with manual gearbox and results/stats screens, My Cars (add car, Performance, Autosculpt sliders, body
+  kits, paint, vinyls), a Challenge Series canyon event, and AI-driven races on Medium (sprint, to the finish) and
+  Maximum (speedtrap, motion blur on, to the finish), each also 0 outside. Not covered: police pursuits, free roam.
+  PC AI driver: work/pc_ai_drive.ps1 calls Game_ForceAIControl(1) (0x65c2c0) through CreateRemoteThread from the
+  32-bit PowerShell, like the Vita's ai_drive.
+- Visuals: this check covers the game's x86 code (effect/texture loading, render setup), not the shaders. Effect
+  techniques the Vita still draws with the fixed-function stand-in (log line from run 237 on), in the 0.4.0 runs:
+  IDI_FE_FX technique 0 (front end) and IDI_WATERSHADER_FX technique 1 (water).
+- How (work/drcov_attach.ps1): launching under drrun works for the front end, but loading a race under DynamoRIO
+  hangs or crashes (0x898a75, sound bank relocation; 0x749d3f when attached during a load), natively it loads fine.
+  So: start the game natively, `drrun -attach <pid> -t drcov` once the race runs, then `drconfig -nudge_pid <pid> 0 1`
+  makes drcov write its log (the game exits). Input from automation needs held keys/buttons (>= 0.3 s).
+- PC side note: loading any saved alias crashes this PC install at 0x6aabc0 (a routine the async file-read
+  completion 0x6adde0 calls; it walks chunk records and mallocs), natively too, for the Vita saves and a fresh PC
+  save alike. The Vita loads the same saves fine. Not investigated further.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:

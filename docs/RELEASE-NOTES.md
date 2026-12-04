@@ -1,5 +1,69 @@
 # Release notes
 
+## v0.4.0 (pre-release)
+
+Headlights on every preset, a faster High preset, and movies. Install the new `NFSCVita.vpk` over the old one with
+VitaShell; your game files, saves and settings stay.
+
+**Required plugins:** [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (the fourth CPU core) and
+[PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz. The port still leaves the CPU clock to
+PSVshell (`cpu_clock=0`).
+
+### New
+- **Movies at full speed.** Unpack `NFSCVita-movie-converter.zip` (a download of this release) on your PC,
+  double-click `Convert movies.bat`, choose your Carbon folder (about 10 minutes), and copy the `MOVIES` folder
+  with the new `.mp4` files to `ux0:data/NFSCVITA/MOVIES`. The movies then play by themselves: the Vita's video
+  decoder plays the pictures (the approach of [NFSUG2_VITA](https://github.com/danos-x5/NFSUG2_VITA)). The
+  converter downloads ffmpeg once, names every file correctly and checks each result. Without the `.mp4` copies
+  the movies stay skipped (`skip_movies=auto`, new default); `skip_movies=off` plays them from the game's own
+  `.vp6` files at about half speed.
+- **PlayStation button prompts in the menus.** Double-click `Get button icons.bat` (in
+  `NFSCVita-button-icons.zip`, a download of this release) and copy the `XtendedInputButtons.tpk` it fetches to
+  `ux0:data/NFSCVITA/GLOBAL/`: the menus then show the console versions' prompts with PlayStation buttons
+  (`button_prompts`). The icons come from [XtendedInput](https://github.com/xan1242/NFS-XtendedInput) (art by
+  Aero_), which the port cannot ship; without the file the PC's keys stay.
+- **Touch moved to the front screen.** The menu and map cursor now follows your finger on the touch screen (tap to
+  click), and while driving the touch screen's left half looks back, the right half changes the camera. The rear
+  panel now holds the menus' extra buttons: upper corners for the L2 / R2 prompts, lower corners for L3 / R3, and
+  Select for the SELECT prompt (L / R were doing double duty before). Every touch zone (the screen's two halves,
+  the four rear corners) can be given another action, for driving and for menus separately, in the Settings
+  screen (`touch_*` settings), and each panel can have dead areas along its edges and between the zones
+  (`front_touch_dead_border` and others) so resting fingers press nothing.
+- **Every button can be changed** in the Settings screen, for driving and for menus separately (`btn_*`), and
+  the stick dead zones, outer zones and response curve (`left_stick_deadzone` and others).
+- **The console on-screen keyboard** for the profile name and other text fields (`text_entry=console`; the Vita's
+  keyboard stays the default): Cross types the letter, Square deletes, Start finishes.
+- New settings: `motion_blur`, `shader_detail`, `racing_resolution` (now `640x480`, `960x544` or `manual`),
+  `button_prompts`, `text_entry`, `front_touch`, the `touch_*` zones, `button_layout`, `btn_*` and the stick settings (all in the Settings screen, see the README).
+
+### Faster
+- **High preset: about 26 fps in races instead of 20.** Motion blur alone added about 40 render passes a frame; it
+  is now off by default (`motion_blur=game` brings it back). Medium runs at about 28 fps, Low at the 30 fps cap
+  most of the time. The speed profile (PGO) was re-recorded for this build.
+
+### Fixed
+- **Headlight beam on Medium and High.** Those presets picked a shader level whose headlight the port does not
+  draw, so the beam on the road was missing. The port now keeps the level it draws fully (`shader_detail=vita`,
+  same speed).
+- Movies fill the screen and keep their speed (the picture conversion and the copies of the decoder's rows are
+  native now).
+- The headlight beam also stays when the shader detail is raised in the game's Video options while playing.
+- The racing resolution is fixed unless `racing_resolution=manual`: a higher choice in the Video options no longer
+  takes effect by surprise.
+- The detail preset is now written by the port itself when `gfx_detail` changes, so the limits above also hold on
+  the very first start.
+
+### Known issues
+- Depth of field is not drawn.
+- Movies without the `.mp4` copies play at about half speed.
+- A small mouse arrow (the PC's cursor) stays in the middle of the menus.
+- The career is tested up to just after the first boss; please report anything that stops you later on, with
+  `nfscvita.log` and `nfscvita.prev.log` attached.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
+Unofficial, non-commercial fan port, not affiliated with or endorsed by Electronic Arts.
+
 ## v0.3.0 (pre-release)
 
 The PC's colour grading and glow, working graphics presets, and your video settings are kept. Install the new

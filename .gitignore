@@ -80,3 +80,9 @@ __pycache__/
 /docs/HANDOFF.md
 /docs/claude-memory/
 /docs/RECOIL-PORT-PLAN.md
+
+# movie converter's ffmpeg download
+tools/movies/ffmpeg/
+
+# XtendedInput icon art (no stated licence): never committed
+*.tpk

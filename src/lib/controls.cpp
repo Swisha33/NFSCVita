@@ -50,11 +50,13 @@ static const ButtonMapping s_buttons[] =
     { DpadRight, 13 },
     { DpadDown,  14 },
     { DpadLeft,  15 },
+    { FrontLeft, 16 },
+    { FrontRight, 17 },
 };
 
 // Button that a short press of Select (no chord) reports: respot.
 static const int s_selectTapButton = 8;
-static const int s_buttonCount = 16;
+static const int s_buttonCount = 18;
 
 // Keys held while an input is held: the d-pad moves the cursor of a text field (WM_KEYDOWN Left / Right).
 struct KeyMapping
@@ -90,9 +92,44 @@ static const uint64_t s_tapUs = 100000;
 
 // Left and right stick: dead zone and saturation as fractions of full deflection, and the response curve
 // y = linear * x + (1 - linear) * x^3 between them (finer aim near the centre).
+// Settings left_stick_deadzone / right_stick_deadzone, left_stick_outer / right_stick_outer (percent) and
+// stick_curve (percent of the linear part; 100 is linear) replace these; with a setting given, its value counts and
+// not the larger dead zone the game may ask for (DIPROP_DEADZONE).
 static const float s_stickDeadZone   = 0.08f;
 static const float s_stickSaturation = 0.94f;
 static const float s_stickLinear     = 0.6f;
+
+struct StickShape
+{
+    float dead, full, linear;
+    bool own;   // a dead-zone setting was given
+};
+
+static const StickShape& stickShape(int stick)
+{
+    static StickShape s_shapes[2];
+    static bool s_loaded = false;
+    if (!s_loaded)
+    {
+        s_loaded = true;
+        static const char* const Dead[2] = { "left_stick_deadzone", "right_stick_deadzone" };
+        static const char* const Outer[2] = { "left_stick_outer", "right_stick_outer" };
+        const int curve = pf::Config::getInt("stick_curve", int(s_stickLinear * 100.0f + 0.5f));
+        for (int i = 0; i < 2; ++i)
+        {
+            int dead = -1;
+            s_shapes[i].own = pf::Config::tryGetInt(Dead[i], &dead);
+            s_shapes[i].dead = s_shapes[i].own ? float(std::min(std::max(dead, 0), 50)) / 100.0f : s_stickDeadZone;
+            const int outer = pf::Config::getInt(Outer[i], int(s_stickSaturation * 100.0f + 0.5f));
+            s_shapes[i].full = float(std::min(std::max(outer, 51), 100)) / 100.0f;
+            s_shapes[i].linear = float(std::min(std::max(curve, 0), 100)) / 100.0f;
+        }
+        pf::logInfo("controls: sticks: left dead zone %.0f%% outer %.0f%%, right dead zone %.0f%% outer %.0f%%, curve %.0f%% linear",
+                    s_shapes[0].dead * 100.0f, s_shapes[0].full * 100.0f, s_shapes[1].dead * 100.0f,
+                    s_shapes[1].full * 100.0f, s_shapes[0].linear * 100.0f);
+    }
+    return s_shapes[stick ? 1 : 0];
+}
 
 // Centre of the rear panel (1920x890 starting at y 108): quadrants as NFSUG2_VITA's.
 static const int s_panelCentreX = 960;
@@ -229,19 +266,43 @@ static const PadButton s_padButtons[] =
 
 static bool s_touchReady = false;
 static bool s_rearTouch = true;
+static bool s_frontTouch = true;
+// Dead areas of the touch zones (settings front_touch_dead_border / _dead_middle, rear_touch_dead_border /
+// _dead_middle, percent of the panel): a finger in the border along the edges or in the middle strip between the
+// zones (the rear panel: both middle strips of its four corners) presses no zone. The menu cursor is not affected.
+struct TouchDead
+{
+    float border, middle;
+};
+static TouchDead s_frontDead = { 0.0f, 0.0f }, s_rearDead = { 0.0f, 0.0f };
+
+// x, y: 0..1 across the panel; splitX / splitY: where its zones meet (splitY < 0: no horizontal split).
+static bool inDeadArea(const TouchDead& dead, float x, float y, float splitX, float splitY)
+{
+    if (x < dead.border || x > 1.0f - dead.border || y < dead.border || y > 1.0f - dead.border)
+        return true;
+    const float half = dead.middle * 0.5f;
+    return std::fabs(x - splitX) < half || (splitY >= 0.0f && std::fabs(y - splitY) < half);
+}
+static bool s_frontPointer = true;   // touch_front_menu=cursor: the first finger is the menu pointer
 // The rear panel's active area for the pointer, as sceTouchGetPanelInfo reported it (run 342; the call itself is left
 // out: with it the rear panel stopped reporting touches). The assumed 108..997 left the bottom border out of reach.
 static float s_rearMinX = 0.0f, s_rearMaxX = 1919.0f, s_rearMinY = 108.0f, s_rearMaxY = 889.0f;
 
-// Setting rear_touch (on by default) turns the rear touch inputs off.
+// Settings rear_touch and front_touch (on by default) turn the touch inputs of each panel off.
 static void initTouch()
 {
     s_touchReady = true;
     s_rearTouch = pf::Config::getBool("rear_touch", true);
+    s_frontTouch = pf::Config::getBool("front_touch", true);
+    s_frontPointer = std::string(pf::Config::getString("touch_front_menu", "cursor")) != "off";
+    const auto percent = [](const char* key) { return float(std::min(std::max(pf::Config::getInt(key, 0), 0), 40)) / 100.0f; };
+    s_frontDead = { percent("front_touch_dead_border"), percent("front_touch_dead_middle") };
+    s_rearDead = { percent("rear_touch_dead_border"), percent("rear_touch_dead_middle") };
     if (s_rearTouch)
-    {
         sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
-    }
+    if (s_frontTouch)
+        sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
 }
 
 static float stickValue(unsigned char raw)
@@ -263,6 +324,8 @@ PadSample readPad()
     sample.inputs = 0;
     sample.rearTouch = false;
     sample.rearX = sample.rearY = 0.0f;
+    sample.frontTouch = false;
+    sample.frontX = sample.frontY = 0.0f;
     for (const PadButton& button : s_padButtons)
     {
         if (pad.buttons & button.mask)
@@ -280,13 +343,36 @@ PadSample readPad()
     {
         static const Input Quadrants[2][2] = { { RearL2, RearR2 }, { RearL3, RearR3 } };
         for (SceUInt32 i = 0; i < touch.reportNum && i < SCE_TOUCH_MAX_REPORT; ++i)
-            sample.inputs |= bit(Quadrants[touch.report[i].y >= s_panelCentreY][touch.report[i].x >= s_panelCentreX]);
+        {
+            const float x = (float(touch.report[i].x) - s_rearMinX) / (s_rearMaxX - s_rearMinX);
+            const float y = (float(touch.report[i].y) - s_rearMinY) / (s_rearMaxY - s_rearMinY);
+            const float splitX = (float(s_panelCentreX) - s_rearMinX) / (s_rearMaxX - s_rearMinX);
+            const float splitY = (float(s_panelCentreY) - s_rearMinY) / (s_rearMaxY - s_rearMinY);
+            if (!inDeadArea(s_rearDead, x, y, splitX, splitY))
+                sample.inputs |= bit(Quadrants[touch.report[i].y >= s_panelCentreY][touch.report[i].x >= s_panelCentreX]);
+        }
         if (touch.reportNum > 0)
         {
             // The pointer maps the panel's active area onto the screen.
             sample.rearTouch = true;
             sample.rearX = std::min(std::max((float(touch.report[0].x) - s_rearMinX) / (s_rearMaxX - s_rearMinX), 0.0f), 1.0f);
             sample.rearY = std::min(std::max((float(touch.report[0].y) - s_rearMinY) / (s_rearMaxY - s_rearMinY), 0.0f), 1.0f);
+        }
+    }
+    // The front touch screen (1920x1088 for the 960x544 picture): its halves are buttons, and the first finger is the
+    // menu pointer.
+    SceTouchData front;
+    memset(&front, 0, sizeof(front));
+    if (s_frontTouch && sceTouchPeek(SCE_TOUCH_PORT_FRONT, &front, 1) >= 0)
+    {
+        for (SceUInt32 i = 0; i < front.reportNum && i < SCE_TOUCH_MAX_REPORT; ++i)
+            if (!inDeadArea(s_frontDead, float(front.report[i].x) / 1919.0f, float(front.report[i].y) / 1087.0f, 960.0f / 1919.0f, -1.0f))
+                sample.inputs |= bit(front.report[i].x >= 960 ? FrontRight : FrontLeft);
+        if (front.reportNum > 0 && s_frontPointer)
+        {
+            sample.frontTouch = true;
+            sample.frontX = std::min(std::max(float(front.report[0].x) / 1919.0f, 0.0f), 1.0f);
+            sample.frontY = std::min(std::max(float(front.report[0].y) / 1087.0f, 0.0f), 1.0f);
         }
     }
     applyScript(sample);
@@ -296,7 +382,7 @@ PadSample readPad()
 // ---- Scripted input (development) ----
 // Setting auto_input: test runs without anyone at the Vita. Segments separated by ';', each
 // "FROM-TO:INPUTS[:MODE]" with seconds since start, INPUTS joined by '+' (cross circle square triangle l r select
-// start up down left right; rear touch quadrants rear_ul rear_ur rear_ll rear_lr; sticks sleft sright sup sdown (left), rleft rright rup rdown (right)), MODE hold (default), tap (0.2 s
+// start up down left right; rear touch quadrants rear_ul rear_ur rear_ll rear_lr; front touch halves front_l front_r; sticks sleft sright sup sdown (left), rleft rright rup rdown (right)), MODE hold (default), tap (0.2 s
 // every 2 s) or weave (the left stick swings -0.6 .. 0.6 with a 6 s period, for steering). Example:
 // "35-80:circle:tap;80-600:cross:hold;80-600:sleft:weave". The script's inputs add to the real pad.
 struct ScriptSegment
@@ -344,7 +430,8 @@ static std::vector<ScriptSegment> loadScript()
                 { "cross", Cross }, { "circle", Circle }, { "square", Square }, { "triangle", Triangle },
                 { "l", L }, { "r", R }, { "select", Select }, { "start", Start }, { "up", DpadUp },
                 { "down", DpadDown }, { "left", DpadLeft }, { "right", DpadRight },
-                { "rear_ul", RearL2 }, { "rear_ur", RearR2 }, { "rear_ll", RearL3 }, { "rear_lr", RearR3 } };
+                { "rear_ul", RearL2 }, { "rear_ur", RearR2 }, { "rear_ll", RearL3 }, { "rear_lr", RearR3 },
+                { "front_l", FrontLeft }, { "front_r", FrontRight } };
             for (const auto& e : names)
                 if (n == e.name)
                     g.inputs |= bit(e.input);
@@ -488,10 +575,11 @@ State Mapper::update(const PadSample& pad, uint64_t nowUs)
 
 // ---- Stick shaping ----
 
-void shapeStick(float x, float y, uint32_t deadZone, uint32_t saturation, float* outX, float* outY)
+void shapeStick(int stick, float x, float y, uint32_t deadZone, uint32_t saturation, float* outX, float* outY)
 {
-    const float dead = std::fmax(s_stickDeadZone, float(deadZone) / 10000.0f);
-    const float full = std::fmin(s_stickSaturation, float(saturation) / 10000.0f);
+    const StickShape& shape = stickShape(stick);
+    const float dead = shape.own ? shape.dead : std::fmax(shape.dead, float(deadZone) / 10000.0f);
+    const float full = std::fmin(shape.full, float(saturation) / 10000.0f);
     const float magnitude = std::sqrt(x * x + y * y);
     if (magnitude <= dead)
     {
@@ -500,7 +588,7 @@ void shapeStick(float x, float y, uint32_t deadZone, uint32_t saturation, float*
         return;
     }
     const float t = full > dead ? std::fmin(1.0f, (magnitude - dead) / (full - dead)) : 1.0f;
-    const float scale = (s_stickLinear * t + (1.0f - s_stickLinear) * t * t * t) / magnitude;
+    const float scale = (shape.linear * t + (1.0f - shape.linear) * t * t * t) / magnitude;
     *outX = std::fmax(-1.0f, std::fmin(1.0f, x * scale));
     *outY = std::fmax(-1.0f, std::fmin(1.0f, y * scale));
 }

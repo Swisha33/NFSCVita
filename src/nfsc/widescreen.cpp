@@ -12,6 +12,8 @@
 // - Rear-view mirror and picture-in-picture: their quads (00750b30) are narrowed by (4/3) / aspect.
 // The aspect is the display's, whatever the game's resolution option, since the display is always 960x544.
 
+#include "racing_resolution.h"
+
 #include <lib/guest.h>
 #include <lib/winapp.h>
 #include <platform/config.h>
@@ -19,7 +21,9 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include <algorithm>
 #include <set>
+#include <string>
 
 namespace nfsc
 {
@@ -27,6 +31,23 @@ namespace nfsc
 void sub_71b780_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_5d5280_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_750b30_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_71c770_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_712ac0_guest(win32::WinApplication* app, x86::CPU& cpu);
+bool moviePlaying();    // movies.cpp
+
+// Setting racing_resolution (see sub_712ac0 below).
+int racingResolutionMode()
+{
+    static int s_mode = -1;
+    if (s_mode < 0)
+    {
+        const std::string value = pf::Config::getString("racing_resolution", "640x480");
+        s_mode = value == "960x544" ? Racing960x544 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;
+        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)"
+                    : s_mode == RacingManual ? "from the Video menu (manual)" : "640x480 (fixed)");
+    }
+    return s_mode;
+}
 
 namespace
 {
@@ -204,6 +225,65 @@ void sub_5d5280(win32::WinApplication* app, x86::CPU& cpu)
     {
         s_logged = true;
         pf::logInfo("screen: widescreen HUD on, side groups moved by %.1f", s_offset);
+    }
+}
+
+// The racing resolution (0x00712ac0, thiscall on 0xb1dbf4 / stdcall (int* width, int* height), ret 8): the game's
+// table by the option [0xa65388]: 640x480, 800x600, 1024x768, 1280x960, 1280x1024, 1600x1200; the Video menu lists
+// those the adapter reports (d3d9.cpp s_modes). Setting racing_resolution: 640x480 (default) or 960x544 (the
+// Vita's screen, not in the game's table) hold that size, and the option is kept at 0 so the Video menu cannot change
+// it (shaderDetailPresent in main.cpp); manual (old name: game) is the game's own table and the Video menu's choice.
+void sub_712ac0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const int mode = racingResolutionMode();
+    if (mode == RacingManual)
+        return sub_712ac0_guest(app, cpu);
+    const reg32 width = rc::ld32(cpu.esp + 4), height = rc::ld32(cpu.esp + 8);
+    rc::st32(width, mode == Racing960x544 ? 960 : 640);
+    rc::st32(height, mode == Racing960x544 ? 544 : 480);
+    cpu.esp += 12;
+}
+
+// FE quad renderer (cdecl; poly, object, ?): poly +0/+4, +0x10/+0x14, +0x20/+0x24, +0x30/+0x34 = the four corners in
+// 640x480 menu units, turned into clip space with the widescreen x scale. Movies are laid out for 4:3: a 16:9 movie
+// came out 723x408 in the middle of the 960x544 screen (run movneon, shot_00240). While a movie plays (movies.cpp),
+// a quad at least 600 units wide (the movie picture, the black screen behind it; never the subtitles) is scaled
+// about the screen centre so its 640 units fill the width.
+void sub_71c770(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const reg32 poly = rc::ld32(cpu.esp + 4);
+    if (!poly || !moviePlaying())
+        return sub_71c770_guest(app, cpu);
+    float x[4], y[4];
+    float minX = 1e9f, maxX = -1e9f;
+    for (int i = 0; i < 4; ++i)
+    {
+        x[i] = rc::ldf32(poly + 0x10 * i);
+        y[i] = rc::ldf32(poly + 0x10 * i + 4);
+        minX = std::min(minX, x[i]);
+        maxX = std::max(maxX, x[i]);
+    }
+    const float centre = rc::ldf32(HudFeX);
+    const float k = centre / 320.0f;
+    if (maxX - minX < 600.0f || k <= 1.0f)
+        return sub_71c770_guest(app, cpu);
+    for (int i = 0; i < 4; ++i)
+    {
+        rc::stf32(poly + 0x10 * i, centre + (x[i] - centre) * k);
+        rc::stf32(poly + 0x10 * i + 4, 240.0f + (y[i] - 240.0f) * k);
+    }
+    static bool s_logged = false;
+    if (!s_logged)
+    {
+        s_logged = true;
+        pf::logInfo("screen: movie picture %.0fx%.0f scaled by %.4f to fill the screen", maxX - minX,
+                    std::max(std::max(y[0], y[1]), std::max(y[2], y[3])) - std::min(std::min(y[0], y[1]), std::min(y[2], y[3])), k);
+    }
+    sub_71c770_guest(app, cpu);
+    for (int i = 0; i < 4; ++i)
+    {
+        rc::stf32(poly + 0x10 * i, x[i]);
+        rc::stf32(poly + 0x10 * i + 4, y[i]);
     }
 }
 

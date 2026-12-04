@@ -30,7 +30,7 @@
     X(cparticle_v) X(cparticle_f) X(cparticle_f_atest) \
     X(csky_v) X(csky_f) X(csky_f_atest) X(cucap_v) \
     X(cworldhl_v) X(cworldhl_f) X(cworldhl_f_atest) \
-    X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest)
+    X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest)
 
 extern "C" {
 #define NFSU_DECLARE_SHADER(name) extern const unsigned char shader_##name[];
@@ -966,9 +966,12 @@ void FrameRenderer::writeTexture(render::TextureStorage* storage, uint32_t face,
         perf::upload(perf::UploadBytes, texture::levelBytes(d.format, d.width, d.height, level));
     }
     uint8_t* base = static_cast<uint8_t*>(t->data) + face * t->faceStride;
-    noteAlpha(*t, level, data, pitch);
     if (t->stride)
     {
+        // Streamed (movie frames, rewritten every frame): no alpha scan of the whole level; 0 = not known, which
+        // keeps the alpha test (render::minAlpha). The scan of a 1024x512 movie frame cost the main thread ~3 ms.
+        if (!d.target && level < 16)
+            t->levelAlpha[level].store(0, std::memory_order_relaxed);
         const uint32_t rowBytes = d.width * texture::unitBytes(d.format);
         if (pitch == t->stride)
             memcpy(base, data, size_t(rowBytes) + size_t(t->stride) * (d.height - 1));
@@ -977,6 +980,7 @@ void FrameRenderer::writeTexture(render::TextureStorage* storage, uint32_t face,
                 memcpy(base + y * t->stride, static_cast<const uint8_t*>(data) + y * pitch, rowBytes);
         return;
     }
+    noteAlpha(*t, level, data, pitch);
     writeSwizzled(*t, face, level, data, pitch);
 }
 

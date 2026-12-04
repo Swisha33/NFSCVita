@@ -13,7 +13,7 @@ namespace pf
 namespace
 {
 
-const int MaxEntries = 64;
+const int MaxEntries = 160;   // every button and touch zone has two settings
 const int MaxKey     = 32;
 const int MaxValue   = 1024;  // fe_bot rule lists are long
 const int MaxLine    = 1024;
@@ -22,11 +22,11 @@ const int MaxLine    = 1024;
 const char* const Known[] =
 {
     // Player settings.
-    "show_configurator_on_boot", "widescreen", "hud_widescreen", "menu_widescreen", "button_prompts", "fit_4_3", "frame_rate", "car_reflection_interval", "rear_touch", "skip_movies",
+    "show_configurator_on_boot", "widescreen", "hud_widescreen", "menu_widescreen", "button_prompts", "text_entry", "fit_4_3", "frame_rate", "car_reflection_interval", "rear_touch", "front_touch", "touch_front_menu", "front_touch_dead_border", "front_touch_dead_middle", "rear_touch_dead_border", "rear_touch_dead_middle", "touch_front_left", "touch_front_right", "touch_rear_ul", "touch_rear_ur", "touch_rear_ll", "touch_rear_lr", "touch_rear_ul_menu", "touch_rear_ur_menu", "touch_rear_ll_menu", "touch_rear_lr_menu", "button_layout", "btn_cross", "btn_circle", "btn_square", "btn_triangle", "btn_l", "btn_r", "btn_select", "btn_start", "btn_up", "btn_down", "btn_left", "btn_right", "btn_cross_menu", "btn_circle_menu", "btn_square_menu", "btn_triangle_menu", "btn_l_menu", "btn_r_menu", "btn_select_menu", "btn_start_menu", "btn_up_menu", "btn_down_menu", "btn_left_menu", "btn_right_menu", "left_stick_deadzone", "right_stick_deadzone", "left_stick_outer", "right_stick_outer", "stick_curve", "skip_movies",
     // Direct boot into a SkipFE race (src/nfsc/main.cpp).
-    "boot_race", "boot_track", "boot_opponents", "boot_traffic", "ai_drive", "fe_bot", "fe_bot_step_ms", "fe_bot_wait_ms", "fe_bot_shot_s", "fe_bot_hold_ms", "bot_power", "bot_opponent_power", "bot_warp_gps", "bot_safehouse_s", "bot_no_catchup", "bot_nitrous",
+    "boot_race", "boot_track", "boot_opponents", "boot_car", "boot_traffic", "ai_drive", "fe_bot", "fe_bot_step_ms", "fe_bot_wait_ms", "fe_bot_shot_s", "fe_bot_hold_ms", "bot_power", "bot_opponent_power", "bot_warp_gps", "bot_safehouse_s", "bot_no_catchup", "bot_nitrous",
     // Carbon effects through the port's programs (src/lib/winapi/d3dx9_fx.cpp).
-    "carbon_shaders", "carbon_particles", "carbon_bones", "post_effects", "headlights", "widescreen_fov", "debug_headlight", "ucap_technique", "carbon_sky", "gfx_detail", "auto_input", "debug_carbon_colors", "screenshot_every", "screenshot_from", "screenshot_count", "screenshot_pairs", "debug_post_ab", "debug_post_bloom", "debug_queue_watch",
+    "carbon_shaders", "carbon_particles", "carbon_bones", "post_effects", "headlights", "widescreen_fov", "debug_headlight", "ucap_technique", "carbon_sky", "gfx_detail", "racing_resolution", "motion_blur", "shader_detail", "auto_input", "debug_carbon_colors", "screenshot_every", "screenshot_from", "screenshot_count", "screenshot_pairs", "debug_post_ab", "debug_post_bloom", "debug_queue_watch", "debug_movies", "debug_shader_detail_at", "debug_resolution_at",
     // Sampling profiler (src/platform/sampler.cpp, from NFSUG2_VITA).
     "sampler", "sampler_interval_us", "sampler_thread", "sampler_copies",
     // Cores, logs and the benchmark.
@@ -38,7 +38,7 @@ const char* const Known[] =
     "gxm_precomputed", "gxm_lists", "gxm_core2", "gxm_program_list", "cull_swap", "debug_frame_dump", "debug_frame_dump_from",
     "debug_skip_cycle", "debug_skip_from", "debug_watch", "debug_find", "debug_scan", "find_dots", "debug_poke", "pool_log", "debug_texoffset", "debug_evict_buffers", "car_reflections", "debug_no_yield", "thread_normal", "scenery_scale", "fx_commit_light", "native_check", "native_math", "fast_chunk_unload", "city_reserve", "file_log", "load_trace", "race_start_yield", "pump_yield", "pool_fill", "sim_hz", "promote_lo", "promote_hi", "fe_log", "bank_unlocked", "ug2_layout",
     // Native versions of guest code and their shadow compares.
-    "bank_native", "shadow_bank", "audio_kernel_check", "audio_max_rate", "audio_paced_step", "audio_duty", "audio_unlocked", "audio_lock_free", "audio_thread_core", "sampler_mark_section", "sampler_stack", "sampler_frame_marks", "debug_buffer_copies", "quad_upload_extent", "envmap_interval", "timer_native", "fx_commit_cache", "fx_store_cache", "flush_offload", "flush_timing", "flush_probe", "d3d_defer", "flush_globals_probe", "flush_contexts", "present_queued", "debug_lock_callers", "defer_locks", "defer_stretch", "flush_check", "defer_bound_only", "flush_fence", "flush_view_copies", "game_gamma", "cpu_clock",
+    "bank_native", "shadow_bank", "audio_kernel_check", "audio_max_rate", "audio_paced_step", "audio_duty", "audio_unlocked", "audio_lock_free", "audio_thread_core", "movie_thread_core", "movie_split", "movies_mp4", "sampler_mark_section", "sampler_stack", "sampler_frame_marks", "debug_buffer_copies", "quad_upload_extent", "envmap_interval", "timer_native", "fx_commit_cache", "fx_store_cache", "flush_offload", "flush_timing", "flush_probe", "d3d_defer", "flush_globals_probe", "flush_contexts", "present_queued", "debug_lock_callers", "defer_locks", "defer_stretch", "flush_check", "defer_bound_only", "flush_fence", "flush_view_copies", "game_gamma", "cpu_clock",
     "stream_track_kb", "stream_subpool_kb", "audio_pool_kb", "coll_native", "shadow_coll", "cull_native", "cull_parallel", "shadow_cull",
     "draw_native", "shadow_draw", "flush_native", "flush_async", "flush_async_core", "flush_async_priority",
     "flush_async_frame", "flares_native", "flares_parallel", "shadow_flares",
