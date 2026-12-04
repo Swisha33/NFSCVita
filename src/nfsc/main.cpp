@@ -450,6 +450,54 @@ void installBotPower(win32::WinApplication& app)
         pf::logError("bot: engine update 0x006e3df0 not registered");
 }
 
+// Script functions AwardPoints / AwardCash (both registered by 00669fd8.. to 006565b0; 0065c000 is a jump to it;
+// cdecl: racer object, amount). The body looks the racer up in GRaceStatus [0xa98284] (00655870: 1-based slot or -1),
+// adds the amount to slot - 1 (006121e0 / 00612e70) and calls the racer's vtable +0x20. Without a race status
+// (a script outside a race) it reads [0 + 0x6a08], a racer that is not in the race makes it add to slot -2
+// (GRaceStatus - 0x6f0), and a null racer calls through address 0. The guard returns early in those cases.
+static win32::MethodPtr s_awardPoints = nullptr;
+static void awardPointsGuarded(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const x86::reg32 racer = rc::ld32(cpu.esp + 4);
+    const x86::reg32 status = rc::ld32(0x00a98284);
+    const char* reason = nullptr;
+    if (!status)
+        reason = "no race status";
+    else if (!racer || !win32::MemMap::isGuestRange(racer, 4) || !win32::MemMap::isGuestRange(rc::ld32(racer), 0x24))
+        reason = "no racer object";
+    else
+    {
+        GuestCall g{app, cpu, (cpu.esp - 0x100) & ~0xfu};
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+        const x86::sreg32 slot = x86::sreg32(g.call(0x00655870, cpu.ecx, {racer}));
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+        if (slot <= 0)
+            reason = "racer not in the race";
+    }
+    if (reason)
+    {
+        static unsigned s_logged = 0;
+        if (s_logged < 8)
+        {
+            ++s_logged;
+            pf::logInfo("script: AwardPoints/AwardCash skipped (%s; racer %08x, status %08x)", reason, unsigned(racer),
+                        unsigned(status));
+        }
+        cpu.esp += 4;   // cdecl: pop the return address only
+        return;
+    }
+    s_awardPoints(app, cpu);
+}
+
+static void installAwardPointsGuard(win32::WinApplication& app)
+{
+    s_awardPoints = app.replaceMethod(0x006565b0, &awardPointsGuarded);
+    if (!s_awardPoints || !app.replaceMethod(0x0065c000, &awardPointsGuarded))
+        pf::logError("script: AwardPoints 0x006565b0 / 0x0065c000 not registered");
+}
+
 // Setting debug_poke (development): guest dwords written at every Present, "ADDR=VALUE,..." in hex, e.g. the
 // graphics settings the detection 0071d0a0 fills (g_CarEnvironmentMapEnable a65340, g_ParticleSystemEnable a6536c,
 // g_VisualTreatment a65394, g_ShadowDetail a65398, g_WorldLodLevel a65370; table at 00711c60) to measure them.
@@ -1497,6 +1545,8 @@ int main(int, char**)
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
         nfsc::installFlushOffload(app);
         installBotPower(app);
+        installAwardPointsGuard(app);
+        pf::gxm::setDescriptorRelief(&win32::File::parkIdle);
         // Setting audio_thread_core: the core of the EA audio thread (0x008a800c). "audio" (default, core 2: SceAudioOut
         // mixer and timer service), "helper" (core 3 with CapUnlocker, shared with the other guest threads, io, a job
         // phase worker and a GXM command list worker) or "render" (core 1). Runs 229-236: on core 3 the game spent

@@ -24,11 +24,16 @@ class GpuHeap
 public:
     GpuHeap(const char* name, SceKernelMemBlockType type, uint32_t chunkSize, uint32_t attributes);
     ~GpuHeap();
-    void* allocate(uint32_t size, uint32_t alignment);   // null when no block can be added
+    void* allocate(uint32_t size, uint32_t alignment, bool grow = true);   // null when no block fits (or can be added)
     void free(void* pointer);
     uint32_t largestHole() const;
     void appendHostUse(std::string& line, const char* name) const;
+    uint32_t usedBytes() const { return m_usedBytes; }
+    uint32_t totalBytes() const { return m_totalBytes; }
     void failed(uint32_t size);           // logs the heap and the free memory
+    // Once per frame: gives back the chunks (but the first) that stayed empty for KeepEmptyUs; all: every empty one.
+    void trimEmpty(uint64_t nowUs, bool all = false);
+    static constexpr uint64_t KeepEmptyUs = 2000000;
 
 private:
     struct Chunk
@@ -38,6 +43,8 @@ private:
         uint32_t                        size;
         std::map<uint32_t, uint32_t>    holes;      // offset -> size
         std::set<std::pair<uint32_t, uint32_t>> bySize;   // (size, offset) of the same holes, for best fit
+        uint64_t                        emptySince = 0;   // trimEmpty: first frame time seen empty, 0 = in use
+        bool empty() const { return holes.size() == 1 && holes.begin()->second == size; }
         void addHole(uint32_t offset, uint32_t size) { holes[offset] = size; bySize.insert({size, offset}); }
         std::map<uint32_t, uint32_t>::iterator eraseHole(std::map<uint32_t, uint32_t>::iterator it)
         {
@@ -46,6 +53,8 @@ private:
         }
     };
     bool addChunk(uint32_t minimum);
+    void release(Chunk* c);
+    bool m_loggedUserFloor = false;
     void* take(Chunk* c, std::map<uint32_t, uint32_t>::iterator hole, uint32_t start, uint32_t size);
 
     const char*                         m_name;
@@ -157,6 +166,12 @@ public:
     void* allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignment);
     bool waitForPending();
     void appendHostUse(std::string& line) const;
+    // Bytes in use and reserved in the texture and buffer heaps together.
+    void heapBytes(uint32_t& used, uint32_t& total) const
+    {
+        used = m_textureHeap->usedBytes() + m_bufferHeap->usedBytes();
+        total = m_textureHeap->totalBytes() + m_bufferHeap->totalBytes();
+    }
     void writeTexture(render::TextureStorage* texture, uint32_t face, uint32_t level, const void* data, uint32_t pitch);
     void readTexture(const render::TextureStorage* texture, uint32_t face, uint32_t level, void* data, uint32_t pitch);
     void copyTexture(render::TextureStorage* to, const render::TextureStorage* from);

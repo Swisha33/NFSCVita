@@ -219,6 +219,7 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "cpost_f", FLOATS(CPostFragmentConstants), COUNT(s_cpostFragment), s_cpostFragment, 1, 0 },
     { "cvt_f", FLOATS(CVtFragmentConstants), COUNT(s_cvtFragment), s_cvtFragment, 4, 0 },
     { "chlcomb_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
+    { "cpip_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {

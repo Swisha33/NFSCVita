@@ -3,6 +3,7 @@
 #include <platform/config.h>
 #include <strings.h>
 #include <platform/log.h>
+#include <platform/time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -275,11 +276,19 @@ static std::mutex s_cacheLock;
 static std::vector<File*> s_tracked;            // read-only files that may be parked
 static unsigned long long s_useTick = 0;
 static std::atomic<int> s_parked{0};
+static std::atomic<unsigned> s_reopens{0};
+static std::atomic<unsigned long long> s_reopenUs{0};
 static bool s_limitLogged = false;
 
 int File::parkedCount()
 {
     return s_parked.load(std::memory_order_relaxed);
+}
+
+void File::reopenStats(unsigned& count, unsigned long long& micros)
+{
+    count = s_reopens.load(std::memory_order_relaxed);
+    micros = s_reopenUs.load(std::memory_order_relaxed);
 }
 
 void File::track()
@@ -322,6 +331,12 @@ bool parkOneLocked()
     return true;
 }
 
+bool File::parkIdle()
+{
+    std::lock_guard<std::mutex> guard(s_cacheLock);
+    return parkOneLocked();
+}
+
 // open() that parks idle files while the descriptor table is full. locked: the caller holds s_cacheLock.
 static int hostOpen(const char* path, int flags, int mode, bool locked)
 {
@@ -351,9 +366,12 @@ struct FileUse
         f.m_lastUse = ++s_useTick;
         if (!f.m_parked)
             return;
+        const uint64_t start = pf::ticksUs();
         const int fd = hostOpen(f.m_filename.c_str(), O_RDONLY, 0664, true);
         if (fd >= 0 && lseek(fd, f.m_position, SEEK_SET) == f.m_position)
         {
+            s_reopens.fetch_add(1, std::memory_order_relaxed);
+            s_reopenUs.fetch_add(pf::ticksUs() - start, std::memory_order_relaxed);
             f.m_file = fd;
             f.m_parked = false;
             s_parked.fetch_sub(1, std::memory_order_relaxed);

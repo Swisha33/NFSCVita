@@ -187,6 +187,33 @@ std::atomic<Shot*> s_pendingPair{nullptr};    // screenshot_pairs: the second fr
 SceUID s_shotThread = -1;
 
 void writeShot(const Shot& shot);
+bool (*s_descriptorRelief)() = nullptr;
+
+// Pixel buffers are kept and reused: in a race main memory can be used up (free user 0 KB, fork-review run fx_boss),
+// and a fresh 2 MB malloc per shot then fails, so the shots stopped once the race began. One is made at the first
+// screenshot call, while memory is still free (test runs only: screenshot_every or fe_bot). Two kept the newlib heap
+// 4 MB fuller than v0.4.0 and a career test ran out of it loading a race (runs mem_soak3-5); a shot taken while
+// the spare is in use mallocs its own.
+std::atomic<uint8_t*> s_spareShots[1] = {};
+
+uint8_t* shotPixels()
+{
+    for (std::atomic<uint8_t*>& spare : s_spareShots)
+        if (uint8_t* p = spare.exchange(nullptr))
+            return p;
+    return static_cast<uint8_t*>(malloc(size_t(DisplayStride) * DisplayHeight * 4));
+}
+
+void releaseShotPixels(uint8_t* p)
+{
+    for (std::atomic<uint8_t*>& spare : s_spareShots)
+    {
+        uint8_t* expected = nullptr;
+        if (spare.compare_exchange_strong(expected, p))
+            return;
+    }
+    free(p);
+}
 
 int shotThread(SceSize, void*)
 {
@@ -198,7 +225,7 @@ int shotThread(SceSize, void*)
             if (shot)
             {
                 writeShot(*shot);
-                free(shot->pixels);
+                releaseShotPixels(shot->pixels);
                 delete shot;
             }
         }
@@ -213,6 +240,15 @@ void screenshot(const DisplayData* display)
 {
     // requestScreenshot (test bot): the next frame, whatever screenshot_every says (at most 300 per run).
     static int requested = 0;
+    static bool s_reserved = false;
+    if (!s_reserved)
+    {
+        s_reserved = true;
+        if (Config::getInt("screenshot_every", 0) > 0 || Config::getString("fe_bot", "")[0])
+            // One (2 MB): two kept the newlib heap 4 MB fuller for the whole run, and a career test ran out of it
+            // loading the next race (run mem_soak3, v0.4.0 22 MB in races vs 26 MB). A second shot mallocs.
+            releaseShotPixels(static_cast<uint8_t*>(malloc(size_t(DisplayStride) * DisplayHeight * 4)));
+    }
     if (s_shotRequests.load() > 0 && !s_pendingShot.load() && display->frameIndex && requested < 300)
     {
         if (s_shotThread < 0)
@@ -221,7 +257,7 @@ void screenshot(const DisplayData* display)
             if (s_shotThread >= 0)
                 sceKernelStartThread(s_shotThread, 0, nullptr);
         }
-        uint8_t* pixels = s_shotThread >= 0 ? static_cast<uint8_t*>(malloc(size_t(DisplayStride) * DisplayHeight * 4)) : nullptr;
+        uint8_t* pixels = s_shotThread >= 0 ? shotPixels() : nullptr;
         if (pixels)
         {
             memcpy(pixels, display->address, size_t(DisplayStride) * DisplayHeight * 4);
@@ -253,7 +289,7 @@ void screenshot(const DisplayData* display)
         sceKernelStartThread(s_shotThread, 0, nullptr);
     }
     const size_t bytes = size_t(DisplayStride) * DisplayHeight * 4;
-    uint8_t* pixels = static_cast<uint8_t*>(malloc(bytes));
+    uint8_t* pixels = shotPixels();
     if (!pixels)
         return;
     memcpy(pixels, display->address, bytes);
@@ -267,8 +303,15 @@ void writeShot(const Shot& shot)
     char path[64];
     snprintf(path, sizeof(path), "ux0:data/NFSCVITA/shot_%05u.bmp", unsigned(shot.frame));
     FILE* f = fopen(path, "wb");
+    for (int attempt = 0; !f && attempt < 4 && s_descriptorRelief && s_descriptorRelief(); ++attempt)
+        f = fopen(path, "wb");
     if (!f)
+    {
+        static int s_failures = 0;
+        if (s_failures++ < 4)
+            logInfo("gxm: screenshot %s could not be opened", path);
         return;
+    }
     const uint32_t w = DisplayWidth, h = DisplayHeight, row = w * 3, size = 54 + row * h;
     uint8_t header[54] = { 'B', 'M' };
     auto put32 = [&header](int at, uint32_t v) { memcpy(header + at, &v, 4); };
@@ -1213,6 +1256,13 @@ void Device::appendHostUse(std::string& line)
         m_impl->frames.appendHostUse(line);
 }
 
+void Device::gpuHeapBytes(uint32_t& used, uint32_t& total)
+{
+    used = total = 0;
+    if (m_impl)
+        m_impl->frames.heapBytes(used, total);
+}
+
 render::TextureStorage* Device::createTexture(const render::TextureDesc& desc)
 {
     return m_impl->frames.createTexture(desc);
@@ -1287,5 +1337,10 @@ namespace pf { namespace gxm {
 void requestScreenshot()
 {
     ++s_shotRequests;
+}
+
+void setDescriptorRelief(bool (*relief)())
+{
+    s_descriptorRelief = relief;
 }
 } }

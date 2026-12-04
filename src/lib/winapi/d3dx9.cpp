@@ -414,6 +414,10 @@ D3D9_UNPACKER(d3d9::EffectPool)
 namespace win32 { namespace d3d9
 {
 
+// Set once a draw binds car_f, the only fragment program that samples the car environment cube map (the Carbon car
+// path, ccar_f, does not): frame_natives skips the cube faces while it is false.
+bool g_carCubeSampled = false;
+
 namespace
 {
 
@@ -559,6 +563,9 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
         return slot < 4 ? int(slot) : -1;
     if (effect.kind == EffectKindCarbonScreen && effect.pass == 4)
         return slot < 2 ? int(slot) : -1;
+    // Pass 5 (picture-in-picture): the scene's and the mask's stages, from the effect's pixel shader.
+    if (effect.kind == EffectKindCarbonScreen && effect.pass == 5)
+        return slot == 0 ? int(effect.pad[0]) : slot == 1 ? int(effect.pad[1]) : -1;
     if (effect.kind == EffectKindCarbonScreen
         || effect.kind == EffectKindCarbonParticle || effect.kind == EffectKindCarbonBone
         || effect.kind == EffectKindCarbonUcap)
@@ -715,11 +722,11 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     if (effect.kind == EffectKindCarbonScreen)
     {
         // Pass (d3dx9_fx.cpp screenVariant): 0 the scene as it is, 1 tap filter, 2 visual treatment with the LUT,
-        // 3 without it, 4 road reflection colour + headlight alpha.
+        // 3 without it, 4 road reflection colour + headlight alpha, 5 picture-in-picture (scene + mask alpha).
         b.vertexProgram = render::VpCScreen;
         b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass == 4 ? render::FpCHeadlightCombine
-                          : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
-        b.samplerCount = effect.pass == 4 ? 2 : effect.pass >= 2 ? 4 : 1;
+                          : effect.pass == 5 ? render::FpCPip : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
+        b.samplerCount = effect.pass == 4 || effect.pass == 5 ? 2 : effect.pass >= 2 ? 4 : 1;
         for (uint32_t i = 0; i < b.samplerCount; ++i)
             b.samplers[i] = samplerOf(render::AddressClamp, false);
         b.deviceStates = true;
@@ -771,6 +778,7 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
         b.vertexProgram = render::VpCar;
         b.fragmentProgram = render::FpCar;
         b.samplers[1] = samplerOf(render::AddressClamp, true);
+        g_carCubeSampled = true;
         break;
     case EffectFilter:
     default:

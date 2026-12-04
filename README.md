@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.4.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
+> **Version 0.5.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
 > and police chases work. The game holds its 30 fps cap most of the time (about 33 fps uncapped in a race with
 > traffic at 444 MHz) and there are known issues. Expect bugs; save often.
 
@@ -202,7 +202,7 @@ in its Options menu and are kept between starts.
 | `left_stick_outer`, `right_stick_outer` | `94` (default), `51` to `100` | From this deflection in percent on the stick counts as full |
 | `stick_curve` | `60` (default), `0` to `100` | `100` is a linear response, lower is finer near the centre |
 | `front_touch`, `rear_touch` | `on` (default), `off` | Touch screen / rear touch inputs at all |
-| `front_touch_dead_border`, `rear_touch_dead_border` | `0` (default) to `40` | A border this wide (percent) along the panel's edges presses no touch zone (fingers resting there); the menu cursor still reaches the edges |
+| `front_touch_dead_border`, `rear_touch_dead_border` | `0` to `40` (defaults: front `5`, rear `0`) | A border this wide (percent) along the panel's edges presses no touch zone (fingers resting there); the menu cursor still reaches the edges |
 | `front_touch_dead_middle`, `rear_touch_dead_middle` | `0` (default) to `40` | A strip this wide (percent) between the zones presses none |
 | `touch_front_menu` | `cursor` (default), `off` | The touch screen as the menu and map cursor |
 | `touch_front_left`, `touch_front_right` | `look_back` / `camera` (defaults), or any driving action of `btn_*` | What each half of the touch screen does while driving |
@@ -220,7 +220,10 @@ in its Options menu and are kept between starts.
 - Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are as dark as on PC: raise Brightness in the game's Video options.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
-  make the world fill in late after a fast move into a new area. Report crashes with the log, please.
+  make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
+  by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
+- High preset with `racing_resolution=manual` at 1024x768 runs out of memory (the default 640x480 is fine).
+- `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing; keep the default `30` for smooth play.
 - The career has been played up to just after the first boss (Kenji); later parts are untested.
 - A small mouse arrow (the PC's cursor) stays in the middle of the menus.
 - No online play.
@@ -283,6 +286,9 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [GrapheneCt](https://github.com/GrapheneCt): CapUnlocker
 - [TheOfficialFloW](https://github.com/TheOfficialFloW): [gtasa_vita](https://github.com/TheOfficialFloW/gtasa_vita)
   (the LiveArea Settings button)
+- [valentinorzusa](https://github.com/valentinorzusa): [their fork](https://github.com/valentinorzusa/NFSCVita)'s
+  change list pointed us at several bugs and speed-ups; we checked each and wrote our own fixes (what helped, what
+  did not, and what we already had: [release notes, v0.5.0](docs/RELEASE-NOTES.md))
 - EA Black Box: *Need for Speed Carbon*
 
 ## License

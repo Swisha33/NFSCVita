@@ -9,14 +9,24 @@
 //   007e6e00 car loader re-check (thiscall; car) the loader flag before and after, the preview state
 //   007e4b30 race start: unload cars            entry and exit
 // Off (default), each calls the translated body and nothing else.
+//
+// After each outermost run of the queue (006b68d0) the GPU memory the game keeps for later is handed back sooner
+// (idea from the valentinorzusa fork, checked against the code and written anew):
+//   drain_deferred_textures (on)  the texture release list 0xb1eab0, which 00726090 empties 3 a frame
+//   drain_deferred_vbs (on)       the vertex buffer release list 0xb1dbf8, which 00725b40 empties 3 a frame
+//   car_cache_trim (on)           unused cars the car loader 0xb77018 keeps, unloaded by its own 007e46c0
+// and a log line when the track streamer drops sections it needs (out of track pool memory).
 
 #include <lib/winapp.h>
 #include <winapi/kernel32.h>
 #include <platform/config.h>
+#include <platform/gxm.h>
 #include <platform/log.h>
 #include <platform/time.h>
 #include <recomp.h>
 #include <x86.h>
+#include <cstdio>
+#include <initializer_list>
 
 namespace win32
 {
@@ -32,6 +42,9 @@ void flushFence();     // flush_offload.cpp
 void sub_7d7440_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e6e00_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e4b30_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_725b40(win32::WinApplication* app, x86::CPU& cpu);
+void sub_726090(win32::WinApplication* app, x86::CPU& cpu);
+void sub_7e46c0(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace
 {
@@ -40,6 +53,10 @@ using x86::reg32;
 
 const reg32 QueueCount = 0x00a995dc, DeferredCount = 0x00a995e4, Running = 0x00a995e0;
 const reg32 LoaderFlag = 0x00b7702c, PreviewState = 0x00b76894;
+const reg32 UnpackCount = 0x00a995d8, GameFlow = 0x00a99bbc;
+const reg32 CarLoader = 0x00b77018, CarLoaderLoaded = 0x00b77034, CarLoaderUsed = 0x00b77038;
+const reg32 TextureReleases = 0x00b1eab0, BufferReleases = 0x00b1dbf8, DeviceLost = 0x00ab09ec;
+const reg32 TrackStreamer = 0x00b70650;
 const int TraceLines = 30000;
 
 bool tracing()
@@ -141,6 +158,136 @@ void pumpYield(win32::WinApplication* app, x86::CPU& cpu)
     app->lockContext(cpu);
 }
 
+
+// Entries of a circular list with its head at `head` (node +0 = next), at most `limit`.
+uint32_t listLength(reg32 head, uint32_t limit)
+{
+    uint32_t n = 0;
+    for (reg32 node = rc::ld32(head); node && node != head && n < limit; node = rc::ld32(node))
+        ++n;
+    return n;
+}
+
+// Calls a cdecl/thiscall guest function below the current stack, keeping every register the native's caller sees.
+void callBelow(win32::WinApplication* app, x86::CPU& cpu, void (*fn)(win32::WinApplication*, x86::CPU&), reg32 ecx,
+               std::initializer_list<reg32> args)
+{
+    const reg32 eax = cpu.eax, ebx = cpu.ebx, ecx0 = cpu.ecx, edx = cpu.edx, esi = cpu.esi, edi = cpu.edi,
+                ebp = cpu.ebp, esp = cpu.esp;
+    const x86::CPU::Flags flags = cpu.flags;
+    cpu.esp = (cpu.esp - 0x100) & ~0xfu;
+    for (auto it = args.end(); it != args.begin();)
+    {
+        cpu.esp -= 4;
+        rc::st32(cpu.esp, *--it);
+    }
+    cpu.esp -= 4;     // return address slot, popped by the callee
+    rc::st32(cpu.esp, 0);
+    cpu.ecx = ecx;
+    fn(app, cpu);
+    cpu.eax = eax, cpu.ebx = ebx, cpu.ecx = ecx0, cpu.edx = edx, cpu.esi = esi, cpu.edi = edi, cpu.ebp = ebp;
+    cpu.esp = esp;
+    cpu.flags = flags;
+}
+
+// 00726090 / 00725b40 release up to 3 list entries a pass (Release through the vtable, then free the node). The game
+// queues instead of releasing at once because a PC driver may still use the resource; ours keeps the GPU memory of a
+// released texture or buffer until the frames using it are done (FrameRenderer pending frees), so the whole list can
+// go now. Without it, unloading a part of the city or a few cars leaves thousands queued (an unloaded car ~500 vertex
+// buffers) for a minute while new ones load.
+uint32_t drainList(win32::WinApplication* app, x86::CPU& cpu, reg32 head,
+                   void (*drainer)(win32::WinApplication*, x86::CPU&))
+{
+    const uint32_t before = listLength(head, 65536);
+    if (before <= 3)
+        return 0;     // the game's own pass this frame takes them
+    for (uint32_t pass = 0; pass < 65536 / 3; ++pass)
+    {
+        const reg32 first = rc::ld32(head);
+        if (first == head || !first)
+            break;
+        callBelow(app, cpu, drainer, 0, {});
+        if (rc::ld32(head) == first)
+            break;     // no progress
+    }
+    return before - listLength(head, 65536);
+}
+
+void drainReleases(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyBool s_textures, s_buffers;
+    static uint32_t s_logs = 0;
+    uint32_t textures = 0, buffers = 0;
+    if (s_textures.get("drain_deferred_textures", true) && !rc::ld8(DeviceLost))     // 00726090 skips while lost
+        textures = drainList(app, cpu, TextureReleases, &sub_726090);
+    if (s_buffers.get("drain_deferred_vbs", true))
+        buffers = drainList(app, cpu, BufferReleases, &sub_725b40);
+    if ((textures >= 16 || buffers >= 64) && (++s_logs <= 30 || !(s_logs & (s_logs - 1))))
+        pf::logInfo("vram: released %u queued textures and %u queued vertex buffers at once", unsigned(textures),
+                    unsigned(buffers));
+}
+
+// The car loader keeps cars nobody uses ([+0x1c] loaded - [+0x20] used) until its pool is full, e.g. the opponents
+// of the last race. 007e46c0(keep) unloads the oldest unused car while at least `keep` are unused. Only while no car
+// is in use (between a race and the world, behind the loading screen: "9 -> 1, 0 in use"), down to 1 unused car.
+// While driving the unused cars are traffic models the game streams through the city and loads again as soon as one
+// is gone (runs mem_soak3 / mem_soak4, 1 / 2 kept: "cars 11 -> 10, 8 in use" every few seconds, native heap 4 MB
+// fuller than v0.4.0). Not in the front end: in the car select screen the car shown counts as unused, and unloading
+// any cached car made the screen load it again and again ("LOADING..." for good, runs mem_browse / mem_browse2).
+void trimCarCache(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyBool s_on;
+    if (!s_on.get("car_cache_trim", true) || s_raceStartWait || rc::ld32(LoaderFlag) || rc::ld32(QueueCount) ||
+        rc::ld32(DeferredCount) || rc::ld32(UnpackCount))
+        return;
+    const reg32 loaded = rc::ld32(CarLoaderLoaded), used = rc::ld32(CarLoaderUsed);
+    const int unused = int(loaded) - int(used);
+    if (unused <= 0 || used != 0)
+        return;
+    if (rc::ld32(GameFlow) == 3)
+        return;
+    const int keep = 1;
+    uint32_t heapUsed = 0, heapTotal = 0;
+    pf::gxm::Device::get().gpuHeapBytes(heapUsed, heapTotal);
+    const uint32_t usedMb = heapUsed >> 20, totalMb = heapTotal >> 20;
+    if (unused <= keep)
+        return;
+    callBelow(app, cpu, &sub_7e46c0, CarLoader, {reg32(keep + 1)});
+    const reg32 after = rc::ld32(CarLoaderLoaded);
+    if (after < loaded)
+    {
+        drainReleases(app, cpu);
+        pf::logInfo("car_cache_trim: unloaded %u unused car(s) (cars %u -> %u, %u in use, GPU heaps %u of %u MB)",
+                    unsigned(loaded - after), unsigned(loaded), unsigned(after),
+                    unsigned(used), unsigned(usedMb), unsigned(totalMb));
+    }
+}
+
+// 007a2a90 (track streamer out of pool memory) adds the size to [+0x210] and the section to [+0x218 + 4 * n],
+// n = [+0x214]++: a section it needed is not loaded. Logged when the count changes.
+void logDroppedSections()
+{
+    static reg32 s_count = 0;
+    const reg32 count = rc::ld32(TrackStreamer + 0x214);
+    if (count == s_count)
+        return;
+    s_count = count;
+    static uint32_t s_logs = 0;
+    if (!count || ++s_logs > 200)
+        return;
+    char ids[128];
+    int at = 0;
+    ids[0] = 0;
+    for (reg32 i = 0; i < count && i < 8 && at < int(sizeof(ids)) - 16; ++i)
+    {
+        const reg32 section = rc::ld32(TrackStreamer + 0x218 + i * 4);
+        if (section)
+            at += snprintf(ids + at, sizeof(ids) - size_t(at), " %d", int(int16_t(rc::ld16(section + 8))));
+    }
+    pf::logInfo("track_stream: out of track pool memory, %u needed section(s) not loaded (%u KB):%s", unsigned(count),
+                unsigned(rc::ld32(TrackStreamer + 0x210) / 1024), ids);
+}
+
 }
 
 namespace native
@@ -173,6 +320,12 @@ void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
     {
         raceStartYield(app, cpu);
         pumpYield(app, cpu);
+        if (app->holdsContext(cpu) && !cpu.terminate)
+        {
+            drainReleases(app, cpu);
+            trimCarCache(app, cpu);
+            logDroppedSections();
+        }
     }
     if (work && tracing())
         pf::logInfo("load_trace: run depth %d done | queue %u deferred %u flag %u", s_depth,

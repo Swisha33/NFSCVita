@@ -102,6 +102,11 @@ public:
     operator void*() { return reinterpret_cast<void*>(static_cast<intptr_t>(m_parked ? 0 : m_file) + 1); }
     // Read-only files whose host descriptor was closed to stay under the Vita's descriptor limit (parked).
     static int parkedCount();
+    // Closes the descriptor of the least recently used idle read-only file (for host files of our own, such as
+    // screenshots, while the game holds every descriptor). False: none is idle.
+    static bool parkIdle();
+    // Parked files opened again since the start, and the time spent opening them (microseconds).
+    static void reopenStats(unsigned& count, unsigned long long& micros);
 private:
     friend struct FileUse;
     friend bool parkOneLocked();

@@ -1551,6 +1551,82 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
   completion 0x6adde0 calls; it walks chunk records and mallocs), natively too, for the Vita saves and a fresh PC
   save alike. The Vita loads the same saves fine. Not investigated further.
 
+## Review of a fork's change list (branch fork-review-fixes, 2026-12-04)
+Each claim checked against the bytes and our code, then fixed our own way or skipped. Runs fx_tick, fx_low, fx_high,
+fx_career, fx_boss5 (PGO build of the branch).
+- EA timer: GetSystemTime returned local time, but SetWaitableTimer compares the deadline with the UTC clock, so the
+  first deadline lay an hour ahead and the tick counter [0xbbc0c0] stayed 0 (run tick0: 40 s). GetSystemTime now
+  returns UTC (gettimeofday + gmtime_r): ~100 ticks a second from the start (fx_tick).
+- Car envmap (sub_72e460): a face is redrawn when it is envmap_interval frames old, at most ceil(6 / interval) faces
+  a frame, instead of face % n == frame % n. Same work where the game asks for all 6 faces every frame (Low and
+  High: 3600 requests, 1200 drawn per 600 frames, both rules), and no face can starve when the requests come in a
+  pattern that matches the phase. Diagnostic line "envmap: 600 frames" for the first 1800 frames.
+- AwardPoints / AwardCash (script natives 6565b0 / 65c000): skipped with a log line when the race status [0xa98284]
+  is null or 655870 does not find the racer, instead of writing through a bad slot. Never fired in our runs.
+- Render targets: the driver's memory for a target comes from main memory (High: free_user_kb 0 in a race, fx_high;
+  run 266 died on a 256x256 target with out of memory). A video-memory driver block is refused
+  (SCE_GXM_ERROR_DRIVER, probe in fx_tick), so on out of memory the target is retried with 4, 2, 1 scenes per frame.
+  appendHostUse logs free user / cdram / phycont memory.
+- Boss picture-in-picture (IDI_RVMPIP_FX technique pip): screen variant 5, cpip_f = MISCMAP1 colour with the
+  OPACITYMAP alpha, stages read from the pass's pixel shader (both are declared by the effect, checked in the
+  resource). Before, the stand-in drew stage 0 only. Seen in the Kenji boss race (fx_boss5, issue #9's save reaches
+  it in ~200 s): Kenji's face in the inset with the mask's rounded edges; 3D fps 25.6 in that race.
+- Screenshots in races (test tooling): in the boss race the 2 MB shot buffer malloc failed (free user memory 0) and
+  fopen failed with all 60 descriptors in use. Two shot buffers are now reserved at the first screenshot() when
+  screenshot_every or fe_bot is set and handed back instead of freed, and writeShot parks an idle read-only file
+  (File::parkIdle, via gxm::setDescriptorRelief) and retries the fopen.
+- File reopen cost: watchdog lines now say "(N parked, M reopened in T ms)". Career race: 13 parked, 0 reopened: a
+  descriptor cache would gain nothing.
+- Round 2 (runs fx2_*, High boot race track 5000, 3 opponents; weather and the AI's line differ per run, so A/B in
+  alternating pairs):
+  - GPU heaps (gxm_render.cpp allocateFrom): a hole first, then finished releases freed BEFORE a heap grows, then
+    grow, then wait for the GPU; main-memory spill in 2 MB chunks above a 6 MB free floor. Cause: a play log died on
+    sceGxmCreateRenderTarget(200x150) after changing Video options in a race (free user -2 MB, texture heap 61/73 MB).
+  - Car cube map: race cars draw with ccar_f, which never samples the environment map (only car_f does). d3dx9.cpp
+    flags g_carCubeSampled when FpCar binds; frame_natives.cpp skips the six face views while it is false
+    (envmap_unused=draw keeps them). 3D fps skipped 27.8 / 26.7 / 27.7, drawn 25.8 / 26.0 / 26.2: +1.4 fps. Cars look
+    the same in the shots (fx2_envskip3 / fx2_envdraw3).
+  - Online dialogs (fe_prompts.cpp): the three "Cannot connect to EA Nation" strings (8d824d60, efe3756a, 820bc02e)
+    read "Online play: coming soon." (fx2_fe). Front-end with skip_movies=on: garage and save list at ~30 fps (fx2_fe2).
+  - Effect layer: sampler run fx2_samp: no ID3DXEffect function above 0.1 ms of a game-thread frame (the D3D calls
+    run on the defer thread). Nothing more to cache.
+  - Linker symbol ordering (tools/symbol_order.py -> build.ps1 -SymbolOrder, 2299 functions from fx2_samp; the hot
+    functions end up adjacent): 3D fps ordered 27.4 / 27.3 / 27.2, unordered 27.2 / 27.6 / 27.4. No gain: release
+    builds don't use it.
+  - Skipped: car_reflect_dist (our car shader has no reflection to cull), world_detail (the game's Video menu sets
+    it). car_cache_trim and the deferred-release drains: see round 3.
+- Round 3 (fork commit efaa874 memory fixes, runs mem_soak*, rel_soak = v0.4.0 baseline):
+  - load_trace.cpp, once per game frame at depth 0: the deferred texture list (0xb1eab0, 00726090 frees 3 a frame)
+    and vertex buffer list (0xb1dbf8, 00725b40) are drained fully when more than 3 wait ("vram: released ..." when
+    big). car_cache_trim: CarLoader 0xb77018 keeps every car it loaded; 007e46c0(keep) unloads the oldest unused.
+    Our rule differs from the fork: only while no car is in use (loading screens) and never in the front end
+    (GameFlow 3: trimming there left the car-select preview on LOADING forever); while driving the unused cars are
+    traffic models the game reloads at once (a trim then fought it: 10 -> 9 every frame). Keeps 1. A career soak
+    unloads 24-25 cars at the race loading screens; GPU heaps 67/82 -> 45/72 MB. 3D fps 26.1 vs 25.4 (v0.4.0).
+  - Custom Race car select, browsing cars and classes (up/down) for 2 min (runs cselb_*): v0.4.0 287 frames per 10 s,
+    with the drains 279 (dips to 223): emptied GPU heap chunks went back to the system at once and were mapped
+    again seconds later (16 MB texture / 8 MB buffer chunks, ~18 times). gxm_render.cpp now keeps an empty chunk 2 s
+    before freeing it (trimEmpty, at once when an allocation would fail): 292 frames, 6 heap changes.
+  - Track streamer: "track_stream: out of track pool memory" when its dropped-section count (0xb70864) changes.
+  - Front touch (controls.cpp): halves debounced (60 ms pressed, 150 ms released) and a 5 % dead border by default.
+    Reddit report: the camera kept flipping between first and third person (a palm on the screen's edge).
+  - Movies (video.cpp): 3 decoded slots instead of 6 (UG2's count). The 720p attract movie took the newlib heap from
+    24 to 27.6 of 29.4 MB on v0.4.0. Slots in a memblock instead starved thread stacks (sceKernelCreateThread
+    0x80024302). Test-only screenshot buffers: 1 reserved + 1 pooled (4 MB made a career soak run out of heap).
+  - Regeneration (fork-review-fixes): scenery_natives.cpp, native 0079fdb0 / 0079fa60 (scenery tree walk, one
+    instance) following the game's code; native_scenery_check=300: 300 of 300 walks identical (run scen_chk2; the
+    first try tested boxes against [params] + 0x140 instead of [[params]] + 0x140: 137 differed). High boot race
+    28.1 / 28.3 vs 28.0 / 28.2 fps (rgab_*): little gain under the 30 cap. movies.cpp: native 0057dff0 format 1,
+    rows on the job workers (movie_rows_native). Quick Race through the menus (qrace_*, Low, 500 MHz): 19.3 fps
+    new vs 20.4 previous build, both slow (to profile); sound doubling there on v0.4.0 too (user, by ear).
+  - Worktrees need build-ffmpeg-vp6 (a junction to the main checkout's): without it movies fall back to libav at
+    ~1 fps and not full screen.
+- Skipped: skinned characters dimmed by a guessed 0.58 (ours draws the PC's technique 1, texture as is); world
+  cvVertexPowerBrightness changes (all four world effects declare it, d3dx9_fx keeps its fallback); crane / missing
+  LOD fallbacks (the PC's own Low/Medium behaviour, costs frames); BVH / transform natives (needs a regeneration and
+  new profiles for a small gain); audio mixing / EQ / volume changes (need a listening test); hidden cursor (user's
+  decision).
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:

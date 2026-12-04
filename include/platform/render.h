@@ -119,6 +119,7 @@ enum FragmentProgram : uint8_t
     FpCPost,                    // Carbon screen effects' tap filters: downscale, bright pass, blur (cpost_f.cg)
     FpCVt,                      // Carbon visual treatment: bloom, colour-grading LUT, vignette (cvt_f.cg)
     FpCHeadlightCombine,        // Carbon road reflection colour + headlight alpha, screen effect t7 (chlcomb_f.cg)
+    FpCPip,                     // Carbon picture-in-picture: scene colour + mask alpha (cpip_f.cg)
     FpCount
 };
 

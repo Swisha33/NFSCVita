@@ -161,7 +161,7 @@ struct FxParam
 };
 
 enum FxName : uint8_t { FxNameUnknown, FxNameOther, FxNameSky, FxNameWorldReflect, FxNameWorldPrelit,
-                        FxNameScreenEffect };
+                        FxNameScreenEffect, FxNameRvmPip };
 
 struct FxPass
 {
@@ -347,6 +347,9 @@ FxFamily familyOf(const std::string& name)
     // The scene is drawn into a 640x480 target; visual treatment puts it on the back buffer (run 53's dump).
     if (name == "IDI_VISUALTREATMENT_FX")
         return FamilyScreen;
+    // The boss race's picture-in-picture (technique pip; screenPass): a clip-space quad of a 256x256 scene target.
+    if (name == "IDI_RVMPIP_FX")
+        return FamilyScreen;
     // The bloom chain before it: bright pass and downscales (DownScaleForBloom, DownScale4x4, ...). Through the
     // stand-in they were plain copies: no bloom, no glow (run vtprobe).
     if (name == "IDI_SCREENEFFECT_FX")
@@ -524,7 +527,10 @@ public:
                     : m_skyProcedural ? EffectKindCarbonSky : EffectKindCarbonWorld;
         // Car family: the stage the diffuse map is on (s0 in IDI_CAR_FX technique 2, s1 in technique 3).
         effect.pass = m_family == FamilyCar ? m_diffuseStage : m_family == FamilyScreen ? m_screenVariant : 0;
-        effect.pad[0] = effect.pad[1] = 0;
+        // Screen variant 5 (picture-in-picture): the stages of the scene and of the mask.
+        const bool pip = m_family == FamilyScreen && m_screenVariant == 5;
+        effect.pad[0] = pip ? m_pipScene : 0;
+        effect.pad[1] = pip ? m_pipMask : 0;
         for (uint32_t i = 0; i < render::MaxSamplers; ++i)
             textures[i] = nullptr;
     }
@@ -562,7 +568,8 @@ public:
         if (m_nameKind == FxNameUnknown)
             m_nameKind = m_name == "IDI_SKY_FX" ? FxNameSky : m_name == "IDI_WORLDREFLECT_FX" ? FxNameWorldReflect
                        : m_name == "IDI_WORLDPRELIT_FX" ? FxNameWorldPrelit
-                       : m_name == "IDI_SCREENEFFECT_FX" ? FxNameScreenEffect : FxNameOther;
+                       : m_name == "IDI_SCREENEFFECT_FX" ? FxNameScreenEffect
+                       : m_name == "IDI_RVMPIP_FX" ? FxNameRvmPip : FxNameOther;
         return m_nameKind;
     }
     // Floats of a numeric parameter (n of them, zero-filled), false when the effect has no such parameter.
@@ -649,6 +656,8 @@ public:
     mutable std::vector<std::pair<const char*, int>> m_literalIndices;     // literalIndex cache   // IDI_SKY_FX technique 0 open: csky programs
     uint8_t                     m_diffuseStage = 1;     // car family: stage of DIFFUSEMAP_SAMPLER in the open pass
     uint8_t                     m_screenVariant = 0;    // screen family: the pass's program (screenPass)
+    uint8_t                     m_pipScene = 1;         // screen variant 5: stage of MISCMAP1_SAMPLER (the scene)
+    uint8_t                     m_pipMask = 0;          // screen variant 5: stage of OPACITYMAP_SAMPLER (the mask)
 
 private:
     Object*                     m_device;
@@ -1604,6 +1613,30 @@ bool screenPass(FxEffect& fx, Device& device)
     if (fx.nameKind() == FxNameScreenEffect && t == 7)
     {
         fx.m_screenVariant = 4;
+        return true;
+    }
+    // IDI_RVMPIP_FX technique pip: the scene (MISCMAP1) with the mask's alpha (OPACITYMAP), both stages read from the
+    // pass's pixel shader (the ps_1_1 and ps_2_0 passes differ). Its other techniques keep the stand-in.
+    if (fx.nameKind() == FxNameRvmPip)
+    {
+        if (t >= fx.m_techniques.size() || fx.m_techniques[t].name != "pip"
+            || fx.m_pass >= fx.m_techniques[t].passes.size())
+            return false;
+        int scene = -1, mask = -1;
+        for (const std::pair<uint32_t, std::string>& s : fx.m_techniques[t].passes[fx.m_pass].samplers)
+            if (s.first < render::MaxSamplers)
+            {
+                if (s.second == "MISCMAP1_SAMPLER")
+                    scene = int(s.first);
+                else if (s.second == "OPACITYMAP_SAMPLER")
+                    mask = int(s.first);
+            }
+        if (scene < 0 || mask < 0)
+            return false;
+        fx.m_pipScene = uint8_t(scene);
+        fx.m_pipMask = uint8_t(mask);
+        fx.m_screenVariant = 5;
+        D3D_LOG_ONCE("d3dx9: picture-in-picture inset draws with cpip_f");
         return true;
     }
     if (fx.nameKind() == FxNameScreenEffect)

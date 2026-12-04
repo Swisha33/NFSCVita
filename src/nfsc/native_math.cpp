@@ -19,6 +19,8 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <recomp.h>
+
+#include "scenery_natives.h"
 #include <x86.h>
 
 #include <algorithm>
@@ -34,6 +36,69 @@ void sub_70f0b0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_71b630_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_46fcc0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_79f9c0_guest(win32::WinApplication* app, x86::CPU& cpu);
+
+using x86::reg32;
+
+// Shared with scenery_natives.cpp (declared in scenery_natives.h); same arithmetic as the translated bodies.
+int boxInView(reg32 view, const float* lo, const float* hi)
+{
+    const double half = double(rc::ldf32(0x009c2888)), zero = double(rc::ldf32(0x009c248c));
+    float c[3], e[3];
+    for (int k = 0; k < 3; ++k)
+        c[k] = float((double(hi[k]) + double(lo[k])) * half);
+    for (int k = 0; k < 3; ++k)
+        e[k] = float(double(hi[k]) - double(c[k]));
+    reg32 plane = view + 0x140;
+    bool crossing = false;
+    for (int k = 0; k < 6; ++k, plane += 16)
+    {
+        const double nx = rc::ldf32(plane), ny = rc::ldf32(plane + 4), nz = rc::ldf32(plane + 8),
+                     w = rc::ldf32(plane + 12);
+        const double r = (std::fabs(ny) * double(e[1]) + std::fabs(nz) * double(e[2])) + std::fabs(nx) * double(e[0]);
+        const double d = ((double(c[1]) * ny + double(c[2]) * nz) + double(c[0]) * nx) + w;
+        if (d + r < zero)
+            return 0;
+        if (d - r < zero)
+            crossing = true;
+    }
+    return crossing ? 1 : 2;
+}
+
+float sceneryScale()
+{
+    static float s_scale = 0.0f;   // 0: not read yet (a plain static: no guard check per call)
+    if (s_scale == 0.0f)
+    {
+        const char* text = pf::Config::getString("scenery_scale", "0.5");
+        const float v = float(atof(text));
+        s_scale = v > 0.0f && v <= 4.0f ? v : 1.0f;
+    }
+    return s_scale;
+}
+
+bool scenerySize(reg32 view, reg32 pos, double r, int64_t& size, float& distance)
+{
+    auto ldf = [](reg32 a) { return double(rc::ldf32(a)); };
+    const double dx = ldf(pos) - ldf(view + 0x20);
+    const double dy = ldf(pos + 4) - ldf(view + 0x24);
+    const double dz = ldf(pos + 8) - ldf(view + 0x28);
+    const double dot = (dz * ldf(view + 0x38) + dy * ldf(view + 0x34)) + dx * ldf(view + 0x30);
+    if (-r > dot)
+    {
+        size = 0;
+        return false;
+    }
+    const double dist = std::sqrt((dx * dx + dz * dz) + dy * dy);
+    distance = float(dist);
+    const float t = float(dist - r);
+    const double scale = ldf(view + 0x40);
+    double s = double(t) > r ? r / double(t) * scale : scale;
+    const float extra = sceneryScale();
+    if (extra != 1.0f)
+        s *= extra;
+    size = x86::truncInteger64(s);
+    return true;
+}
 
 namespace
 {
@@ -147,40 +212,14 @@ void checked(win32::WinApplication* app, x86::CPU& cpu, int& left, reg32 popped,
 // before the truncation, so small scenery drops out and the low-detail models take over earlier (as NFSUG2_VITA's
 // world_min_pixels / world_lod_pixels, here through Carbon's own thresholds). AI-drive benchmark: 1.0 18.6 fps (native
 // identical to the guest in 300 checks), 0.5 19.9 (603 draws vs 681), 0.35 19.5 (runs 223-225); no visible gaps.
-float sceneryScale()
-{
-    static float s_scale = 0.0f;   // 0: not read yet (a plain static: no guard check per call)
-    if (s_scale == 0.0f)
-    {
-        const char* text = pf::Config::getString("scenery_scale", "0.5");
-        const float v = float(atof(text));
-        s_scale = v > 0.0f && v <= 4.0f ? v : 1.0f;
-    }
-    return s_scale;
-}
 
 void sizeNative(win32::WinApplication*, x86::CPU& cpu)
 {
-    const reg32 info = arg(cpu, 0), pos = arg(cpu, 1), out = arg(cpu, 3);
-    const double r = ldf(cpu.esp + 12);
-    const double dx = ldf(pos) - ldf(info + 0x20);
-    const double dy = ldf(pos + 4) - ldf(info + 0x24);
-    const double dz = ldf(pos + 8) - ldf(info + 0x28);
-    const double dot = (dz * ldf(info + 0x38) + dy * ldf(info + 0x34)) + dx * ldf(info + 0x30);
-    if (-r > dot)
-    {
-        cpu.edx_eax = 0;
-        return;
-    }
-    const double dist = std::sqrt((dx * dx + dz * dz) + dy * dy);
-    rc::stf32(out, float(dist));
-    const float t = float(dist - r);
-    const double scale = ldf(info + 0x40);
-    double size = double(t) > r ? r / double(t) * scale : scale;
-    const float extra = sceneryScale();
-    if (extra != 1.0f)
-        size *= extra;
-    cpu.edx_eax = x86::reg64(x86::truncInteger64(size));
+    int64_t size = 0;
+    float distance = 0.0f;
+    if (scenerySize(arg(cpu, 0), arg(cpu, 1), ldf(cpu.esp + 12), size, distance))
+        rc::stf32(arg(cpu, 3), distance);
+    cpu.edx_eax = x86::reg64(size);
 }
 
 void ftolNative(win32::WinApplication*, x86::CPU& cpu)
@@ -238,28 +277,7 @@ void frustumNative(win32::WinApplication*, x86::CPU& cpu)
     memcpy(hi, rc::host(arg(cpu, 1)), 12);
     if (const reg32 m = arg(cpu, 2))
         transformBox(m, lo, hi);
-    const double half = ldf(0x009c2888), zero = ldf(0x009c248c);
-    float c[3], e[3];
-    for (int k = 0; k < 3; ++k)
-        c[k] = float((double(hi[k]) + double(lo[k])) * half);
-    for (int k = 0; k < 3; ++k)
-        e[k] = float(double(hi[k]) - double(c[k]));
-    reg32 plane = rc::ld32(cpu.ecx) + 0x140;
-    bool crossing = false;
-    for (int k = 0; k < 6; ++k, plane += 16)
-    {
-        const double nx = ldf(plane), ny = ldf(plane + 4), nz = ldf(plane + 8), w = ldf(plane + 12);
-        const double r = (std::fabs(ny) * double(e[1]) + std::fabs(nz) * double(e[2])) + std::fabs(nx) * double(e[0]);
-        const double d = ((double(c[1]) * ny + double(c[2]) * nz) + double(c[0]) * nx) + w;
-        if (d + r < zero)
-        {
-            cpu.eax = 0;
-            return;
-        }
-        if (d - r < zero)
-            crossing = true;
-    }
-    cpu.eax = crossing ? 1 : 2;
+    cpu.eax = reg32(boxInView(rc::ld32(cpu.ecx), lo, hi));
 }
 
 void overlapNative(win32::WinApplication*, x86::CPU& cpu)

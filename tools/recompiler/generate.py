@@ -62,10 +62,11 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 
                     0x6997A0, 0x6B68D0, 0x7D7440, 0x7E6E00, 0x7E4B30,  # load_trace.cpp (diagnostic)
                     0x72E460, 0x46CEC0,  # frame_natives.cpp
                     0x727230, 0x55CFD0, 0x73EAE0,  # flush_offload.cpp
-                    0x87F970, 0x87F75D, 0x87F983, 0x57DBA0,  # movies.cpp (VP6 library calls, YUV to RGB)
+                    0x87F970, 0x87F75D, 0x87F983, 0x57DBA0, 0x57DFF0,  # movies.cpp (VP6 library calls, YUV to RGB)
                     0x8D3750,  # movies.cpp: EA's memcpy (the movie decoder's plane rows)
                     0x583D70, 0x5B0920, 0x600C90, 0x5CDBF0, 0x5C3880,
-                    0x59A100]  # fe_prompts.cpp (console button prompts; 59a100: console keyboard accepts)
+                    0x59A100,  # fe_prompts.cpp (console button prompts; 59a100: console keyboard accepts)
+                    0x79FDB0, 0x79FA60]  # scenery_natives.cpp (scenery tree walk, one instance)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

@@ -237,6 +237,32 @@ void loadPack(win32::WinApplication* app, x86::CPU& cpu)
     pf::logInfo("button prompts: %s loaded (resource %08x)", PackPath, unsigned(file));
 }
 
+// The port has no network play (ws2_32 stubs): the game's "Cannot connect to EA Nation" texts (English_Global.bin
+// hashes below; the main menu shows the '!' one after the profile loads) are rewritten in place to say so. Only a text
+// that still names EA Nation and is long enough is rewritten, so every language keeps working; the language data stays
+// loaded, so a text is checked again only every 256 front-end frames.
+void onlineTexts(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static const reg32 Hashes[] = { 0x8d824d60, 0xefe3756a, 0x820bc02e };
+    static const char Text[] = "Online play: coming soon.";
+    static unsigned s_frame = 0, s_logged = 0;
+    if (s_frame++ % 256)
+        return;
+    for (reg32 hash : Hashes)
+    {
+        const reg32 text = guestCall(app, cpu, LocalizedString, 0, {hash});
+        if (!text || !win32::MemMap::isGuestRange(text, 64))
+            continue;
+        char* p = &app->getMemory<char>(text);
+        const size_t length = strnlen(p, 64);
+        if (length < sizeof(Text) - 1 || length >= 64 || !strstr(p, "EA Nation"))
+            continue;
+        if (s_logged++ < 3)
+            pf::logInfo("fe: online text %08x \"%s\" now reads \"%s\"", unsigned(hash), p, Text);
+        memcpy(p, Text, sizeof(Text));
+    }
+}
+
 void worldMap(win32::WinApplication* app, x86::CPU& cpu)
 {
     const reg32 map = rc::ld32(WorldMap), pkg = map ? rc::ld32(map + 0xc) : 0, fe = rc::ld32(FeInstance);
@@ -325,6 +351,7 @@ void sub_600c90(win32::WinApplication* app, x86::CPU& cpu)
         if (s_packLoaded)
             worldMap(app, cpu);
     }
+    onlineTexts(app, cpu);
     sub_600c90_guest(app, cpu);
 }
 

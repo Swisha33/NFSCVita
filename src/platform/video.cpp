@@ -21,7 +21,11 @@ namespace pf { namespace video
 namespace
 {
 
-const int Slots = 6;
+// Decoded pictures waiting for the game, on the newlib heap (30 MB). Six (UG2's count) took 8 MB for the 1280x720
+// attract movie (heap 24 -> 27.6 MB, run mv2_rel; with 4 MB more in use: std::bad_alloc, run mem_soak2); in a memory
+// block instead, the decode thread's stack no longer fit (run mem_soak3). The decoder needs 10-13 ms a picture and
+// the game takes one every 33 ms, so three are enough: 4 MB at 1280x720.
+const int Slots = 3;
 const uint32_t Megabyte = 1024 * 1024;
 const int RefFrames = 4;
 

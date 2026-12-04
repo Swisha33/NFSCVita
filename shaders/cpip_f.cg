@@ -1,0 +1,20 @@
+// Carbon IDI_RVMPIP_FX, technique pip (the boss's picture-in-picture inset): rgb from the inset's scene (MISCMAP1, a
+// 256x256 target), alpha from the opacity mask (OPACITYMAP) that rounds the inset off. The PC's ps_2_0 pass also runs
+// the scene through the LUT (VOLUMEMAP); without it the scene is shown as it is. Through the fixed-function stand-in
+// only stage 0 was drawn: the mask, a grey shape with no face.
+
+float4 main(
+    float2 vTex0 : TEXCOORD0,
+    uniform sampler2D uTex0,          // the scene
+    uniform sampler2D uTex1,          // the mask
+    uniform float4 uAlphaTest,
+    uniform float4 uDebug) : COLOR
+{
+    float4 c = tex2D(uTex0, vTex0);
+    c.a = tex2D(uTex1, vTex0).a;
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
+        discard;
+#endif
+    return c;
+}

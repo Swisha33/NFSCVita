@@ -8,6 +8,7 @@
 #include <platform/perf.h>
 #include <platform/texture.h>
 #include <platform/time.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <algorithm>
 #include <cstdio>
@@ -30,7 +31,7 @@
     X(cparticle_v) X(cparticle_f) X(cparticle_f_atest) \
     X(csky_v) X(csky_f) X(csky_f_atest) X(cucap_v) \
     X(cworldhl_v) X(cworldhl_f) X(cworldhl_f_atest) \
-    X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest)
+    X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest) X(cpip_f) X(cpip_f_atest)
 
 extern "C" {
 #define NFSU_DECLARE_SHADER(name) extern const unsigned char shader_##name[];
@@ -355,11 +356,31 @@ bool GpuHeap::addChunk(uint32_t minimum)
     }
     if (uid < 0 && (phycont || m_type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW))
     {
-        // Video memory is shared with the buffer heap's overflow above: main memory as the last resort.
-        size = wanted;
-        uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, &size, minimum);
-        if (uid >= 0)
-            logInfo("gxm: %s heap: video memory used up, chunk in main memory", m_name);
+        // Video memory is shared with the buffer heap's overflow above: main memory as the last resort, in chunks of
+        // at most 2 MB and never below a 6 MB floor, which render targets (driver memory from main memory, 0x805b0017
+        // for a video-memory block), the shader patcher and host allocations need (idea from the valentinorzusa fork;
+        // not reached in our runs so far: the heaps grew in video memory only, fx_high / fx_boss5).
+        static constexpr uint32_t UserFloor = 6u * 1024u * 1024u;
+        SceKernelFreeMemorySizeInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        const uint32_t freeUser = sceKernelGetFreeMemorySize(&info) >= 0 && info.size_user > 0
+                                ? uint32_t(info.size_user) : 0u;
+        const uint32_t least = alignUp(std::max<uint32_t>(minimum, 64u * 1024u), 4096u);
+        if (freeUser >= UserFloor + least)
+        {
+            size = std::min(std::max(minimum, std::min(wanted, 2u * 1024u * 1024u)), (freeUser - UserFloor) & ~4095u);
+            uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, &size, minimum);
+            if (uid >= 0)
+                logInfo("gxm: %s heap: video memory used up, +%u KB chunk in main memory (free user %u KB)", m_name,
+                        unsigned(size / 1024), unsigned(freeUser / 1024));
+        }
+        else if (!m_loggedUserFloor)
+        {
+            m_loggedUserFloor = true;
+            logInfo("gxm: %s heap: video memory used up, main memory at its %u KB floor (free user %u KB)", m_name,
+                    unsigned(UserFloor / 1024), unsigned(freeUser / 1024));
+        }
     }
     if (uid < 0)
         return false;
@@ -431,7 +452,7 @@ void* GpuHeap::take(Chunk* c, std::map<uint32_t, uint32_t>::iterator hole, uint3
 // size + alignment - 16 bytes always fits. The first-fit walk over every hole (std::map order) cost up to ~1 ms per
 // streaming frame with a fragmented heap (run 392); it stays as the fallback for holes that fit only by their
 // alignment.
-void* GpuHeap::allocate(uint32_t size, uint32_t alignment)
+void* GpuHeap::allocate(uint32_t size, uint32_t alignment, bool grow)
 {
     size = alignUp(size ? size : 1, 16);
     const uint32_t need = size + (alignment > 16 ? alignment - 16 : 0);
@@ -455,7 +476,7 @@ void* GpuHeap::allocate(uint32_t size, uint32_t alignment)
                     return take(c, it, start, size);
             }
         }
-        if (attempt == 0 && !addChunk(size + alignment))
+        if (attempt == 0 && (!grow || !addChunk(size + alignment)))
             return nullptr;
     }
     return nullptr;
@@ -488,19 +509,45 @@ void GpuHeap::free(void* pointer)
         }
     }
     c->addHole(start, size);
-    // An empty chunk goes back to the system (but the first one stays): the heaps grew in load peaks and kept that
-    // memory for good, and a later render target found no main memory left (run 266, career start: GXM out of
-    // memory after a fifth gxm_buffers chunk).
-    if (size == c->size && c != m_chunks.front())
+}
+
+// An empty chunk goes back to the system (but the first one stays): the heaps grew in load peaks and kept that
+// memory for good, and a later render target found no main memory left (run 266, career start: GXM out of memory
+// after a fifth gxm_buffers chunk). Only after it stayed empty for KeepEmptyUs: given back at once, the next load
+// grew the heap again within the same second (car select with the deferred-release drains: a 16 MB texture chunk
+// and an 8 MB buffer chunk freed and mapped again every few seconds, run cselb_fix).
+void GpuHeap::trimEmpty(uint64_t nowUs, bool all)
+{
+    for (size_t i = 1; i < m_chunks.size();)
     {
-        m_chunks.erase(std::find(m_chunks.begin(), m_chunks.end(), c));
-        sceGxmUnmapMemory(c->base);
-        sceKernelFreeMemBlock(c->uid);
-        m_totalBytes -= c->size;
-        logInfo("gxm: %s heap -%u KB, %u of %u KB in use", m_name, c->size / 1024, m_usedBytes / 1024,
-                m_totalBytes / 1024);
-        delete c;
+        Chunk* c = m_chunks[i];
+        if (!c->empty())
+            c->emptySince = 0;
+        else if (all)
+        {
+            release(c);
+            continue;
+        }
+        else if (c->emptySince == 0)
+            c->emptySince = nowUs ? nowUs : 1;
+        else if (nowUs - c->emptySince >= KeepEmptyUs)
+        {
+            release(c);
+            continue;
+        }
+        ++i;
     }
+}
+
+void GpuHeap::release(Chunk* c)
+{
+    m_chunks.erase(std::find(m_chunks.begin(), m_chunks.end(), c));
+    sceGxmUnmapMemory(c->base);
+    sceKernelFreeMemBlock(c->uid);
+    m_totalBytes -= c->size;
+    logInfo("gxm: %s heap -%u KB, %u of %u KB in use", m_name, c->size / 1024, m_usedBytes / 1024,
+            m_totalBytes / 1024);
+    delete c;
 }
 
 // ---- Initialisation ------------------------------------------------------------------------------------------------
@@ -714,6 +761,11 @@ render::Frame* FrameRenderer::beginFrame(uint32_t width, uint32_t height)
     }
     completedFrame();
     freePending();
+    {
+        const uint64_t nowUs = sceKernelGetProcessTimeWide();
+        m_textureHeap->trimEmpty(nowUs);
+        m_bufferHeap->trimEmpty(nowUs);
+    }
 
     // Back buffers of another size than the display are drawn offscreen and scaled when shown.
     const bool direct = width == 960 && height == 544;
@@ -830,9 +882,29 @@ void* FrameRenderer::allocateTexture(uint32_t bytes, uint32_t alignment)
     return allocateFrom(m_textureHeap, bytes, alignment);
 }
 
+// A hole first; then the released resources the GPU is done with, before the heap grows (a new chunk is never given
+// back, so growing while finished releases wait for the next frame's freePending only raised the high-water mark;
+// idea from the valentinorzusa fork); then growth; then waiting for the GPU.
 void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignment)
 {
-    void* p = heap->allocate(bytes, alignment);
+    void* p = heap->allocate(bytes, alignment, false);
+    if (p)
+        return p;
+    if (!m_pending.empty())
+    {
+        completedFrame();
+        freePending();
+        p = heap->allocate(bytes, alignment, false);
+        if (p)
+        {
+            static uint32_t s_reused = 0;
+            if (++s_reused <= 4 || s_reused % 256 == 0)
+                logInfo("gxm: %u KB placed in released memory instead of growing (%u times)", bytes / 1024,
+                        unsigned(s_reused));
+            return p;
+        }
+    }
+    p = heap->allocate(bytes, alignment);
     if (p)
         return p;
     if (!m_pending.empty())
@@ -854,6 +926,12 @@ void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignm
             return p;
         }
     }
+    // Empty chunks kept for reuse (trimEmpty) go back at once, so the heap can grow into their memory.
+    m_textureHeap->trimEmpty(0, true);
+    m_bufferHeap->trimEmpty(0, true);
+    p = heap->allocate(bytes, alignment);
+    if (p)
+        return p;
     heap->failed(bytes);
     return nullptr;
 }
@@ -865,6 +943,15 @@ void FrameRenderer::appendHostUse(std::string& line) const
              unsigned(m_vertexCache.size()), unsigned(m_fragmentCache.size()), unsigned(m_targets.size()),
              unsigned(m_pending.size()));
     line += text;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) >= 0)
+    {
+        snprintf(text, sizeof(text), " free_user_kb %d free_cdram_kb %d free_phycont_kb %d", info.size_user / 1024,
+                 info.size_cdram / 1024, info.size_phycont / 1024);
+        line += text;
+    }
     m_textureHeap->appendHostUse(line, "tex");
     m_bufferHeap->appendHostUse(line, "buf");
 }
@@ -1208,7 +1295,7 @@ SceGxmRenderTarget* FrameRenderer::renderTarget(uint32_t width, uint32_t height)
     params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     params.driverMemBlock = -1;
     SceGxmRenderTarget* target = nullptr;
-    const int result = sceGxmCreateRenderTarget(&params, &target);
+    int result = sceGxmCreateRenderTarget(&params, &target);
     if (result < 0)
     {
         SceKernelFreeMemorySizeInfo info;
@@ -1217,6 +1304,17 @@ SceGxmRenderTarget* FrameRenderer::renderTarget(uint32_t width, uint32_t height)
         if (sceKernelGetFreeMemorySize(&info) >= 0)
             logInfo("gxm: render target failed with free user %d KB, cdram %d KB, phycont %d KB",
                     info.size_user / 1024, info.size_cdram / 1024, info.size_phycont / 1024);
+        // The driver's memory for the target comes from main memory, the first to run out (runs 266/267, the High
+        // preset: a 256x256 target failed with out of memory, free user -2 MB with 7-23 MB of video memory left). A
+        // block of video memory is refused (SCE_GXM_ERROR_DRIVER, fork-review run fx_tick), so fewer scenes per frame:
+        // a smaller block, and a frame with more scenes into the target waits for the GPU instead of the game ending.
+        for (uint8_t scenes = 4; result == int(SCE_GXM_ERROR_OUT_OF_MEMORY) && scenes >= 1; scenes /= 2)
+        {
+            params.scenesPerFrame = scenes;
+            result = sceGxmCreateRenderTarget(&params, &target);
+            logInfo("gxm: render target %ux%u with %u scenes per frame: 0x%08x", width, height, unsigned(scenes),
+                    unsigned(result));
+        }
     }
     if (result < 0)
         fatal("sceGxmCreateRenderTarget(%ux%u) failed: 0x%08x", width, height, result);

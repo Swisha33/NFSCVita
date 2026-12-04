@@ -299,9 +299,12 @@ static int watchdogRun(void* argument)
         {
             // The host (newlib) heap too: issue #5 died with it full (26 MB in use) after 30-40 minutes.
             const struct mallinfo host = mallinfo();
-            pf::logInfo("stall: watchdog alive, last frame %u ms ago, %d guest files open (%d parked), host heap %u KB "
-                        "in use", unsigned(idle / 1000), File::openCount(), File::parkedCount(),
-                        unsigned(host.uordblks / 1024));
+            unsigned reopens = 0;
+            unsigned long long reopenUs = 0;
+            File::reopenStats(reopens, reopenUs);
+            pf::logInfo("stall: watchdog alive, last frame %u ms ago, %d guest files open (%d parked, %u reopened in "
+                        "%llu ms), host heap %u KB in use", unsigned(idle / 1000), File::openCount(),
+                        File::parkedCount(), reopens, reopenUs / 1000, unsigned(host.uordblks / 1024));
         }
         if (tick % 15 == 0 && !s_hostReports.empty())
             logHostReports();

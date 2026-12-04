@@ -88,7 +88,7 @@ const Setting s_table[] =
     ENUM("text_entry", Controls, 0, "vita|console", "Typing names (profile, ghost): vita opens the Vita's keyboard; console the game's own on-screen keyboard from the console versions (d-pad or stick to move, Cross types, Circle deletes or, on an empty field, cancels, Start accepts).", 0),
     BOOL("front_touch", Controls, 1, "Front touch screen inputs; off ignores it (the zones below).", 0),
     BOOL("rear_touch", Controls, 1, "Rear touch panel inputs; off ignores it (the zones below).", 0),
-    INT("front_touch_dead_border", Controls, 0, 0, 40, 1, "Touch screen: a border this wide (percent of the screen) along its edges presses no touch zone, for fingers resting there. The menu cursor still reaches the edges.", 0),
+    INT("front_touch_dead_border", Controls, 5, 0, 40, 1, "Touch screen: a border this wide (percent of the screen) along its edges presses no touch zone, for fingers resting there. The menu cursor still reaches the edges.", 0),
     INT("front_touch_dead_middle", Controls, 0, 0, 40, 1, "Touch screen: a strip this wide (percent) down the middle, between the left and right half, presses neither.", 0),
     INT("rear_touch_dead_border", Controls, 0, 0, 40, 1, "Rear touch: a border this wide (percent of the panel) along its edges presses no corner, for the fingers holding the Vita.", 0),
     INT("rear_touch_dead_middle", Controls, 0, 0, 40, 1, "Rear touch: strips this wide (percent) across the middle, between the four corners, press none.", 0),

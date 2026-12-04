@@ -26,6 +26,7 @@
 #include <lib/winapp.h>
 #include <platform/config.h>
 #include <platform/cores.h>
+#include <platform/jobs.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
@@ -54,6 +55,8 @@ void sub_87f970_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_87f75d_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_87f983_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_57dba0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_57dff0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_57dee0(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace
 {
@@ -299,6 +302,97 @@ const Linear& linearTables(const int16_t* ty, const int16_t* tu, const int16_t* 
     return s_linear;
 }
 
+// One row of 0x0057dba0: steps pixel pairs, B G R A bytes each: saturate(TY[y] + TU[u] + TV[v]) per channel in
+// 16-bit wrapping arithmetic (paddw, packuswb). Reads only the tables and the planes; linearTables must have run
+// once on the game thread before rows run on the job workers.
+void convertRow(const uint8_t* y, const uint8_t* u, const uint8_t* v, uint8_t* dst, uint32_t steps)
+{
+    const uint8_t* g = win32::g_guestBase;
+    const int16_t* ty = reinterpret_cast<const int16_t*>(g + TableY);
+    const int16_t* tu = reinterpret_cast<const int16_t*>(g + TableU);
+    const int16_t* tv = reinterpret_cast<const int16_t*>(g + TableV);
+#if defined(__ARM_NEON)
+    // Runs movie_prof/movie_prof2 (sampler): the scalar loop took ~30 ms per 1024x512 frame on the game thread (58 %
+    // of it), table lookups in NEON still ~17 ms, so the movies ran at 10-25 fps. When the game's tables are linear
+    // (checked once), 8 pixels at a time with the fitted coefficients; the rest with the tables.
+    uint32_t s = 0;
+    const Linear& lin = linearTables(ty, tu, tv);
+    if (lin.ok)
+    {
+        for (; s + 4 <= steps; s += 4)
+        {
+            uint32_t uw, vw;
+            memcpy(&uw, u + s, 4);
+            memcpy(&vw, v + s, 4);
+            const uint8x8_t ud = vreinterpret_u8_u32(vdup_n_u32(uw));
+            const uint8x8_t vd = vreinterpret_u8_u32(vdup_n_u32(vw));
+            const int16x8_t Y = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y + 2 * s)));
+            const int16x8_t U = vreinterpretq_s16_u16(vmovl_u8(vzip_u8(ud, ud).val[0]));
+            const int16x8_t V = vreinterpretq_s16_u16(vmovl_u8(vzip_u8(vd, vd).val[0]));
+            uint8x8x4_t out;
+            for (int c = 0; c < 4; ++c)
+            {
+                int32x4_t lo = vdupq_n_s32(lin.bias[c]);
+                int32x4_t hi = lo;
+                lo = vmlal_n_s16(lo, vget_low_s16(Y), lin.ay[c]);
+                hi = vmlal_n_s16(hi, vget_high_s16(Y), lin.ay[c]);
+                lo = vmlal_n_s16(lo, vget_low_s16(U), lin.au[c]);
+                hi = vmlal_n_s16(hi, vget_high_s16(U), lin.au[c]);
+                lo = vmlal_n_s16(lo, vget_low_s16(V), lin.av[c]);
+                hi = vmlal_n_s16(hi, vget_high_s16(V), lin.av[c]);
+                out.val[c] = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(lo, Linear::Shift), vqrshrn_n_s32(hi, Linear::Shift)));
+            }
+            vst4_u8(dst + 8 * s, out);
+        }
+    }
+    // vadd_s16 wraps like paddw, vqmovun_s16 saturates like packuswb.
+    for (; s < steps; ++s)
+    {
+        const int16x4_t chroma = vadd_s16(vld1_s16(tu + 4 * u[s]), vld1_s16(tv + 4 * v[s]));
+        const int16x8_t luma = vcombine_s16(vld1_s16(ty + 4 * y[2 * s]), vld1_s16(ty + 4 * y[2 * s + 1]));
+        vst1_u8(dst + 8 * s, vqmovun_s16(vaddq_s16(luma, vcombine_s16(chroma, chroma))));
+    }
+#else
+    for (uint32_t s = 0; s < steps; ++s)
+    {
+        const int16_t* pu = tu + 4 * u[s];
+        const int16_t* pv = tv + 4 * v[s];
+        const int16_t* p0 = ty + 4 * y[2 * s];
+        const int16_t* p1 = ty + 4 * y[2 * s + 1];
+        for (int c = 0; c < 4; ++c)
+        {
+            const int16_t chroma = int16_t(uint16_t(pu[c]) + uint16_t(pv[c]));
+            const int16_t a = int16_t(uint16_t(p0[c]) + uint16_t(chroma));
+            const int16_t b = int16_t(uint16_t(p1[c]) + uint16_t(chroma));
+            dst[8 * s + c] = uint8_t(a < 0 ? 0 : a > 255 ? 255 : a);
+            dst[8 * s + 4 + c] = uint8_t(b < 0 ? 0 : b > 255 ? 255 : b);
+        }
+    }
+#endif
+}
+
+// A whole frame for 0x0057dff0 format 1, rows split over the job workers (the game thread waits in jobs::run, so
+// nothing else touches the locked movie texture meanwhile).
+struct FrameJob
+{
+    reg32 y, u, v, dst;
+    reg32 yPitch, uvPitch, dstPitch;
+    uint32_t steps;
+};
+
+void frameRows(void* context, int begin, int end, int)
+{
+    const FrameJob& f = *static_cast<const FrameJob*>(context);
+    const uint8_t* g = win32::g_guestBase;
+    for (int row = begin; row < end; ++row)
+    {
+        // The guest advances the chroma rows after each odd row: row r uses chroma row r / 2.
+        const reg32 uvRow = reg32(row / 2) * f.uvPitch;
+        convertRow(g + f.y + reg32(row) * f.yPitch, g + f.u + uvRow, g + f.v + uvRow,
+                   win32::g_guestBase + f.dst + reg32(row) * f.dstPitch, f.steps);
+    }
+}
+
 void decoderThread(win32::WinApplication* app, x86::CPU& cpu)
 {
     const reg32 player = rc::ld32(cpu.esp + 4);
@@ -492,87 +586,66 @@ void sub_8d3750(win32::WinApplication* app, x86::CPU& cpu)
     cpu.esp += 4;
 }
 
-// 0x0057dba0 (y, u, v, dst, end): two pixels per step, B G R A bytes each: saturate(TY[y] + TU[u] + TV[v]) per
-// channel in 16-bit wrapping arithmetic (paddw, packuswb). cdecl, no result.
+// 0x0057dba0 (y, u, v, dst, end): one row (convertRow) until dst reaches end exactly (8 bytes per step, as the
+// original's "cmp ebp, esi; jne"). cdecl, no result.
 void sub_57dba0(win32::WinApplication* app, x86::CPU& cpu)
 {
     RC_USE(app);
     const uint8_t* g = win32::g_guestBase;
-    const uint8_t* y = g + rc::ld32(cpu.esp + 4);
-    const uint8_t* u = g + rc::ld32(cpu.esp + 8);
-    const uint8_t* v = g + rc::ld32(cpu.esp + 12);
     const reg32 dstAddress = rc::ld32(cpu.esp + 16);
-    const reg32 endAddress = rc::ld32(cpu.esp + 20);
-    const int16_t* ty = reinterpret_cast<const int16_t*>(g + TableY);
-    const int16_t* tu = reinterpret_cast<const int16_t*>(g + TableU);
-    const int16_t* tv = reinterpret_cast<const int16_t*>(g + TableV);
-    uint8_t* dst = win32::g_guestBase + dstAddress;
-    // The loop runs until dst reaches end exactly (8 bytes per step), as the original's "cmp ebp, esi; jne".
-    const uint32_t steps = (endAddress - dstAddress) / 8;
-#if defined(__ARM_NEON)
-    // Runs movie_prof/movie_prof2 (sampler): the scalar loop took ~30 ms per 1024x512 frame on the game thread (58 %
-    // of it), table lookups in NEON still ~17 ms, so the movies ran at 10-25 fps. When the game's tables are linear
-    // (checked once), 8 pixels at a time with the fitted coefficients; the rest with the tables.
-    uint32_t s = 0;
-    const Linear& lin = linearTables(ty, tu, tv);
-    if (lin.ok)
-    {
-        for (; s + 4 <= steps; s += 4)
-        {
-            uint32_t uw, vw;
-            memcpy(&uw, u + s, 4);
-            memcpy(&vw, v + s, 4);
-            const uint8x8_t ud = vreinterpret_u8_u32(vdup_n_u32(uw));
-            const uint8x8_t vd = vreinterpret_u8_u32(vdup_n_u32(vw));
-            const int16x8_t Y = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y + 2 * s)));
-            const int16x8_t U = vreinterpretq_s16_u16(vmovl_u8(vzip_u8(ud, ud).val[0]));
-            const int16x8_t V = vreinterpretq_s16_u16(vmovl_u8(vzip_u8(vd, vd).val[0]));
-            uint8x8x4_t out;
-            for (int c = 0; c < 4; ++c)
-            {
-                int32x4_t lo = vdupq_n_s32(lin.bias[c]);
-                int32x4_t hi = lo;
-                lo = vmlal_n_s16(lo, vget_low_s16(Y), lin.ay[c]);
-                hi = vmlal_n_s16(hi, vget_high_s16(Y), lin.ay[c]);
-                lo = vmlal_n_s16(lo, vget_low_s16(U), lin.au[c]);
-                hi = vmlal_n_s16(hi, vget_high_s16(U), lin.au[c]);
-                lo = vmlal_n_s16(lo, vget_low_s16(V), lin.av[c]);
-                hi = vmlal_n_s16(hi, vget_high_s16(V), lin.av[c]);
-                out.val[c] = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(lo, Linear::Shift), vqrshrn_n_s32(hi, Linear::Shift)));
-            }
-            vst4_u8(dst + 8 * s, out);
-        }
-    }
-    // vadd_s16 wraps like paddw, vqmovun_s16 saturates like packuswb.
-    for (; s < steps; ++s)
-    {
-        const int16x4_t chroma = vadd_s16(vld1_s16(tu + 4 * u[s]), vld1_s16(tv + 4 * v[s]));
-        const int16x8_t luma = vcombine_s16(vld1_s16(ty + 4 * y[2 * s]), vld1_s16(ty + 4 * y[2 * s + 1]));
-        vst1_u8(dst + 8 * s, vqmovun_s16(vaddq_s16(luma, vcombine_s16(chroma, chroma))));
-    }
-#else
-    for (uint32_t s = 0; s < steps; ++s)
-    {
-        const int16_t* pu = tu + 4 * u[s];
-        const int16_t* pv = tv + 4 * v[s];
-        const int16_t* p0 = ty + 4 * y[2 * s];
-        const int16_t* p1 = ty + 4 * y[2 * s + 1];
-        for (int c = 0; c < 4; ++c)
-        {
-            const int16_t chroma = int16_t(uint16_t(pu[c]) + uint16_t(pv[c]));
-            const int16_t a = int16_t(uint16_t(p0[c]) + uint16_t(chroma));
-            const int16_t b = int16_t(uint16_t(p1[c]) + uint16_t(chroma));
-            dst[8 * s + c] = uint8_t(a < 0 ? 0 : a > 255 ? 255 : a);
-            dst[8 * s + 4 + c] = uint8_t(b < 0 ? 0 : b > 255 ? 255 : b);
-        }
-    }
-#endif
+    const uint32_t steps = (rc::ld32(cpu.esp + 20) - dstAddress) / 8;
+    linearTables(reinterpret_cast<const int16_t*>(g + TableY), reinterpret_cast<const int16_t*>(g + TableU),
+                 reinterpret_cast<const int16_t*>(g + TableV));
+    convertRow(g + rc::ld32(cpu.esp + 4), g + rc::ld32(cpu.esp + 8), g + rc::ld32(cpu.esp + 12),
+               win32::g_guestBase + dstAddress, steps);
     // Scratch registers as the original leaves them (ebx, esi, edi, ebp it restores): ecx and edx advanced past
     // the last Y and U bytes, eax cleared by the last "xor eax, eax". The callers reload them before use.
     cpu.ecx = rc::ld32(cpu.esp + 4) + 2 * steps;
     cpu.edx = rc::ld32(cpu.esp + 8) + steps;
     cpu.eax = 0;
     cpu.esp += 4;
+}
+
+// 0x0057dff0 (y, u, v, yPitch, width, rows, dst, dstPitch, format; cdecl, 0 or an error code): the movie frame to
+// the locked texture. Format 1 (the only one Carbon uses, from 0055ad76) is native when the destination is 8-byte
+// aligned: the rows of 0x0057dba0 run on the job workers. Its loop: Y by yPitch per row, chroma by yPitch / 2 after
+// each odd row, dst by dstPitch, (width & ~1) * 4 bytes per row; 0057dee0 (edx = 0) first puts the tables in B G R
+// order. Run movie_prof2: ~10 ms per 1024x512 frame on the game thread (the movies showed 13-15 fps). Setting
+// movie_rows_native=off keeps the translated loop. Anything else (other formats, odd sizes) runs translated.
+void sub_57dff0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyBool s_native;
+    const reg32 esp = cpu.esp;
+    auto arg = [&](int k) { return rc::ld32(esp + 4 * reg32(k)); };
+    const reg32 format = arg(9), yPitch = arg(4), width = arg(5), rows = arg(6), dst = arg(7), dstPitch = arg(8);
+    if (!s_native.get("movie_rows_native", true) || format != 1 || (yPitch & 1) || (dstPitch & 7) || (dst & 7)
+        || int32_t(width & ~1u) < 2 || int32_t(rows) < 1)
+        return sub_57dff0_guest(app, cpu);
+    if (rc::ld32(0x00a97bb0) != 0)
+    {
+        const reg32 ebx = cpu.ebx, esi = cpu.esi, edi = cpu.edi, ebp = cpu.ebp;
+        cpu.edx = 0;
+        cpu.esp = esp - 4;
+        sub_57dee0(app, cpu);
+        cpu.ebx = ebx; cpu.esi = esi; cpu.edi = edi; cpu.ebp = ebp;
+        cpu.esp = esp;
+    }
+    const uint8_t* g = win32::g_guestBase;
+    linearTables(reinterpret_cast<const int16_t*>(g + TableY), reinterpret_cast<const int16_t*>(g + TableU),
+                 reinterpret_cast<const int16_t*>(g + TableV));
+    FrameJob f;
+    f.y = arg(1);
+    f.u = arg(2);
+    f.v = arg(3);
+    f.dst = dst;
+    f.yPitch = yPitch;
+    f.uvPitch = yPitch >> 1;
+    f.dstPitch = dstPitch;
+    f.steps = (width & ~1u) * 4 / 8;
+    pf::jobs::run(int(rows), 16, &frameRows, &f);
+    cpu.mmx.init();     // emms
+    cpu.eax = 0;
+    cpu.esp = esp + 4;
 }
 
 }

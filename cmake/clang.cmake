@@ -6,6 +6,8 @@
 #   NFSU_PGO_LIST=<file>   with NFSU_PGO_GENERATE: instrument only the functions and sources the file selects
 #                          (clang's -fprofile-list format); empty: everything
 #   NFSU_PGO_USE=<file>    optimise with an indexed profile (llvm-profdata merge)
+#   NFSU_SYMBOL_ORDER=<file> lld --symbol-ordering-file: hot functions placed together (idea from the valentinorzusa
+#                          fork; tools/symbol_order.py writes one from a sampler run)
 
 option(NFSU_LTO "ThinLTO (clang)" ON)
 set(NFSU_PGO_LIST "" CACHE FILEPATH "Functions and sources to instrument (-fprofile-list); empty: everything")
@@ -14,6 +16,10 @@ include(cmake/vita-lld.cmake)
 nfsu_lld_script(NFSU_LLD_SCRIPT)
 
 set(NFSU_CLANG_LINK_FLAGS "-Wl,-T,${NFSU_LLD_SCRIPT}")
+set(NFSU_SYMBOL_ORDER "" CACHE FILEPATH "lld --symbol-ordering-file; empty: none")
+if(NFSU_SYMBOL_ORDER)
+  list(APPEND NFSU_CLANG_LINK_FLAGS "-Wl,--symbol-ordering-file=${NFSU_SYMBOL_ORDER}" -Wl,--no-warn-symbol-ordering)
+endif()
 
 # Generated code: warnings off.
 set(NFSU_CLANG_GAME_FLAGS -Wno-unused-but-set-variable -Wno-unused-function -Wno-parentheses-equality -Wno-self-assign)

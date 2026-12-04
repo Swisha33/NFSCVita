@@ -12,6 +12,9 @@ namespace pf { namespace gxm {
 
 // Test bot: write the next displayed frame to ux0:data/NFSCVITA/shot_<frame>.bmp (gxm_device.cpp).
 void requestScreenshot();
+// Frees one file descriptor (the game's file layer parks an idle file): in a race the game can hold all of them and
+// a screenshot file would not open (fork-review run fx_boss4). False: none could be freed.
+void setDescriptorRelief(bool (*relief)());
 
 enum
 {
@@ -67,6 +70,8 @@ public:
     void usePrograms(const char* path);
     // Appends " name count" pairs of host (newlib) heap users: program caches, heap bookkeeping, pending frees.
     void appendHostUse(std::string& line);
+    // Bytes in use and reserved in the GPU texture and buffer heaps together (0 before init).
+    void gpuHeapBytes(uint32_t& used, uint32_t& total);
     bool busy(const render::Resource& resource) { return resource.lastUse > completedFrame(); }
 
     // Null when out of memory. Target textures are rendered to and sampled; the others are written by

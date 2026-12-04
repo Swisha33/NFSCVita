@@ -284,6 +284,45 @@ static bool inDeadArea(const TouchDead& dead, float x, float y, float splitX, fl
     const float half = dead.middle * 0.5f;
     return std::fabs(x - splitX) < half || (splitY >= 0.0f && std::fabs(y - splitY) < half);
 }
+// The front halves as buttons, debounced (reddit report on 0.4.0: the camera kept switching between first and third
+// person; the right half is "camera" while driving). A palm or thumb edge on the glass, or a wet screen, comes and
+// goes from sample to sample, and every new contact was a new press. Now a half is pressed once a finger has been in
+// it for FrontPressUs and released once no finger has been in it for FrontReleaseUs.
+static const uint64_t FrontPressUs = 60000, FrontReleaseUs = 150000;
+
+static uint32_t debounceFront(uint32_t touched)
+{
+    struct Half
+    {
+        uint32_t input;
+        uint64_t since;      // first sample of the current contact, 0: none
+        uint64_t lastSeen;
+        bool down;
+    };
+    static Half halves[2] = { { bit(FrontLeft), 0, 0, false }, { bit(FrontRight), 0, 0, false } };
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    uint32_t out = 0;
+    for (Half& h : halves)
+    {
+        if (touched & h.input)
+        {
+            if (!h.since)
+                h.since = now;
+            h.lastSeen = now;
+            if (now - h.since >= FrontPressUs)
+                h.down = true;
+        }
+        else if (now - h.lastSeen >= FrontReleaseUs)
+        {
+            h.down = false;
+            h.since = 0;
+        }
+        if (h.down)
+            out |= h.input;
+    }
+    return out;
+}
+
 static bool s_frontPointer = true;   // touch_front_menu=cursor: the first finger is the menu pointer
 // The rear panel's active area for the pointer, as sceTouchGetPanelInfo reported it (run 342; the call itself is left
 // out: with it the rear panel stopped reporting touches). The assumed 108..997 left the bottom border out of reach.
@@ -296,9 +335,9 @@ static void initTouch()
     s_rearTouch = pf::Config::getBool("rear_touch", true);
     s_frontTouch = pf::Config::getBool("front_touch", true);
     s_frontPointer = std::string(pf::Config::getString("touch_front_menu", "cursor")) != "off";
-    const auto percent = [](const char* key) { return float(std::min(std::max(pf::Config::getInt(key, 0), 0), 40)) / 100.0f; };
-    s_frontDead = { percent("front_touch_dead_border"), percent("front_touch_dead_middle") };
-    s_rearDead = { percent("rear_touch_dead_border"), percent("rear_touch_dead_middle") };
+    const auto percent = [](const char* key, int fallback) { return float(std::min(std::max(pf::Config::getInt(key, fallback), 0), 40)) / 100.0f; };
+    s_frontDead = { percent("front_touch_dead_border", 5), percent("front_touch_dead_middle", 0) };
+    s_rearDead = { percent("rear_touch_dead_border", 0), percent("rear_touch_dead_middle", 0) };
     if (s_rearTouch)
         sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
     if (s_frontTouch)
@@ -365,9 +404,11 @@ PadSample readPad()
     memset(&front, 0, sizeof(front));
     if (s_frontTouch && sceTouchPeek(SCE_TOUCH_PORT_FRONT, &front, 1) >= 0)
     {
+        uint32_t touched = 0;
         for (SceUInt32 i = 0; i < front.reportNum && i < SCE_TOUCH_MAX_REPORT; ++i)
             if (!inDeadArea(s_frontDead, float(front.report[i].x) / 1919.0f, float(front.report[i].y) / 1087.0f, 960.0f / 1919.0f, -1.0f))
-                sample.inputs |= bit(front.report[i].x >= 960 ? FrontRight : FrontLeft);
+                touched |= bit(front.report[i].x >= 960 ? FrontRight : FrontLeft);
+        sample.inputs |= debounceFront(touched);
         if (front.reportNum > 0 && s_frontPointer)
         {
             sample.frontTouch = true;

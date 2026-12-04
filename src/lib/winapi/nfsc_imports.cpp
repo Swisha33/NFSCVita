@@ -18,6 +18,8 @@
 #include <psp2/kernel/processmgr.h>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <sys/time.h>
 #include <map>
 
 namespace win32
@@ -204,9 +206,29 @@ BOOL SetWaitableTimer(WinApplication* app, x86::CPU& cpu, HANDLE hTimer, const x
     return 1;
 }
 
+// UTC, from the same clock as GetSystemTimeAsFileTime (gettimeofday). EA's 100 Hz timer (started by 0x7328c0 ->
+// 0x88cd19) sets its first deadline from GetSystemTime -> SystemTimeToFileTime + the period, and SetWaitableTimer
+// compares absolute deadlines with GetSystemTimeAsFileTime: local time here put the first tick hours away east of
+// UTC (the timer never fired, tick timeouts never expired) and made it race to catch up west of UTC.
 void GetSystemTime(WinApplication* app, x86::CPU& cpu, LPSYSTEMTIME lpSystemTime)
 {
-    GetLocalTime(app, cpu, lpSystemTime);
+    RC_USE(app);
+    RC_USE(cpu);
+    if (!lpSystemTime)
+        return;
+    struct timeval now;
+    gettimeofday(&now, nullptr);
+    const time_t seconds = now.tv_sec;
+    struct tm utc;
+    gmtime_r(&seconds, &utc);
+    lpSystemTime->wYear = WORD(utc.tm_year + 1900);
+    lpSystemTime->wMonth = WORD(utc.tm_mon + 1);
+    lpSystemTime->wDayOfWeek = WORD(utc.tm_wday);
+    lpSystemTime->wDay = WORD(utc.tm_mday);
+    lpSystemTime->wHour = WORD(utc.tm_hour);
+    lpSystemTime->wMinute = WORD(utc.tm_min);
+    lpSystemTime->wSecond = WORD(utc.tm_sec);
+    lpSystemTime->wMilliseconds = WORD(now.tv_usec / 1000);
 }
 
 BOOL SystemTimeToFileTime(WinApplication* app, x86::CPU& cpu, const SYSTEMTIME* st, LPFILETIME lpFileTime)

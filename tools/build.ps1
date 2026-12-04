@@ -1,4 +1,4 @@
-# One-step build of the VPK: finds the game, regenerates the recompiled code when needed, configures and builds.
+﻿# One-step build of the VPK: finds the game, regenerates the recompiled code when needed, configures and builds.
 # Usage: tools/build.ps1 [-Game <the game folder>] [-Config Release|Debug] [-Clean] [-Reconfigure] [-Jobs N]
 #                        [-Regenerate] [-Compiler clang|gcc] [-NoLto] [-PgoGenerate [-PgoList <file>]]
 #                        [-PgoUse <profile>[,<profile>...]] [-NoPgo] [-FlagAudit]
@@ -25,12 +25,14 @@ param(
     [string]$PgoList,
     [string[]]$PgoUse,
     [switch]$NoPgo,
-    [int]$HotCallsite = 0
+    [int]$HotCallsite = 0,
+    [string]$SymbolOrder
 )
 if ($NoPgo -and $PgoUse) { throw '-NoPgo and -PgoUse exclude each other' }
 if ($NoLto -and $Compiler -ne 'clang') { throw '-NoLto needs -Compiler clang' }
 if ($PgoList -and -not ($PgoGenerate -and $Compiler -eq 'clang')) { throw '-PgoList needs -Compiler clang -PgoGenerate' }
 if ($PgoList) { $PgoList = (Resolve-Path $PgoList).Path -replace '\\', '/' }
+if ($SymbolOrder) { $SymbolOrder = (Resolve-Path $SymbolOrder).Path -replace '\\', '/' }
 if ($PgoGenerate -and $PgoUse) { throw '-PgoGenerate and -PgoUse exclude each other' }
 if ($PgoUse -and $Compiler -eq 'clang' -and $PgoUse.Count -ne 1) { throw '-PgoUse with clang takes one merged .profdata' }
 $PgoUse = @($PgoUse | Where-Object { $_ } | ForEach-Object { (Resolve-Path $_).Path -replace '\\', '/' })
@@ -117,10 +119,10 @@ $compilerOptions = @("-DNFSU_COMPILER=$Compiler", "-DNFSU_PGO_GENERATE=$(if ($Pg
                      "-DNFSU_PGO_USE=$($PgoUse -join ';')")
 if ($Compiler -eq 'clang') {
     $compilerOptions += "-DNFSU_LTO=$(if ($NoLto) { 'OFF' } else { 'ON' })", "-DNFSU_PGO_LIST=$PgoList",
-                        "-DNFSU_HOT_CALLSITE=$HotCallsite"
+                        "-DNFSU_HOT_CALLSITE=$HotCallsite", "-DNFSU_SYMBOL_ORDER=$SymbolOrder"
     if (-not $env:NFSU_LLVM) { Write-Host 'NFSU_LLVM not set: clang from PATH' }
 }
-$stampLines = $compilerOptions + @(@($PgoUse) + @($PgoList) | Where-Object { $_ } |
+$stampLines = $compilerOptions + @(@($PgoUse) + @($PgoList) + @($SymbolOrder) | Where-Object { $_ } |
                                    ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash })
 $optionsFile = Join-Path $build 'build-options.txt'
 $previous = if (Test-Path $optionsFile) { (Get-Content $optionsFile -Raw).Trim() } else { '' }
