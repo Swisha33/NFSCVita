@@ -43,6 +43,18 @@ career, saves) is the game's own.
 code recompiled from the game's executable, but none of its data: the game reads that from your copy on the memory
 card.
 
+## Screenshots
+
+Taken on a PS Vita (960x544).
+
+| | |
+|---|---|
+| ![A race entering Historic Chinatown](assets/screenshots/race-chinatown.png) | ![High preset: the car beside a neon-lit building](assets/screenshots/high-preset-neon.png) |
+| ![High preset: cornering under streetlights](assets/screenshots/high-preset-turn.png) | ![Headlights at night](assets/screenshots/headlights-front.png) |
+| ![Main menu with PlayStation button prompts](assets/screenshots/main-menu.png) | ![Console on-screen keyboard (text_entry=console)](assets/screenshots/console-keyboard.png) |
+
+Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only to show the port running.
+
 ## Requirements
 
 - Need for Speed Carbon for PC, **version 1.4**, installed (your own copy). The port is built against one exact
