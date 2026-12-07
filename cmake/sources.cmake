@@ -111,6 +111,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/bankcode.cpp
   src/nfsc/chunk_unload.cpp
   src/nfsc/fe_prompts.cpp
+  src/nfsc/online.cpp
   src/nfsc/load_trace.cpp
   src/nfsc/movies.cpp
   src/nfsc/vp6native.cpp

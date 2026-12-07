@@ -3,3 +3,6 @@
 *.png binary
 *.gxp binary
 *.bin binary
+# The recompiler is hashed byte for byte by tools/build.ps1 (generator stamp): LF in every checkout and worktree,
+# so a different line ending never triggers a full regeneration.
+tools/recompiler/** text eol=lf

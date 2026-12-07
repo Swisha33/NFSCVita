@@ -37,6 +37,8 @@ public:
     static bool setHandle(x86::reg32 handle);
     // False if no event has the handle.
     static bool isHandleSet(x86::reg32 handle);
+    // True if a waitable object has the handle.
+    static bool exists(x86::reg32 handle);
     // Sets an object that is not reachable by handle (the end of a thread).
     void set();
     // ReleaseSemaphore: false if the handle is not a semaphore or the count would pass the maximum.

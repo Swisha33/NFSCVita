@@ -1,5 +1,55 @@
 # Release notes
 
+## v0.6.0 — Online (pre-release)
+
+**Online play is back.** EA shut Carbon's servers down long ago; the port now connects to
+[Warehouse](https://warehouse.games), a community server that stands in for EA's. Log in, create or join a game,
+chat in the lobby and race other players, PC players included. Install the new `NFSCVita.vpk` over the old one with
+VitaShell; your game files, saves and settings stay.
+
+**Required plugins:** [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (the fourth CPU core) and
+[PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz, as before.
+
+### How to play online
+1. Make an account on [warehouse.games](https://warehouse.games) (Profile page). The in-game name and password you
+   set there are what the game asks for; they are separate from the website login.
+2. Connect the Vita to Wi-Fi, start the game and choose **Quick Match** or **Custom Match** in the main menu.
+3. The first time, the game asks for your CD key: type the key of your own Carbon PC copy.
+4. Log in with your Warehouse in-game name and password. The game's own "auto login" option remembers them.
+
+`online=off` in `nfscvita.cfg` keeps the port offline (the online dialogs then say "Online play: coming soon.").
+Warehouse is run by its community, not by EA or by this project: their rules apply, and the server can be down.
+
+### New
+- **Real networking.** The port's Winsock was a set of stubs; it now runs on the Vita's own network stack (TCP,
+  UDP, name lookups, overlapped receives and event waits as the game's network code expects them).
+- **Warehouse server.** The game is pointed at Warehouse the same way its PC client plugin does it, and the game's
+  own SSL code talks to the server unchanged.
+
+### Fixed
+- **The lobby chat box is shown.** It is a PC-only object in the game's menus (the consoles had no text chat), so
+  the console button prompts hid it along with the PC's key hints.
+- **About 48,000 error lines per online session are gone.** EA's online code leaves a lock it never entered
+  (harmless on Windows); the Vita reported each one in `nfscvita.log`.
+
+### Coming next
+I'm working on more performance and graphics improvements after this release: faster real races (they still run
+slower than free roam), the doubled sound, and the missing graphics effects such as depth of field.
+
+### Known issues
+- Real races with AI cars run slower than free roam (about 19-20 fps on Low in a Quick Race).
+- The sound can double (repeat a short piece) in busy races.
+- High preset with `racing_resolution=manual` at 1024x768 runs out of memory (the default 640x480 is fine).
+- Depth of field is not drawn.
+- A small mouse arrow (the PC's cursor) stays in the middle of the menus.
+- Online: tested on one Vita on Warehouse (login, lobby, joining and playing a game). Please report problems with
+  `nfscvita.log` attached.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
+Unofficial, non-commercial fan port, not affiliated with or endorsed by Electronic Arts. Not affiliated with
+Warehouse either.
+
 ## v0.5.0 — Tune-Up (pre-release)
 
 Memory fixes, smoother movies, a steadier touch screen, and several fixes found by reviewing another fork's

@@ -102,6 +102,14 @@ bool Event::setHandle(x86::reg32 handle)
     return true;
 }
 
+bool Event::exists(x86::reg32 handle)
+{
+    s_lock->lock();
+    const bool found = s_handles.find(handle) != s_handles.end();
+    s_lock->unlock();
+    return found;
+}
+
 bool Event::isHandleSet(x86::reg32 handle)
 {
     pf::LwLockGuard guard(*s_lock);

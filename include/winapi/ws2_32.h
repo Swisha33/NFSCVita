@@ -6,12 +6,14 @@
 
 namespace win32 { class WinApplication; }
 
-// Winsock 2. The port is offline: WSAStartup reports the network subsystem as not ready, every socket call fails
-// with WSANOTINITIALISED, name lookups find nothing. Byte order helpers work.
+// Winsock 2 on the Vita's sceNet (src/lib/winapi/ws2_32.cpp). Setting online=off keeps the port offline.
 namespace win32 { namespace ws2_32
 {
 
 typedef x86::reg32 SOCKET;
+
+// A name lookup of a host ending in suffix (case-insensitive) resolves target instead.
+void addHostRedirect(const char* suffix, const char* target);
 
 int WSAStartup(WinApplication* app, x86::CPU& cpu, WORD wVersionRequested, x86::reg32 lpWSAData);
 int WSACleanup(WinApplication* app, x86::CPU& cpu);

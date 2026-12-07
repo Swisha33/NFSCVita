@@ -1235,6 +1235,21 @@ void LeaveCriticalSection(WinApplication* app, x86::CPU& cpu,
     RC_USE(cpu);
     // Keeps the execution lock: a thread that was waiting for the section takes the lock at its owner's next
     // release or preemption point.
+    // EA's online code leaves the section at 0x00b7f644 on both sides of its list updates (0082a4a7, 0082abc0,
+    // 00835940 call 0046d0d0, LeaveCriticalSection, where Enter was meant) and never enters it. Windows lets the
+    // counts go negative without harm; the host mutex refuses the unlock (0x80028186), so a section nobody entered is
+    // left alone.
+    if (reinterpret_cast<const uint32_t*>(lpCriticalSection)[2] == 0)
+    {
+        static bool s_logged = false;
+        if (!s_logged)
+        {
+            s_logged = true;
+            pf::logInfo("critsec: leave of 0x%08x without an enter ignored (logged once)",
+                        unsigned(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)));
+        }
+        return;
+    }
     critSecLeaving(lpCriticalSection);
     (*lpCriticalSection)->unlock();
 }
@@ -1882,6 +1897,17 @@ DWORD WaitForMultipleObjectsEx(WinApplication* app, x86::CPU& cpu,
     const x86::reg32 thread = threadField(app, cpu, teb::ThreadId);
     // A wait that is satisfied at once keeps the execution lock: no hand-off to another thread.
     DWORD result = DWORD(win32::Event::wait(cpu, lpHandles, nCount, bWaitAll != 0, 0, thread));
+    if (result == 0xffffffffu)
+    {
+        static int s_logged = 0;
+        if (s_logged++ < 12)
+            pf::logError("WaitFor*Object: failed wait (%u handles: 0x%x 0x%x 0x%x) esp %08x: %08x %08x %08x %08x %08x %08x",
+                         unsigned(nCount), lpHandles ? unsigned(lpHandles[0]) : 0u,
+                         lpHandles && nCount > 1 ? unsigned(lpHandles[1]) : 0u,
+                         lpHandles && nCount > 2 ? unsigned(lpHandles[2]) : 0u, unsigned(cpu.esp),
+                         unsigned(app->getMemory<x86::reg32>(cpu.esp)), unsigned(app->getMemory<x86::reg32>(cpu.esp + 4)), unsigned(app->getMemory<x86::reg32>(cpu.esp + 8)),
+                         unsigned(app->getMemory<x86::reg32>(cpu.esp + 12)), unsigned(app->getMemory<x86::reg32>(cpu.esp + 16)), unsigned(app->getMemory<x86::reg32>(cpu.esp + 20)));
+    }
     if (result != WAIT_TIMEOUT || dwMilliseconds == 0)
         return result;
     pf::perf::blocking(pf::perf::BlockWait);

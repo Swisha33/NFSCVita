@@ -26,10 +26,11 @@
 
 </div>
 
-> **Version 0.5.0, early pre-release.** The career (players have beaten the first boss and gone on), races, free roam
-> and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
+> **Version 0.6.0, pre-release: online play is back** on the [Warehouse](https://warehouse.games) community server
+> (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
+> free roam and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
 > Medium, 28 on High at 500 MHz); races with AI cars are slower (about 19-20 fps on Low in a Quick Race). There are
-> known issues. Expect bugs; save often.
+> known issues. Expect bugs; save often. Next up: more performance and graphics improvements.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -111,6 +112,19 @@ this repository). It downloads XtendedInput 1.22's Carbon pack, checks its SHA-2
 `XtendedInputButtons.tpk`; copy that to `ux0:data/NFSCVITA/GLOBAL/` (or give the script `-VitaIp <the Vita's IP>`
 with VitaShell's FTP server running). From the next start the menus show the console versions' prompts with
 PlayStation buttons (`button_prompts=console`).
+
+### Online play (optional)
+
+EA's servers for Carbon are long gone; the port connects to [Warehouse](https://warehouse.games), a community server
+that stands in for them (not run by EA or by this project). You need Wi-Fi and the CD key of your own Carbon PC copy.
+
+1. Make an account on [warehouse.games](https://warehouse.games) (Profile page). The in-game name and password set
+   there are what the game asks for; they are separate from the website login.
+2. Start the game and choose **Quick Match** or **Custom Match** in the main menu.
+3. The first time, type your CD key when the game asks for it.
+4. Log in with your Warehouse in-game name and password; the game's "auto login" option remembers them.
+
+Login, the lobby with its chat, creating and joining games work. `online=off` keeps the port offline.
 
 ## Controls
 
@@ -212,6 +226,7 @@ in its Options menu and are kept between starts.
 | `ug2_layout` | `on` (default), `off` | With `button_layout=game`: the Vita button layout above for a new profile, or the game's generic controller layout |
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
 | `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
+| `online` | `on` (default), `off` | Online play on the Warehouse server (see [Online play](#online-play-optional)); `off` keeps the port offline |
 | `console_log` | `off` (default), `on` | Also print the log to a debug console |
 
 ## Known issues
@@ -227,7 +242,7 @@ in its Options menu and are kept between starts.
 - `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing; keep the default `30` for smooth play.
 - The career has been played up to just after the first boss (Kenji); later parts are untested.
 - A small mouse arrow (the PC's cursor) stays in the middle of the menus.
-- No online play.
+- Online play has been tested on one Vita so far (login, lobby, joining and playing a game on Warehouse).
 - Only the one version 1.4 `NFSC.exe` above is supported.
 
 When reporting a bug, attach `ux0:data/NFSCVITA/nfscvita.log` and `nfscvita.prev.log` (the previous session's log,
@@ -290,6 +305,8 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [valentinorzusa](https://github.com/valentinorzusa): [their fork](https://github.com/valentinorzusa/NFSCVita)'s
   change list pointed us at several bugs and speed-ups; we checked each and wrote our own fixes (what helped, what
   did not, and what we already had: [release notes, v0.5.0](docs/RELEASE-NOTES.md))
+- [Warehouse](https://warehouse.games): the community server that keeps Carbon's online play alive (the port talks
+  to it the way its PC client plugin sets the game up)
 - EA Black Box: *Need for Speed Carbon*
 
 ## License

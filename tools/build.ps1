@@ -1,10 +1,11 @@
 ﻿# One-step build of the VPK: finds the game, regenerates the recompiled code when needed, configures and builds.
 # Usage: tools/build.ps1 [-Game <the game folder>] [-Config Release|Debug] [-Clean] [-Reconfigure] [-Jobs N]
-#                        [-Regenerate] [-Compiler clang|gcc] [-NoLto] [-PgoGenerate [-PgoList <file>]]
+#                        [-Regenerate | -NoRegenerate] [-Compiler clang|gcc] [-NoLto] [-PgoGenerate [-PgoList <file>]]
 #                        [-PgoUse <profile>[,<profile>...]] [-NoPgo] [-FlagAudit]
 # The game folder (with NFSC.exe) comes from -Game, then NFSU_GAME_DIR, then the folder used last time; it is
 # remembered for the next run. Code is generated again when the executable, the audio banks (Sound/**/*.abk) or the
-# recompiler changed, or with -Regenerate. Only what changed is rebuilt.
+# recompiler changed (line endings do not count), or with -Regenerate; -NoRegenerate stops with exit code 5 and the
+# changed inputs instead of regenerating by itself. Only what changed is rebuilt.
 # The default compiler is clang with lld (NFSU_LLVM: the LLVM root) and ThinLTO (-NoLto: without), built into
 # build-<config>-clang. -PgoUse optimises with a merged .profdata (build-<config>-clangpgo, README); without -PgoUse
 # the profile named by NFSU_PGO_PROFILE is used when that file exists (-NoPgo: none). -PgoGenerate makes the
@@ -17,6 +18,7 @@ param(
     [switch]$Clean,
     [switch]$Reconfigure,
     [switch]$Regenerate,
+    [switch]$NoRegenerate,
     [switch]$FlagAudit,
     [int]$Jobs = [Environment]::ProcessorCount,
     [ValidateSet('gcc', 'clang')][string]$Compiler = 'clang',
@@ -73,8 +75,37 @@ function Resolve-GameDir {
     return $null
 }
 
-# Fingerprint of the generator inputs: the executable, the audio banks and every recompiler source.
-function Get-GeneratorStamp([string]$gameDir) {
+# Fingerprint of the generator inputs: the executable, the audio banks and every recompiler source. Each input is
+# "hash name"; the recompiler's text files are hashed without carriage returns, so a checkout with other line endings
+# (CRLF vs LF) is the same input and never regenerates. Get-LegacyStamp is the byte-for-byte stamp of before
+# 2026-12-05, accepted once so that the new format does not regenerate either.
+function Get-GeneratorInputs([string]$gameDir) {
+    $sound = Join-Path $gameDir 'Sound'
+    $banks = if (Test-Path $sound) { @(Get-ChildItem $sound -Recurse -File -Filter '*.abk' | Sort-Object FullName) } else { @() }
+    $recompiler = Join-Path $PSScriptRoot 'recompiler'
+    $sources = @(Get-ChildItem $recompiler -Recurse -File -Include '*.py', '*.txt' |
+                 Where-Object { $_.FullName -notmatch '__pycache__' } | Sort-Object FullName)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $lines = @()
+    foreach ($f in @(Get-Item (Join-Path $gameDir $exeName)) + $banks) {
+        $lines += "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash) $($f.Name)"
+    }
+    foreach ($f in $sources) {
+        $bytes = [IO.File]::ReadAllBytes($f.FullName)
+        $text = [Text.Encoding]::UTF8.GetString($bytes).Replace("`r", '')
+        $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) -replace '-', ''
+        $lines += "$hash $($f.FullName.Substring($recompiler.Length + 1))"
+    }
+    if ($FlagAudit) { $lines += 'flag-audit' }
+    return $lines
+}
+
+function Get-StampOf([string[]]$lines) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n")))) -replace '-', '')
+}
+
+function Get-LegacyStamp([string]$gameDir) {
     $sound = Join-Path $gameDir 'Sound'
     $banks = if (Test-Path $sound) { @(Get-ChildItem $sound -Recurse -File -Filter '*.abk' | Sort-Object FullName) } else { @() }
     $files = @(Get-Item (Join-Path $gameDir $exeName)) + $banks +
@@ -82,9 +113,7 @@ function Get-GeneratorStamp([string]$gameDir) {
                Where-Object { $_.FullName -notmatch '__pycache__' } | Sort-Object FullName)
     $lines = @($files | ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash })
     if ($FlagAudit) { $lines += 'flag-audit' }
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
-    $sha = [Security.Cryptography.SHA256]::Create()
-    return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '')
+    return Get-StampOf $lines
 }
 
 $stampFile = Join-Path $generated '.stamp'
@@ -92,12 +121,34 @@ $haveCode = Test-Path (Join-Path $generated 'nfsc.cpp')
 $gameDir = Resolve-GameDir
 if ($gameDir) {
     Set-Content -Path $remembered -Value $gameDir -Encoding UTF8
-    $stamp = Get-GeneratorStamp $gameDir
+    $inputs = Get-GeneratorInputs $gameDir
+    $stamp = Get-StampOf $inputs
+    $inputsFile = Join-Path $generated '.stamp.inputs'
     $current = if (Test-Path $stampFile) { (Get-Content $stampFile -Raw).Trim() } else { '' }
+    if ($haveCode -and $current -and $stamp -ne $current -and $current -eq (Get-LegacyStamp $gameDir)) {
+        # The same inputs under the old stamp format: take them over without regenerating.
+        Write-Host 'Generator stamp: converted to the line-ending independent format (no regeneration).'
+        Set-Content -Path $stampFile -Value $stamp -Encoding ASCII
+        Set-Content -Path $inputsFile -Value $inputs -Encoding ASCII
+        $current = $stamp
+    }
     if ($Regenerate -or -not $haveCode -or $stamp -ne $current) {
+        if (-not $Regenerate -and $haveCode -and $NoRegenerate) {
+            # Say what changed and stop: a regeneration takes ~60 min and ~9 GB, so it only runs when asked for.
+            $before = if (Test-Path $inputsFile) { @(Get-Content $inputsFile) } else { @() }
+            $changed = @($inputs | Where-Object { $before -notcontains $_ } | ForEach-Object { ($_ -split ' ', 2)[1] })
+            if (-not $before) { $changed = @('(no input list from the last generation: unknown)') }
+            Write-Host "Generator inputs changed: $($changed -join ', ')"
+            Write-Host 'NO-REGENERATE: not regenerating (-NoRegenerate); build with -Regenerate if the change is real.'
+            exit 5
+        }
         Write-Host "Generating the recompiled code from $(Join-Path $gameDir $exeName)..."
         & (Join-Path $PSScriptRoot 'generate.ps1') -Binaries $gameDir -FlagAudit:$FlagAudit
         Set-Content -Path $stampFile -Value $stamp -Encoding ASCII
+        Set-Content -Path $inputsFile -Value $inputs -Encoding ASCII
+    }
+    elseif (-not (Test-Path $inputsFile)) {
+        Set-Content -Path $inputsFile -Value $inputs -Encoding ASCII
     }
     # Icon and LiveArea images from the game's own logo and splash art (sce_sys/game, never committed).
     if (-not (Test-Path (Join-Path $repo 'sce_sys\game\icon0.png'))) {

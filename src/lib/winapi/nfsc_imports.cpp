@@ -535,36 +535,7 @@ BOOL WSAResetEvent(WinApplication* app, x86::CPU& cpu, HANDLE hEvent)
     return kernel32::ResetEvent(app, cpu, hEvent);
 }
 
-DWORD WSAWaitForMultipleEvents(WinApplication* app, x86::CPU& cpu, DWORD cEvents, const HANDLE* lphEvents, BOOL fWaitAll,
-                               DWORD dwTimeout, BOOL fAlertable)
-{
-    return kernel32::WaitForMultipleObjectsEx(app, cpu, cEvents, lphEvents, fWaitAll, dwTimeout, fAlertable);
-}
-
-int WSARecv(WinApplication* app, x86::CPU& cpu, x86::reg32 s, x86::reg32 lpBuffers, DWORD dwBufferCount,
-            x86::reg32 lpNumberOfBytesRecvd, x86::reg32 lpFlags, x86::reg32 lpOverlapped,
-            x86::reg32 lpCompletionRoutine)
-{
-    RC_USE(app); RC_USE(cpu); RC_USE(s); RC_USE(lpBuffers); RC_USE(dwBufferCount); RC_USE(lpNumberOfBytesRecvd);
-    RC_USE(lpFlags); RC_USE(lpOverlapped); RC_USE(lpCompletionRoutine);
-    return SOCKET_ERROR;
-}
-
-int WSARecvFrom(WinApplication* app, x86::CPU& cpu, x86::reg32 s, x86::reg32 lpBuffers, DWORD dwBufferCount,
-                x86::reg32 lpNumberOfBytesRecvd, x86::reg32 lpFlags, x86::reg32 lpFrom, x86::reg32 lpFromlen,
-                x86::reg32 lpOverlapped, x86::reg32 lpCompletionRoutine)
-{
-    RC_USE(app); RC_USE(cpu); RC_USE(s); RC_USE(lpBuffers); RC_USE(dwBufferCount); RC_USE(lpNumberOfBytesRecvd);
-    RC_USE(lpFlags); RC_USE(lpFrom); RC_USE(lpFromlen); RC_USE(lpOverlapped); RC_USE(lpCompletionRoutine);
-    return SOCKET_ERROR;
-}
-
-BOOL WSAGetOverlappedResult(WinApplication* app, x86::CPU& cpu, x86::reg32 s, x86::reg32 lpOverlapped,
-                            x86::reg32 lpcbTransfer, BOOL fWait, x86::reg32 lpdwFlags)
-{
-    RC_USE(app); RC_USE(cpu); RC_USE(s); RC_USE(lpOverlapped); RC_USE(lpcbTransfer); RC_USE(fWait); RC_USE(lpdwFlags);
-    return 0;
-}
+// WSAWaitForMultipleEvents, WSARecv, WSARecvFrom, WSAGetOverlappedResult: ws2_32.cpp (overlapped receives).
 
 int gethostname(WinApplication* app, x86::CPU& cpu, LPSTR name, int namelen)
 {

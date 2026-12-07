@@ -14,6 +14,10 @@
 // the player copies; not in the VPK), loaded once at the first menu with 006b32c0 / 006b5910 / 006b68d0. Without
 // the file the PC prompts stay.
 //
+// Not every PC-flagged object is a prompt: the online lobby's chat box (FeOnlineGameRoom.fng group 0xd2ef647d, flags
+// 0x40000008: chat icon, three message lines the game fills at 005b5a48, background) is PC-only because the consoles
+// had no text chat. It keeps the game's own visibility.
+//
 // FEObject: +0x10 name hash, +0x18 type (1 image, 5 group), +0x1c flags (bit 0 hidden; 0x2400000 dirty), +0x24 image
 // texture hash, +0x28 UserParam.
 //
@@ -48,6 +52,7 @@ namespace
 using x86::reg32;
 
 const reg32 FlagPc = 0x1008, FlagConsole = 0x40, WasVisible = 0x01000000, SkipObject = 0x8f095fd5;
+const reg32 ChatBox = 0xd2ef647d;
 const reg32 CreateResource = 0x006b32c0, BeginLoading = 0x006b5910, ServiceLoading = 0x006b68d0;
 const reg32 PackPathSlot = 0x00c2b800;   // zero padding after .rsrc (generate.py slots end at 0x00c2b45c)
 const char PackPath[] = "GLOBAL\\XtendedInputButtons.tpk";
@@ -126,9 +131,16 @@ bool console()
     return s_mode == 1;
 }
 
-bool excluded(reg32 flags)
+// Flags of a prompt object of either set, 0 for any other object.
+reg32 promptFlags(reg32 obj)
 {
-    return (flags & (console() ? FlagPc : FlagConsole)) != 0;
+    const reg32 flags = rc::ld32(obj + 0x1c);
+    return (flags & (FlagPc | FlagConsole)) && rc::ld32(obj + 0x10) != ChatBox ? flags : 0;
+}
+
+bool excluded(reg32 obj)
+{
+    return (promptFlags(obj) & (console() ? FlagPc : FlagConsole)) != 0;
 }
 
 void setHidden(reg32 object, bool hidden)
@@ -158,10 +170,10 @@ void object(reg32 obj)
 {
     if (!obj || rc::ld32(obj + 0x10) == SkipObject)
         return;
-    const reg32 flags = rc::ld32(obj + 0x1c), user = rc::ld32(obj + 0x28);
-    if (flags & (FlagPc | FlagConsole))
+    const reg32 flags = promptFlags(obj), user = rc::ld32(obj + 0x28);
+    if (flags)
     {
-        if (excluded(flags))
+        if (excluded(obj))
         {
             if (!(flags & 1u))
             {
@@ -246,6 +258,9 @@ void onlineTexts(win32::WinApplication* app, x86::CPU& cpu)
     static const reg32 Hashes[] = { 0x8d824d60, 0xefe3756a, 0x820bc02e };
     static const char Text[] = "Online play: coming soon.";
     static unsigned s_frame = 0, s_logged = 0;
+    static const bool s_online = pf::Config::getBool("online", true);
+    if (s_online)                   // online.cpp: the Warehouse server; a failure keeps the game's own text
+        return;
     if (s_frame++ % 256)
         return;
     for (reg32 hash : Hashes)
@@ -314,10 +329,10 @@ void sub_583d70(win32::WinApplication* app, x86::CPU& cpu)
     const reg32 obj = rc::ld32(cpu.esp + 4);
     if (obj)
     {
-        const reg32 flags = rc::ld32(obj + 0x1c);
+        const reg32 flags = promptFlags(obj);
         if (flags & FlagConsole)   // the game's own clearing of IsButton
             rc::st32(obj + 0x1c, flags & ~0x10000000u);
-        if ((flags & (FlagPc | FlagConsole)) && !(flags & 1u))
+        if (flags && !(flags & 1u))
             rc::st32(obj + 0x28, rc::ld32(obj + 0x28) | WasVisible);
         object(obj);
     }
@@ -329,7 +344,7 @@ void sub_583d70(win32::WinApplication* app, x86::CPU& cpu)
 void sub_5b0920(win32::WinApplication* app, x86::CPU& cpu)
 {
     const reg32 obj = rc::ld32(cpu.esp + 4);
-    if (obj && excluded(rc::ld32(obj + 0x1c)))
+    if (obj && excluded(obj))
     {
         cpu.esp += 8;
         return;

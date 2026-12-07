@@ -161,6 +161,7 @@ void installWidescreen(win32::WinApplication& app);
 void installPad();
 extern bool g_padBackLifted;
 void padPresent(win32::WinApplication* app, x86::CPU& cpu);
+void onlinePresent(win32::WinApplication* app);
 }
 
 static void logHeap(const char* why)
@@ -1192,6 +1193,7 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     ++nfsc::g_presentedFrames;
     frameMarkPresent();
     nfsc::padPresent(app, cpu);
+    nfsc::onlinePresent(app);
     carReflectionPresent(app);
     shaderDetailPresent(app, cpu);
     racingResolutionPresent(app);
