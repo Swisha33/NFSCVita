@@ -129,6 +129,10 @@ const UniformField s_cparticleFragment[] = {
     FIELD(CParticleFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CParticleFragmentConstants, ambient, "uAmbient"),
 };
+const UniformField s_cfeVertex[] = {
+    FIELD(CFeVertexConstants, wvp, "uWvp"),
+    FIELD(CFeVertexConstants, texOffset, "uTexOffset"),
+};
 const UniformField s_cskyVertex[] = {
     FIELD(CSkyVertexConstants, wvp, "uWvp"),
     FIELD(CSkyVertexConstants, fogFalloff, "uFogFalloff"),
@@ -184,6 +188,7 @@ const VertexProgramInfo s_vertexPrograms[VpCount] = {
     { "csky_v", FLOATS(CSkyVertexConstants), COUNT(s_cskyVertex), s_cskyVertex },
     { "cucap_v", FLOATS(CUcapVertexConstants), COUNT(s_cucapVertex), s_cucapVertex },
     { "cworldhl_v", FLOATS(CWorldHeadlightVertexConstants), COUNT(s_cworldHeadlightVertex), s_cworldHeadlightVertex },
+    { "cfe_v", FLOATS(CFeVertexConstants), COUNT(s_cfeVertex), s_cfeVertex },
 };
 
 const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
@@ -220,6 +225,7 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "cvt_f", FLOATS(CVtFragmentConstants), COUNT(s_cvtFragment), s_cvtFragment, 4, 0 },
     { "chlcomb_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
     { "cpip_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
+    { "cfe_f", FLOATS(WorldFragmentConstants), COUNT(s_worldFragment), s_worldFragment, 1, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {

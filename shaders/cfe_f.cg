@@ -1,0 +1,16 @@
+// Carbon IDI_FE_FX (ps_1_1): texture * colour. The colour arrives doubled and clamped from cfe_v, as the PC's
+// fe_t0p0_vs does it (mul oD0, v1, c5.xxxy with c5.x = 2: vertex colour 0x80 = full brightness).
+
+float4 main(
+    float4 vColor : COLOR0,
+    float2 vTex0 : TEXCOORD0,
+    uniform sampler2D uTex0,          // DIFFUSEMAP
+    uniform float4 uAlphaTest) : COLOR
+{
+    float4 c = tex2D(uTex0, vTex0) * vColor;
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
+        discard;
+#endif
+    return c;
+}

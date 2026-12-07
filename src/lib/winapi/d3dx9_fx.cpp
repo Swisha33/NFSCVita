@@ -360,6 +360,10 @@ FxFamily familyOf(const std::string& name)
         return FamilyCar;
     if (name == "IDI_FE_MASK_FX")
         return FamilyMask;
+    // Plain front-end quads (menus, title, HUD) share its vertex program: the PC's fe_t0p0_vs doubles the vertex
+    // colour (0x80 = full). Through the stand-in every 2D element was drawn at half brightness (white text at 127).
+    if (name == "IDI_FE_FX" && pf::Config::getBool("carbon_fe", true))
+        return FamilyMask;
     if (name == "IDI_PARTICLES_FX" && pf::Config::getBool("carbon_particles", true))
         return FamilyParticle;
     // Skinned meshes: the characters of the cutscenes. Through the stand-in their bone-space positions were drawn
@@ -376,7 +380,8 @@ class FxEffect : public Object, public EffectPass
 {
 public:
     FxEffect(Object* device, Object* pool, const std::string& name)
-        :   Object(KindFxEffect), m_device(device), m_pool(pool), m_name(name), m_family(familyOf(name))
+        :   Object(KindFxEffect), m_device(device), m_pool(pool), m_name(name), m_family(familyOf(name)),
+            m_fe(name == "IDI_FE_FX")
     {
         if (m_device)
             m_device->addRef();
@@ -526,7 +531,9 @@ public:
                     : m_family == FamilyUcap ? EffectKindCarbonUcap
                     : m_skyProcedural ? EffectKindCarbonSky : EffectKindCarbonWorld;
         // Car family: the stage the diffuse map is on (s0 in IDI_CAR_FX technique 2, s1 in technique 3).
-        effect.pass = m_family == FamilyCar ? m_diffuseStage : m_family == FamilyScreen ? m_screenVariant : 0;
+        // Mask family: pass 1 = IDI_FE_FX (no mask texture, cfe_f).
+        effect.pass = m_family == FamilyCar ? m_diffuseStage : m_family == FamilyScreen ? m_screenVariant
+                    : m_family == FamilyMask && m_fe ? 1 : 0;
         // Screen variant 5 (picture-in-picture): the stages of the scene and of the mask.
         const bool pip = m_family == FamilyScreen && m_screenVariant == 5;
         effect.pad[0] = pip ? m_pipScene : 0;
@@ -650,6 +657,7 @@ public:
     bool                        m_begun = false;
     reg32                       m_guestCreator = 0;
     bool                        m_skyProcedural = false;
+    const bool                  m_fe;                   // IDI_FE_FX: mask family pass 1 (cfe_f)
     mutable FxName m_nameKind = FxNameUnknown;
     std::vector<std::pair<reg32, int>> m_nameIndices;       // param() cache for name handles
     mutable std::pair<const char*, int> m_literalSlots[32] = {};
@@ -1713,8 +1721,10 @@ void applyFamily(FxEffect& fx, Device& device)
     if (fx.family() == FamilyMask)
     {
         fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        if (fx.m_fe)
+            fx.paramStore(d, CarbonTextureOffset, "cvTextureOffset", 4);
         device.setEffectPass(&fx);
-        D3D_LOG_ONCE("d3dx9: Carbon FE mask effect draws with cmask_v / cmask_f");
+        D3D_LOG_ONCE("d3dx9: Carbon FE effects draw with cmask_v / cmask_f and cfe_v / cfe_f");
         return;
     }
     // IDI_SKY_FX technique 0 (vs_3_0 / ps_3_0, what the PC uses: work/pctrace): its own programs; technique 1

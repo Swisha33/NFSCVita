@@ -581,13 +581,15 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
                                 r.textures[i] ? unsigned(r.textures[i]->desc.height) : 0u);
             }
             // debug_post_bloom: that frame shows the bloom texture instead.
-            static pf::LazyBool ab_setting, bloom_setting;
+            static pf::LazyBool ab_setting, bloom_setting, lutab_setting;
             const bool ab = __builtin_expect(ab_setting.get("debug_post_ab", false), 0) && f->index % 150 == 1;
             if (ab && r.textures[2] && bloom_setting.get("debug_post_bloom", false))
             {
                 r.textures[0] = r.textures[2];
                 r.effect.pass = 0;
             }
+            else if (ab && r.effect.pass == 2 && lutab_setting.get("debug_post_ab_lut", false))
+                r.effect.pass = 3;   // debug_post_ab_lut: the pair's second frame without only the LUT
             else if (!r.textures[0] || !r.textures[1] || !r.textures[2] || ab)
                 r.effect.pass = 0;
             else if (!r.textures[3])

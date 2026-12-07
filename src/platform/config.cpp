@@ -26,7 +26,7 @@ const char* const Known[] =
     // Direct boot into a SkipFE race (src/nfsc/main.cpp).
     "boot_race", "boot_track", "boot_opponents", "boot_car", "boot_traffic", "ai_drive", "fe_bot", "fe_bot_step_ms", "fe_bot_wait_ms", "fe_bot_shot_s", "fe_bot_hold_ms", "bot_power", "bot_opponent_power", "bot_warp_gps", "bot_safehouse_s", "bot_no_catchup", "bot_nitrous",
     // Carbon effects through the port's programs (src/lib/winapi/d3dx9_fx.cpp).
-    "carbon_shaders", "carbon_particles", "carbon_bones", "post_effects", "headlights", "widescreen_fov", "debug_headlight", "ucap_technique", "carbon_sky", "gfx_detail", "racing_resolution", "motion_blur", "shader_detail", "auto_input", "debug_carbon_colors", "screenshot_every", "screenshot_from", "screenshot_count", "screenshot_pairs", "debug_post_ab", "debug_post_bloom", "debug_queue_watch", "debug_movies", "debug_shader_detail_at", "debug_resolution_at",
+    "carbon_shaders", "carbon_particles", "carbon_bones", "post_effects", "headlights", "widescreen_fov", "debug_headlight", "ucap_technique", "carbon_sky", "carbon_fe", "gfx_detail", "racing_resolution", "motion_blur", "shader_detail", "auto_input", "debug_carbon_colors", "screenshot_every", "screenshot_from", "screenshot_count", "screenshot_pairs", "debug_post_ab", "debug_post_bloom", "debug_post_ab_lut", "debug_post_lut", "debug_post_vignette", "debug_queue_watch", "debug_movies", "debug_shader_detail_at", "debug_resolution_at",
     // Sampling profiler (src/platform/sampler.cpp, from NFSUG2_VITA).
     "sampler", "sampler_interval_us", "sampler_thread", "sampler_copies",
     // Cores, logs and the benchmark.

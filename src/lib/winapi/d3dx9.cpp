@@ -711,9 +711,9 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     }
     if (effect.kind == EffectKindCarbonMask)
     {
-        b.vertexProgram = render::VpCMask;
-        b.fragmentProgram = render::FpCMask;
-        b.samplerCount = 2;
+        b.vertexProgram = effect.pass == 1 ? render::VpCFe : render::VpCMask;     // pass 1: IDI_FE_FX
+        b.fragmentProgram = effect.pass == 1 ? render::FpCFe : render::FpCMask;
+        b.samplerCount = effect.pass == 1 ? 1 : 2;
         b.samplers[0] = samplerOf(render::AddressClamp, true);
         b.samplers[1] = samplerOf(render::AddressClamp, false);
         b.deviceStates = true;
@@ -796,6 +796,13 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
 {
     if (effect.kind == EffectKindCarbonScreen)
         return;
+    if (effect.kind == EffectKindCarbonMask && effect.pass == 1)
+    {
+        render::CFeVertexConstants& c = *reinterpret_cast<render::CFeVertexConstants*>(out);
+        memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
+        memcpy(c.texOffset, own + s_offsets[PTextureOffset], sizeof(c.texOffset));
+        return;
+    }
     if (effect.kind == EffectKindCarbonMask)
     {
         memcpy(reinterpret_cast<render::WorldReflectVertexConstants*>(out)->wvp, own + s_offsets[PWorldViewProj],
@@ -958,7 +965,11 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
     {
         render::CVtFragmentConstants& c = *reinterpret_cast<render::CVtFragmentConstants*>(out);
         memcpy(c.params, own + s_offsets[PTextureOffset], sizeof(c.params));
-        c.params[2] = effect.pass == 2 ? 1.0f : 0.0f;
+        // debug_post_lut / debug_post_vignette (development, default on): off leaves that step out.
+        static pf::LazyBool lut_setting, vignette_setting;
+        c.params[2] = effect.pass == 2 && lut_setting.get("debug_post_lut", true) ? 1.0f : 0.0f;
+        if (!vignette_setting.get("debug_post_vignette", true))
+            c.params[3] = 0.0f;
         return;
     }
     if (effect.kind == EffectKindCarbonScreen)

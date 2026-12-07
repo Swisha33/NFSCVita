@@ -89,6 +89,7 @@ enum VertexProgram : uint8_t
     VpCSky,                     // Carbon sky, technique 0 (csky_v.cg)
     VpCUcap,                    // Carbon UCAP faces (cucap_v.cg), with world_f
     VpCWorldHeadlight,          // Carbon world family with the player's headlight (cworldhl_v.cg)
+    VpCFe,                      // Carbon FE quads (cfe_v.cg), with cfe_f
     VpCount
 };
 
@@ -120,6 +121,7 @@ enum FragmentProgram : uint8_t
     FpCVt,                      // Carbon visual treatment: bloom, colour-grading LUT, vignette (cvt_f.cg)
     FpCHeadlightCombine,        // Carbon road reflection colour + headlight alpha, screen effect t7 (chlcomb_f.cg)
     FpCPip,                     // Carbon picture-in-picture: scene colour + mask alpha (cpip_f.cg)
+    FpCFe,                      // Carbon FE quads: texture * doubled colour (cfe_f.cg)
     FpCount
 };
 
@@ -311,6 +313,12 @@ struct CParticleFragmentConstants
 {
     float alphaTest[4];
     float ambient[4];
+};
+
+struct CFeVertexConstants
+{
+    float wvp[16];
+    float texOffset[4];         // cvTextureOffset
 };
 
 struct CSkyVertexConstants

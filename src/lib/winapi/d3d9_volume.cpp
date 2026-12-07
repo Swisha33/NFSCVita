@@ -6,6 +6,7 @@
 #include <platform/log.h>
 #include <platform/gxm.h>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 namespace win32 { namespace d3d9
@@ -152,6 +153,16 @@ const render::TextureStorage* VolumeTexture::atlas() const
         pf::logInfo("d3d9: volume %p %ux%ux%u (format %u) -> LUT atlas %ux%u, mean distance from identity %.1f, "
                     "centre texel BGRA %u %u %u %u", static_cast<const void*>(this), w, h, d, unsigned(m_format),
                     n * n, n, dev / (double(n) * n * n * 3), mid[0], mid[1], mid[2], mid[3]);
+        // The grey diagonal: input grey (i + 0.5) / n * 255 -> output R G B.
+        char line[512];
+        int at = 0;
+        for (uint32_t i = 0; i < n && at < int(sizeof(line)) - 24; i += 2)
+        {
+            const uint8_t* t = &pixels[(size_t(i) * n * n + i * n + i) * 4];
+            at += snprintf(line + at, sizeof(line) - at, " %u:%u/%u/%u", unsigned((i * 2 + 1) * 255 / (2 * n)),
+                           t[2], t[1], t[0]);
+        }
+        pf::logInfo("d3d9: LUT grey diagonal (in:R/G/B)%s", line);
     }
     return m_atlas;
 }
