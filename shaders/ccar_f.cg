@@ -5,15 +5,16 @@
 
 float4 main(
     float4 vDiffuse : COLOR0,
-    float3 vTex0 : TEXCOORD0,
+    float4 vTex0 : TEXCOORD0,         // w: fog amount
     uniform sampler2D uTex0,          // DIFFUSEMAP (its stage in the game's pass: FxEffect::m_diffuseStage)
     uniform float4 uAlphaTest,
-    uniform float4 uVinylScales) : COLOR    // cvVinylScales
+    uniform float4 uVinylScales,            // cvVinylScales
+    uniform float4 uFogColour) : COLOR      // cvFogColour
 {
     float4 t = tex2D(uTex0, vTex0.xy);
     float3 decal = t.rgb * lerp(vTex0.zzz, vDiffuse.rgb, uVinylScales.x);
     float4 c = float4(lerp(vDiffuse.rgb, decal, t.a), t.a * vDiffuse.a);
-    c.rgb = saturate(c.rgb);
+    c.rgb = lerp(saturate(c.rgb), uFogColour.rgb, vTex0.w);
 #ifdef ATEST
     if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
         discard;

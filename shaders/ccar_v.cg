@@ -1,4 +1,4 @@
-// Carbon car effect, Vita preset: IDI_CAR_FX technique 3 (vs_1_1) without specular, fog and environment map.
+// Carbon car effect, Vita preset: IDI_CAR_FX technique 3 (vs_1_1) without specular and environment map.
 // Diffuse = clamp(harmonic(normal)) * (cvDiffuseMin + s * cvDiffuseRange), s = min(pow(n.v, cvPowers.x),
 // cvClampAndScales.x) * cvClampAndScales.z with v the direction to the eye (cvLocalEyePos, object space).
 
@@ -14,9 +14,11 @@ void main(
     uniform float4 uPowers,           // cvPowers
     uniform float4 uClampAndScales,   // cvClampAndScales
     uniform float4 uFlakes,           // cvFlakes
+    uniform float4 uFogValue,         // cvFogValue
+    uniform float4 uFogColour,        // cvFogColour, w: cfFogEnable
     float4 out vPosition : POSITION,
     float4 out vDiffuse : COLOR0,
-    float3 out vTex0 : TEXCOORD0)     // xy: texture coordinates, z: oD1.w of technique 2 (decal light)
+    float4 out vTex0 : TEXCOORD0)     // xy: texture coordinates, z: oD1.w of technique 2 (decal light), w: fog
 {
     vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
     float3 n = aNormal;
@@ -32,5 +34,9 @@ void main(
     vDiffuse = float4(saturate(h) * scale.xyz, scale.w);
     // car_t2p0_vs oD1.w: luminance of the clamped harmonic light * (s * cvFlakes.w + cvFlakes.z).
     float luminance = dot(saturate(h), float3(0.2125, 0.7154, 0.0721));
-    vTex0 = float3(aTex0, luminance * (s * uFlakes.w + uFlakes.z));
+    vTex0.xyz = float3(aTex0, luminance * (s * uFlakes.w + uFlakes.z));
+    // Fog of the PC's vs_1_1 (oFog): (1 - saturate((F.x - z) * F.y))^F.w * F.z, F = cvFogValue; times
+    // cfFogEnable (uFogColour.w). The fragment program blends toward cvFogColour by it, as D3D's FOGCOLOR does.
+    float fogBase = 1.0 - saturate((uFogValue.x - vPosition.z) * uFogValue.y);
+    vTex0.w = fogBase > 0.0 ? pow(fogBase, uFogValue.w) * uFogValue.z * uFogColour.w : 0.0;
 }

@@ -9,14 +9,20 @@ void main(
     uniform float4 uWvp[4],
     uniform float4 uTextureOffset,
     uniform float4 uPowerBrightness,    // x power, y brightness, z 1: alpha = w (IDI_SKY_FX: 0.5)
+    uniform float4 uFogValue,           // cvFogValue
+    uniform float4 uFogColour,          // cvFogColour, w: cfFogEnable
     float4 out vPosition : POSITION,
     float4 out vColor : COLOR0,
-    float2 out vTex0 : TEXCOORD0)
+    float3 out vTex0 : TEXCOORD0)       // z: fog amount
 {
     vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
     float4 c = aColor.zyxw;
     // lit(): pow(x, p) for x > 0, else 0.
     float3 powered = c.rgb > 0.0 ? pow(c.rgb, uPowerBrightness.x) : 0.0;
     vColor = float4(saturate(powered * uPowerBrightness.y), lerp(c.a, uPowerBrightness.w, uPowerBrightness.z));
-    vTex0 = aTex0 + uTextureOffset.xy;
+    vTex0.xy = aTex0 + uTextureOffset.xy;
+    // Fog of the PC's vs_1_1 (oFog): (1 - saturate((F.x - z) * F.y))^F.w * F.z, F = cvFogValue; times
+    // cfFogEnable (uFogColour.w). The fragment program blends toward cvFogColour by it, as D3D's FOGCOLOR does.
+    float fogBase = 1.0 - saturate((uFogValue.x - vPosition.z) * uFogValue.y);
+    vTex0.z = fogBase > 0.0 ? pow(fogBase, uFogValue.w) * uFogValue.z * uFogColour.w : 0.0;
 }

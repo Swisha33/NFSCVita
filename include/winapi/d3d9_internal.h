@@ -929,6 +929,8 @@ enum CarbonSlot : uint8_t
     CarbonHeadlight,                // 4: x headlight_colour_scale.x while the pass projects the headlight, else 0
     CarbonSampleOffsets,            // 64: screen effects' 16 tap offsets (in the bone matrices' floats)
     CarbonSampleWeights,            // 64: their 16 tap weights
+    CarbonFogValue,                 // 4: cvFogValue (world and car fog)
+    CarbonFogColour,                // 4: cvFogColour rgb, w = cfFogEnable (0 with setting fog=off)
     CarbonSlotCount
 };
 // debug_frame_dump: the Carbon effect and technique whose pass is open (d3dx9_fx.cpp), or null.

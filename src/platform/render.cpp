@@ -85,17 +85,22 @@ const UniformField s_cworldVertex[] = {
     FIELD(CWorldVertexConstants, wvp, "uWvp"),
     FIELD(CWorldVertexConstants, textureOffset, "uTextureOffset"),
     FIELD(CWorldVertexConstants, powerBrightness, "uPowerBrightness"),
+    FIELD(CWorldVertexConstants, fogValue, "uFogValue"),
+    FIELD(CWorldVertexConstants, fogColour, "uFogColour"),
 };
 const UniformField s_cworldHeadlightVertex[] = {
     FIELD(CWorldHeadlightVertexConstants, wvp, "uWvp"),
     FIELD(CWorldHeadlightVertexConstants, textureOffset, "uTextureOffset"),
     FIELD(CWorldHeadlightVertexConstants, powerBrightness, "uPowerBrightness"),
     FIELD(CWorldHeadlightVertexConstants, headlightWvp, "uHeadlightWvp"),
+    FIELD(CWorldHeadlightVertexConstants, fogValue, "uFogValue"),
+    FIELD(CWorldHeadlightVertexConstants, fogColour, "uFogColour"),
 };
 const UniformField s_cworldHeadlightFragment[] = {
     FIELD(CWorldHeadlightFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CWorldHeadlightFragmentConstants, scale, "uScale"),
     FIELD(CWorldHeadlightFragmentConstants, headlight, "uHeadlight"),
+    FIELD(CWorldHeadlightFragmentConstants, fogColour, "uFogColour"),
 };
 const UniformField s_cucapVertex[] = {
     FIELD(CUcapVertexConstants, wvp, "uWvp"),
@@ -114,10 +119,13 @@ const UniformField s_ccarVertex[] = {
     FIELD(CCarVertexConstants, powers, "uPowers"),
     FIELD(CCarVertexConstants, clampAndScales, "uClampAndScales"),
     FIELD(CCarVertexConstants, flakes, "uFlakes"),
+    FIELD(CCarVertexConstants, fogValue, "uFogValue"),
+    FIELD(CCarVertexConstants, fogColour, "uFogColour"),
 };
 const UniformField s_ccarFragment[] = {
     FIELD(CCarFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CCarFragmentConstants, vinylScales, "uVinylScales"),
+    FIELD(CCarFragmentConstants, fogColour, "uFogColour"),
 };
 const UniformField s_cparticleVertex[] = {
     FIELD(CParticleVertexConstants, wvp, "uWvp"),
@@ -161,6 +169,7 @@ const UniformField s_cvtFragment[] = {
 const UniformField s_cworldFragment[] = {
     FIELD(CWorldFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CWorldFragmentConstants, scale, "uScale"),
+    FIELD(CWorldFragmentConstants, fogColour, "uFogColour"),
 };
 #define BLENDFACTOR(type) uint16_t(offsetof(type, blendFactor) / sizeof(float))
 const UniformField s_clearFragment[] = {

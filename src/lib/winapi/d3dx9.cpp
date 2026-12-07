@@ -594,12 +594,12 @@ const int s_carbonSlots[CarbonSlotCount] = { PWorldViewProj, PTextureOffset, PDi
                                              PHarmonicCoeff, PLocalEyePos, PSpecularMin, PSpecularRange,
                                              PEnvmapMin, PEnvmapRange, PHeadlightColor, PWorldView, PBlendMatrices,
                                              PBlendMatrices, PBlendMatrices, PBlendMatrices, PWorld, PHeadlightWVP,
-                                             PBlendMatrices, PBlendMatrices };
+                                             PBlendMatrices, PBlendMatrices, PHeadlightPos, PFogColor };
 // Offset of a slot inside its parameter: Carbon's UCAP PCA weights follow the 16 bone matrices (BlendMatrices holds
 // 256 + 3 * 32 floats).
 // The screen effects' tap offsets and weights use the bone matrices' floats too.
 const uint32_t s_carbonSlotOffsets[CarbonSlotCount] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 288, 320, 0, 0,
-                                                        0, 64 };
+                                                        0, 64, 0, 0 };
 }
 
 uint16_t carbonBlockCreate()
@@ -854,6 +854,8 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.powers, own + s_offsets[PEnvmapMin], sizeof(c.powers));
         memcpy(c.clampAndScales, own + s_offsets[PEnvmapRange], sizeof(c.clampAndScales));
         memcpy(c.flakes, own + s_offsets[PTextureOffset], sizeof(c.flakes));
+        memcpy(c.fogValue, own + s_offsets[PHeadlightPos], sizeof(c.fogValue));
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))
@@ -863,6 +865,8 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.textureOffset, own + s_offsets[PTextureOffset], sizeof(c.textureOffset));
         memcpy(c.powerBrightness, own + s_offsets[PDiffuseMin], sizeof(c.powerBrightness));
         memcpy(c.headlightWvp, own + s_offsets[PWorld], sizeof(c.headlightWvp));
+        memcpy(c.fogValue, own + s_offsets[PHeadlightPos], sizeof(c.fogValue));
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld)
@@ -871,6 +875,8 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
         memcpy(c.textureOffset, own + s_offsets[PTextureOffset], sizeof(c.textureOffset));
         memcpy(c.powerBrightness, own + s_offsets[PDiffuseMin], sizeof(c.powerBrightness));
+        memcpy(c.fogValue, own + s_offsets[PHeadlightPos], sizeof(c.fogValue));
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     const View v(effect, own, shared);
@@ -1000,6 +1006,8 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
     {
         memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->vinylScales, own + s_offsets[PHeadlightColor],
                4 * sizeof(float));
+        memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->fogColour, own + s_offsets[PFogColor],
+               4 * sizeof(float));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))
@@ -1008,6 +1016,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
         c.scale[1] = debug;
         memcpy(c.headlight, own + s_offsets[PHeadlightWVP], sizeof(c.headlight));
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld)
@@ -1015,6 +1024,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         render::CWorldFragmentConstants& c = *reinterpret_cast<render::CWorldFragmentConstants*>(out);
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
         c.scale[1] = debug;
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     const View v(effect, own, shared);

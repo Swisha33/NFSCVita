@@ -3,13 +3,14 @@
 
 float4 main(
     float4 vColor : COLOR0,
-    float2 vTex0 : TEXCOORD0,
+    float3 vTex0 : TEXCOORD0,          // z: fog amount
     uniform sampler2D uTex0,
     uniform float4 uAlphaTest,
-    uniform float4 uScale) : COLOR
+    uniform float4 uScale,
+    uniform float4 uFogColour) : COLOR  // cvFogColour
 {
-    float4 c = tex2D(uTex0, vTex0) * vColor;
-    c.rgb = saturate(c.rgb * uScale.x);
+    float4 c = tex2D(uTex0, vTex0.xy) * vColor;
+    c.rgb = lerp(saturate(c.rgb * uScale.x), uFogColour.rgb, vTex0.z);
     // uScale.y 1: debug_carbon_colors (solid green: where world geometry lands).
     c = lerp(c, float4(0.0, 1.0, 0.0, 1.0), uScale.y);
 #ifdef ATEST

@@ -1589,6 +1589,22 @@ const char* g_fxPassTechnique = nullptr;
 namespace
 {
 
+// Fog of the world and car techniques (vs_1_1 oFog with D3DRS_FOGCOLOR = cvFogColour): cvFogValue, and cvFogColour
+// with cfFogEnable in w. In the city the game sets (50, 0.02, 0.26, 2), enabled for ~93 % of world draws (run fog1):
+// geometry beyond ~50 units takes 26 % of the blue-grey fog colour. Without it distant black stayed black.
+// Setting fog (default on).
+void storeFog(FxEffect& fx, Device* d)
+{
+    static pf::LazyBool fog_setting;
+    float value[4] = {}, colour[4] = {}, enable[4] = {};
+    fx.floatsOf("cvFogValue", value, 4);
+    fx.floatsOf("cvFogColour", colour, 4);
+    fx.floatsOf("cfFogEnable", enable, 1);
+    colour[3] = fog_setting.get("fog", true) ? enable[0] : 0.0f;
+    fx.plainStore(d, CarbonFogValue, value, 4);
+    fx.plainStore(d, CarbonFogColour, colour, 4);
+}
+
 // Effects without a family draw through the fixed-function stand-in (their shaders are not translated), which can
 // leave models or textures missing: each effect and technique is logged once when it first draws that way.
 void logStandIn(const FxEffect& fx)
@@ -1844,6 +1860,7 @@ void applyFamily(FxEffect& fx, Device& device)
             { "cvFlakes", CarbonTextureOffset, 4 } };
         for (const auto& p : params)
             fx.paramStore(d, p.slot, p.name, p.n);
+        storeFog(fx, d);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon car effect draws with ccar_v / ccar_f");
         return;
@@ -1895,7 +1912,29 @@ void applyFamily(FxEffect& fx, Device& device)
             s_commits = s_nonzero = 0;
         }
     }
+    // Setting debug_fog (diagnostic): every 3000 world commits, cvFogValue and cfFogEnable of the last commit and how
+    // many had fog enabled (the fog the PC blends in with oFog / D3DRS_FOGCOLOR is not drawn yet).
+    static pf::LazyBool s_debugFog_setting;
+    if (s_debugFog_setting.get("debug_fog", false))
+    {
+        float fog[4] = {}, enable[4] = {};
+        const bool hasFog = fx.floatsOf("cvFogValue", fog, 4);
+        fx.floatsOf("cfFogEnable", enable, 1);
+        static uint32_t s_commits = 0, s_enabled = 0;
+        ++s_commits;
+        if (hasFog && enable[0] != 0.0f)
+            ++s_enabled;
+        if (s_commits >= 3000 || (s_commits % 500 == 0 && hasFog && enable[0] != 0.0f))
+        {
+            pf::logInfo("debug_fog: %s t%u fog (%g, %g, %g, %g) enable %g; %u of %u commits fogged",
+                        fx.name().c_str(), fx.m_technique, double(fog[0]), double(fog[1]), double(fog[2]),
+                        double(fog[3]), double(enable[0]), s_enabled, s_commits);
+            if (s_commits >= 3000)
+                s_commits = s_enabled = 0;
+        }
+    }
     fx.plainStore(d, CarbonFragmentScale, scale, 4);
+    storeFog(fx, d);
     // The projected headlight: the techniques the Vita preset selects (IDI_WORLD_FX / IDI_WORLDNORMALMAP_FX 3,
     // IDI_WORLDREFLECT_FX 5) add HEADLIGHT_SAMPLER_OLD (stage 1, projected by cmHeadlight1WVP) times
     // HEADLIGHT_CLIP_SAMPLER (stage 2) times headlight_colour_scale.x; cworldhl programs while the pass has them.

@@ -231,12 +231,15 @@ struct CWorldVertexConstants
     float wvp[16];
     float textureOffset[4];
     float powerBrightness[4];   // vertex colour power, brightness
+    float fogValue[4];          // cvFogValue
+    float fogColour[4];         // cvFogColour, w: cfFogEnable
 };
 
 struct CWorldFragmentConstants
 {
     float alphaTest[4];
     float scale[4];             // x: factor of texture * colour (2: mul_x2)
+    float fogColour[4];         // cvFogColour
 };
 
 // The world family with the projected headlight (cworldhl_v / cworldhl_f).
@@ -246,6 +249,8 @@ struct CWorldHeadlightVertexConstants
     float textureOffset[4];
     float powerBrightness[4];
     float headlightWvp[16];     // cmHeadlight1WVP
+    float fogValue[4];
+    float fogColour[4];
 };
 
 struct CWorldHeadlightFragmentConstants
@@ -253,6 +258,7 @@ struct CWorldHeadlightFragmentConstants
     float alphaTest[4];
     float scale[4];
     float headlight[4];         // x: headlight_colour_scale.x
+    float fogColour[4];
 };
 
 struct CScreenFragmentConstants
@@ -285,6 +291,8 @@ struct CCarVertexConstants
     float powers[4];
     float clampAndScales[4];
     float flakes[4];            // cvFlakes
+    float fogValue[4];          // cvFogValue
+    float fogColour[4];         // cvFogColour, w: cfFogEnable
 };
 
 struct CUcapVertexConstants
@@ -299,6 +307,7 @@ struct CCarFragmentConstants
 {
     float alphaTest[4];
     float vinylScales[4];
+    float fogColour[4];
 };
 
 struct CParticleVertexConstants
