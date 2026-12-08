@@ -13,6 +13,7 @@
 #include <cstring>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
+#include <psp2/kernel/sysmem.h>
 #endif
 
 namespace win32 { namespace d3dx9_30
@@ -525,7 +526,57 @@ void palette(const uint8_t* block, Rgba out[4], bool force4)
     }
 }
 
-bool decode(DWORD format, const uint8_t* bits, uint32_t pitch, uint32_t w, uint32_t h, std::vector<Rgba>& out)
+// Texel scratch buffers of 1 MB or more come from CDRAM memory blocks, not the newlib heap: a 1024x1024 copy (4 MB)
+// at a race load found no 4 MB of contiguous heap and ended the game with std::bad_alloc (run qr_newlog4,
+// 2026-12-08). Smaller ones use malloc.
+template<typename T>
+struct ScratchAllocator
+{
+    typedef T value_type;
+    static const size_t Large = 1024 * 1024;
+    ScratchAllocator() = default;
+    template<typename U> ScratchAllocator(const ScratchAllocator<U>&) {}
+    T* allocate(size_t n)
+    {
+        const size_t bytes = n * sizeof(T);
+        if (bytes >= Large)
+        {
+            const SceSize size = SceSize((bytes + 64 + 0x3ffff) & ~size_t(0x3ffff));
+            const SceUID uid = sceKernelAllocMemBlock("d3dx scratch", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size,
+                                                      nullptr);
+            void* base = nullptr;
+            if (uid >= 0 && sceKernelGetMemBlockBase(uid, &base) >= 0)
+            {
+                static_cast<uint32_t*>(base)[0] = uint32_t(uid);
+                static_cast<uint32_t*>(base)[1] = 0x53435241u;   // "ARCS": a memory block
+                return reinterpret_cast<T*>(static_cast<uint8_t*>(base) + 64);
+            }
+            pf::logError("d3dx9_30: no CDRAM block for a %u-byte scratch buffer (0x%08x)", unsigned(bytes),
+                         unsigned(uid));
+        }
+        return static_cast<T*>(malloc(bytes ? bytes : 1));
+    }
+    void deallocate(T* p, size_t n)
+    {
+        if (n * sizeof(T) >= Large)
+        {
+            const uint8_t* base = reinterpret_cast<const uint8_t*>(p) - 64;
+            const uint32_t* header = reinterpret_cast<const uint32_t*>(base);
+            const SceUID uid = SceUID(header[0]);
+            if (reinterpret_cast<uintptr_t>(base) % 0x40000 == 0 && header[1] == 0x53435241u)
+            {
+                sceKernelFreeMemBlock(uid);
+                return;
+            }
+        }
+        free(p);
+    }
+    template<typename U> bool operator==(const ScratchAllocator<U>&) const { return true; }
+    template<typename U> bool operator!=(const ScratchAllocator<U>&) const { return false; }
+};
+typedef std::vector<Rgba, ScratchAllocator<Rgba>> Texels;
+
+bool decode(DWORD format, const uint8_t* bits, uint32_t pitch, uint32_t w, uint32_t h, Texels& out)
 {
     out.assign(size_t(w) * h, Rgba{ 0, 0, 0, 0 });
     switch (format)
@@ -680,7 +731,7 @@ void encodeDxt1(const Rgba texels[16], bool allowAlpha, uint8_t* block)
     }
 }
 
-bool encode(DWORD format, const std::vector<Rgba>& in, uint32_t w, uint32_t h, uint8_t* bits, uint32_t pitch,
+bool encode(DWORD format, const Texels& in, uint32_t w, uint32_t h, uint8_t* bits, uint32_t pitch,
             uint32_t* transparentBlocks)
 {
     switch (format)
@@ -747,7 +798,7 @@ HRESULT D3DXLoadSurfaceFromSurface(WinApplication* app, x86::CPU& cpu, x86::reg3
     d3d9::D3DLOCKED_RECT in = {}, out = {};
     if (src->LockRect(app, cpu, &in, nullptr, d3d9::D3DLOCK_READONLY) != d3d9::D3D_OK)
         return E_FAIL;
-    std::vector<Rgba> texels;
+    Texels texels;
     const bool decoded = decode(srcFormat, reinterpret_cast<const uint8_t*>(ptr(in.pBits)), uint32_t(in.Pitch), sw, sh,
                                 texels);
     src->UnlockRect(app, cpu);
@@ -758,7 +809,7 @@ HRESULT D3DXLoadSurfaceFromSurface(WinApplication* app, x86::CPU& cpu, x86::reg3
     }
     if (sw != dw || sh != dh)
     {
-        std::vector<Rgba> scaled(size_t(dw) * dh);
+        Texels scaled(size_t(dw) * dh);
         for (uint32_t y = 0; y < dh; ++y)
             for (uint32_t x = 0; x < dw; ++x)
                 scaled[size_t(y) * dw + x] = texels[size_t(y * sh / dh) * sw + x * sw / dw];

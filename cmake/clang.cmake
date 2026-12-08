@@ -61,6 +61,9 @@ if(NFSU_PGO_GENERATE)
   list(APPEND NFSU_CLANG_FLAGS ${NFSU_PGO_FLAGS})
   list(APPEND NFSU_CLANG_GAME_FLAGS ${NFSU_PGO_FLAGS})
   list(APPEND NFSU_RUNTIME_DEFINES NFSU_PGO_GENERATE)
+  # The start-up registration (nfsc.cpp, 5 MB, runs once) stays uninstrumented: instrumented it ran out of memory
+  # on the build PC (2026-12-08).
+  list(APPEND NFSU_CLANG_LIGHT_FLAGS -fno-profile-generate)
   list(APPEND NFSU_CLANG_SOURCES src/platform/pgo.cpp)
   # The profile runtime library (cmake/pgo-runtime.cmake).
   set(NFSU_CLANG_LIBRARIES ${NFSU_PGO_RUNTIME})

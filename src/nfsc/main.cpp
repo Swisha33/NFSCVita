@@ -171,6 +171,61 @@ static void logHeap(const char* why)
                   unsigned(info.fordblks / 1024), unsigned(info.arena / 1024));
 }
 
+// A failed operator new logs the size and the caller (an address in NFSCVita.elf) before the terminate above.
+// Code addresses on the stack (a rough backtrace for large or failed requests).
+static void logStackCode(const char* what, std::size_t size)
+{
+    const volatile uint32_t* sp;
+    asm volatile("mov %0, sp" : "=r"(sp));
+    char line[256];
+    int n = snprintf(line, sizeof(line), "%s %u bytes (logStackCode at %p), stack code:", what, unsigned(size),
+                     (void*)&logStackCode);
+    int found = 0;
+    for (int i = 0; i < 256 && found < 10 && n < int(sizeof(line)) - 12; ++i)
+        if (sp[i] >= 0x80000000u && sp[i] < 0xa0000000u && (sp[i] & 1))
+        {
+            n += snprintf(line + n, sizeof(line) - size_t(n), " %08x", unsigned(sp[i]));
+            ++found;
+        }
+    pf::logInfo("%s", line);
+}
+
+void* operator new(std::size_t size)
+{
+    if (size >= 1024 * 1024)
+        logStackCode("operator new: large request", size);
+    if (void* p = malloc(size ? size : 1))
+        return p;
+    pf::logError("operator new: %u bytes failed, called from %p", unsigned(size), __builtin_return_address(0));
+    logHeap("operator new failed");
+    std::terminate();
+}
+
+void* operator new[](std::size_t size)
+{
+    return operator new(size);
+}
+
+void operator delete(void* p) noexcept
+{
+    free(p);
+}
+
+void operator delete[](void* p) noexcept
+{
+    free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept
+{
+    free(p);
+}
+
+void operator delete[](void* p, std::size_t) noexcept
+{
+    free(p);
+}
+
 static void onTerminate()
 {
     logHeap("std::terminate (an uncaught exception from the C++ library, std::bad_alloc when out of heap)");

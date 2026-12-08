@@ -24,6 +24,10 @@ std::string s_path;
 LwMutex s_lock("pgo");
 Thread* s_thread = nullptr;
 Semaphore* s_stop = nullptr;
+// A file handle held between writes: in races the game keeps ~68 files open and fopen of the .part file failed
+// after ~150 s (profile runs pgo2_a/b, 2026-12-08). Closed just before a write, opened again after it.
+FILE* s_reserve = nullptr;
+std::string s_reservePath;
 
 int writerEntry(void*)
 {
@@ -37,6 +41,8 @@ int writerEntry(void*)
 void start(const char* path)
 {
     s_path = path;
+    s_reservePath = s_path + ".reserve";
+    s_reserve = fopen(s_reservePath.c_str(), "wb");
     s_stop = new Semaphore("pgo_stop", 0);
     s_thread = new Thread("pgo_writer", &writerEntry, nullptr, Thread::PriorityLow, 64 * 1024);
     s_thread->start();
@@ -61,6 +67,15 @@ void write()
     if (s_path.empty())
         return;
     const std::string part = s_path + ".part";
+    if (s_reserve)
+    {
+        fclose(s_reserve);
+        s_reserve = nullptr;
+    }
+    struct Reopen
+    {
+        ~Reopen() { if (!s_reserve) s_reserve = fopen(s_reservePath.c_str(), "wb"); }
+    } reopen;
     FILE* file = fopen(part.c_str(), "wb");
     if (!file)
     {

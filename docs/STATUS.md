@@ -1627,6 +1627,28 @@ fx_career, fx_boss5 (PGO build of the branch).
   new profiles for a small gain); audio mixing / EQ / volume changes (need a listening test); hidden cursor (user's
   decision).
 
+## Brightness against the PC, road lighting (2026-12-08)
+- Cause of "darker than my PC": the user's PC runs WidescreenFix/FusionFix with ConsoleLighting and ConsoleGamma.
+  The vanilla PC game matches the Vita. ConsoleLighting writes 1.35f to [0xa6c204] (world cvVertexPowerBrightness
+  power, vector 0xa6c204 used by the setters 007497b9 / 00748a70 ... while [0xa99bbc] == 6) and uses brightness 2.0
+  (1.9 for IDI_WORLDNORMALMAP_FX / IDI_WATERSHADER_FX). ConsoleGamma is an end-of-frame ps_3_0: per channel
+  lerp(0.541901 x, x^1.13465 (1 - 2^(-13.5305 x)), saturate(6.56649 x + 0.311465)).
+  Ported: console_lighting (main.cpp write + d3dx9_fx consoleLighting) and console_gamma (blit_f.cg), both default
+  on. Matched spawn frame (PC SkipFE boot race: [0xa9e620]=1, [0xa6313c]=5000, [0xa63154]=2, [0xa9e640]=30.0f,
+  [0xa9e644]=0 written into the suspended process; work/pc_boot/low_spawn1.png) vs run spawn5: luma p25/p50
+  8.1/15.3 vs PC 6.9/14.8 (was 19.9/30.0 with console_lighting only, washed out). Highlights still lower on the Vita.
+- Car environment map: the Carbon car path never set g_carCubeSampled, so frame_natives skipped the cube faces and
+  the reflection sampled a black cube. Now set when the pass has ENVIROMAP_SAMPLER (run spawn6: 1200 faces drawn per
+  600 frames; cube 256x256 bound). The effect is subtle at night.
+- Road lighting (shader detail 2, Medium/High): cworldrf_v/f port IDI_WORLDREFLECT_FX t4 (normal map, per-pixel
+  headlight with HEADLIGHT_SAMPLER, screen-space road reflection MISCMAP1 times wetness, luminance clamp 1.8) for the
+  passes with stages MISCMAP1/NORMALMAP/HEADLIGHT_SAMPLER (t0/t2/t3/t4; t1 rain falls back to cworld). TANGENT is
+  now a vertex input. shader_detail defaults to game. Free-roam runs: Medium 27.0-27.4 fps (rfmed1/2), High 24.4
+  (rfhigh1) vs 25.2 at the vita level (rfhighv). Players with a registry already clamped to level 1 have to pick
+  Medium/High again in the Video menu.
+- Test pitfall: vita_test.sh without the BUILD argument runs the installed game.bin (here the v0.6.0 release); the
+  first preset/envmap comparisons of the day did that and were discarded.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:
