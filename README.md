@@ -26,11 +26,12 @@
 
 </div>
 
-> **Version 0.6.0, pre-release: online play is back** on the [Warehouse](https://warehouse.games) community server
-> (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
+> **Version 0.7.0, pre-release: the game is no longer too dark.** Car reflections, distance fog, full-brightness
+> menus, the console lighting and gamma of the PC's FusionFix mod, and road lighting on Medium/High. Online play
+> works on the [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
 > free roam and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
 > Medium, 28 on High at 500 MHz); races with AI cars are slower (about 19-20 fps on Low in a Quick Race). There are
-> known issues. Expect bugs; save often. Next up: more performance and graphics improvements.
+> known issues. Expect bugs; save often. Next up: the road on Low (v0.7.1), then performance in races with AI cars.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -199,10 +200,14 @@ in its Options menu and are kept between starts.
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
 | `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps (races with AI cars are slower) |
 | `motion_blur` | `off` (default), `game` | Motion blur (High preset) costs about a quarter of the speed in races; `game` keeps the Video options' choice |
-| `shader_detail` | `vita` (default), `game` | Keeps the world shader level the port draws fully (with the headlight beam); `game` keeps the Video options' choice |
+| `shader_detail` | `game` (default), `vita` | `game` keeps the Video options' choice (Medium and High draw per-pixel road lighting); `vita` keeps the Low preset's level |
 | `racing_resolution` | `640x480` (default), `960x544`, `manual` | Resolution races are drawn in. `640x480` and `960x544` (the Vita's screen) are fixed, the Video options cannot change them; `manual` takes the Video options' choice. `960x544` is sharper but runs at about 25 fps in free roam where `640x480` holds 30; High picks 800x600, which nearly halves the speed |
 | `scenery_scale` | `0.5` (default) to `1` | Small or distant scenery is skipped earlier below `1` (the game's own value); faster |
 | `post_effects` | `on` (default), `off` | The PC's colour grading, glow (bloom) and vignette |
+| `console_lighting` | `on` (default), `off` | The Xbox 360 lighting of the PC's FusionFix / WidescreenFix mod; off is the plain PC lighting |
+| `console_gamma` | `on` (default), `off` | The console contrast curve of the same mod |
+| `road_lighting` | `on` (default), `off` | Per-pixel road lighting with headlight beams on Medium/High |
+| `fog` | `on` (default), `off` | The game's distance fog |
 | `widescreen_fov` | `0`, `1` (default), `2` | Field of view in 16:9: the PC's, wider, widest |
 | `headlights` | `on` (default), `off` | The player's headlight on the road |
 | `carbon_particles` / `carbon_sky` | `on` (default), `off` | Smoke and flares / the moving cloud sky |
@@ -235,7 +240,7 @@ in its Options menu and are kept between starts.
 
 - Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are darker than on PC, the road and the cars most of all (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong). A fix is in progress; until then, raise Brightness in the game's Video options.
+- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 fixes the causes. The road on Low is still a bit darker than on PC (fix planned for v0.7.1).
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance

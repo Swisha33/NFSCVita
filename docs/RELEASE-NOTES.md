@@ -1,5 +1,50 @@
 # Release notes
 
+## v0.7.0 — Lights On (pre-release)
+
+**The game is no longer too dark.** I compared the Vita side by side with the original PC game (same spot, same
+car, Low preset): the Vita really was darker, the road and the cars most of all. That was a set of rendering bugs
+in the port, not how Carbon looks. This release fixes the causes. Install the new `NFSCVita.vpk` over the old one
+with VitaShell; your game files, saves and settings stay.
+
+**Required plugins:** [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) (the fourth CPU core) and
+[PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz, as before.
+
+### Fixed
+- **Cars reflect their surroundings.** The car's environment map (the reflection of the street, lamps and sky)
+  was missing, and after it was added, a bug in the port's speed-up left part or all of the reflection black at
+  random: the car often looked almost black. Cars now have the same reflections as on PC.
+- **Distance fog.** The world, headlight and car shaders skipped the game's fog, so distant buildings turned black
+  instead of fading into the blue night haze.
+- **Menus at full brightness.** Menus, dialogs, the title screen and in-game messages were drawn at half
+  brightness.
+- **Crash when loading a race** (a second Quick Race from the menu could stop with an out-of-memory error).
+
+### New
+- **Console lighting and gamma** (settings `console_lighting` and `console_gamma`, both on by default): the
+  Xbox 360 lighting and contrast curve that PC players add with the FusionFix / WidescreenFix mod. Off gives the
+  plain PC look.
+- **Road lighting on Medium and High:** per-pixel headlight beams on the road with wet reflections, as the PC
+  draws them at its higher shader detail (about 1 fps slower on High). If you had picked Medium or High before,
+  pick it again in the Video options once.
+- **New switches in the LiveArea Settings screen** (Display): console lighting, console gamma, road lighting and
+  distance fog.
+
+### Coming next
+- A fix for the road on Low, which is still a bit darker than on PC (v0.7.1).
+- Performance, above all in races with AI cars.
+
+### Known issues
+- The road on Low is still somewhat darker than on PC, mostly in front of the car.
+- Real races with AI cars run slower than free roam (about 19-20 fps on Low in a Quick Race).
+- The sound can double (repeat a short piece) in busy races.
+- Depth of field is not drawn.
+- A small mouse arrow (the PC's cursor) stays in the middle of the menus.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
+Unofficial, non-commercial fan port, not affiliated with or endorsed by Electronic Arts.
+
 ## v0.6.0 — Online (pre-release)
 
 **Online play is back.** EA shut Carbon's servers down long ago; the port now connects to
