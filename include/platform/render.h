@@ -293,6 +293,10 @@ struct CCarVertexConstants
     float flakes[4];            // cvFlakes
     float fogValue[4];          // cvFogValue
     float fogColour[4];         // cvFogColour, w: cfFogEnable
+    float worldView[16];        // cmWorldView (rows 0-2: the reflection vector's transform)
+    float envmapMin[4];         // cvEnvmapMin
+    float envmapRange[4];       // cvEnvmapRange
+    float envmapPull[4];        // x cfEnvmapPullAmount, y 1 with an environment map
 };
 
 struct CUcapVertexConstants
@@ -476,6 +480,8 @@ struct Sampler
     uint8_t filter;             // bit 0: min linear, bit 1: mag linear
     uint8_t mip;                // Mip
 };
+// Sampler::filter bit 2: a samplerCUBE; without a cube texture it reads a black cube.
+const uint8_t FilterCube = 4;
 
 enum Primitive : uint8_t
 {

@@ -931,6 +931,9 @@ enum CarbonSlot : uint8_t
     CarbonSampleWeights,            // 64: their 16 tap weights
     CarbonFogValue,                 // 4: cvFogValue (world and car fog)
     CarbonFogColour,                // 4: cvFogColour rgb, w = cfFogEnable (0 with setting fog=off)
+    CarbonEnvmapMin,                // 4: car cvEnvmapMin
+    CarbonEnvmapRange,              // 4: car cvEnvmapRange
+    CarbonEnvmapPull,               // 4: x cfEnvmapPullAmount, y 1 with an environment map stage
     CarbonSlotCount
 };
 // debug_frame_dump: the Carbon effect and technique whose pass is open (d3dx9_fx.cpp), or null.

@@ -672,6 +672,11 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
     memset(m_black->data, 0, m_black->bytes);
     for (uint32_t i = 0; i < 64; ++i)
         static_cast<uint8_t*>(m_black->data)[i * 4 + 3] = 0xff;
+    render::TextureDesc blackCube = { texture::FormatARGB8888, 1, true, false, 8, 8 };
+    m_blackCube = static_cast<Texture*>(createTexture(blackCube));
+    if (!m_blackCube)
+        return false;
+    memset(m_blackCube->data, 0, m_blackCube->bytes);
     initLists();
     return true;
 }
@@ -1620,9 +1625,13 @@ void FrameRenderer::upload(void* buffer, const render::UniformField* fields, uin
 // Texture of sampler i of a draw with the sampler's modes; black without a texture.
 SceGxmTexture FrameRenderer::samplerTexture(const render::DrawState& s, uint32_t i) const
 {
-    const Texture* t = s.textures[i] ? static_cast<const Texture*>(s.textures[i]) : m_black;
-    SceGxmTexture texture = t->texture;
     const render::Sampler& sm = s.samplers[i];
+    const Texture* t = static_cast<const Texture*>(s.textures[i]);
+    if (sm.filter & render::FilterCube)
+        t = t && t->desc.cube ? t : m_blackCube;
+    else if (!t)
+        t = m_black;
+    SceGxmTexture texture = t->texture;
     const bool pow2 = powerOfTwo(t->desc.width) && powerOfTwo(t->desc.height);
     auto mode = [pow2](uint8_t a) {
         return !pow2 || a == render::AddressClamp ? SCE_GXM_TEXTURE_ADDR_CLAMP

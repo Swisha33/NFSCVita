@@ -121,6 +121,10 @@ const UniformField s_ccarVertex[] = {
     FIELD(CCarVertexConstants, flakes, "uFlakes"),
     FIELD(CCarVertexConstants, fogValue, "uFogValue"),
     FIELD(CCarVertexConstants, fogColour, "uFogColour"),
+    FIELD(CCarVertexConstants, worldView, "uWorldView"),
+    FIELD(CCarVertexConstants, envmapMin, "uEnvmapMin"),
+    FIELD(CCarVertexConstants, envmapRange, "uEnvmapRange"),
+    FIELD(CCarVertexConstants, envmapPull, "uEnvmapPull"),
 };
 const UniformField s_ccarFragment[] = {
     FIELD(CCarFragmentConstants, alphaTest, "uAlphaTest"),
@@ -224,7 +228,7 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "clear_f", FLOATS(ClearFragmentConstants), COUNT(s_clearFragment), s_clearFragment, 0, 0 },
     { "cworld_f", FLOATS(CWorldFragmentConstants), COUNT(s_cworldFragment), s_cworldFragment, 1, 0 },
     { "cscreen_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 1, 0 },
-    { "ccar_f", FLOATS(CCarFragmentConstants), COUNT(s_ccarFragment), s_ccarFragment, 1, 0 },
+    { "ccar_f", FLOATS(CCarFragmentConstants), COUNT(s_ccarFragment), s_ccarFragment, 2, 0 },
     { "cmask_f", FLOATS(WorldFragmentConstants), COUNT(s_worldFragment), s_worldFragment, 2, 0 },
     { "cparticle_f", FLOATS(CParticleFragmentConstants), COUNT(s_cparticleFragment), s_cparticleFragment, 1, 0 },
     { "csky_f", FLOATS(CSkyFragmentConstants), COUNT(s_cskyFragment), s_cskyFragment, 2, 0 },

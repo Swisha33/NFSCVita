@@ -1,4 +1,7 @@
-// Carbon car effect, Vita preset: IDI_CAR_FX technique 3 (vs_1_1) without specular and environment map.
+// Carbon car effect, Vita preset: IDI_CAR_FX technique 3 (vs_1_1, car_t3p0_vs).
+// Environment map: reflection vector R = 2|n.v| n - v, its z pulled by cfEnvmapPullAmount, normalised, through
+// cmWorldView; its colour oD1.xyz = cvEnvmapMin + cvEnvmapRange * min(pow(n.v, cvPowers.z), cvClampAndScales.y)
+// * cvClampAndScales.w.
 // Diffuse = clamp(harmonic(normal)) * (cvDiffuseMin + s * cvDiffuseRange), s = min(pow(n.v, cvPowers.x),
 // cvClampAndScales.x) * cvClampAndScales.z with v the direction to the eye (cvLocalEyePos, object space).
 
@@ -16,9 +19,15 @@ void main(
     uniform float4 uFlakes,           // cvFlakes
     uniform float4 uFogValue,         // cvFogValue
     uniform float4 uFogColour,        // cvFogColour, w: cfFogEnable
+    uniform float4 uWorldView[4],     // cmWorldView
+    uniform float4 uEnvmapMin,        // cvEnvmapMin
+    uniform float4 uEnvmapRange,      // cvEnvmapRange
+    uniform float4 uEnvmapPull,       // x: cfEnvmapPullAmount, y: 1 with an environment map, else 0
     float4 out vPosition : POSITION,
     float4 out vDiffuse : COLOR0,
-    float4 out vTex0 : TEXCOORD0)     // xy: texture coordinates, z: oD1.w of technique 2 (decal light), w: fog
+    float3 out vEnvColour : COLOR1,   // environment map colour (oD1.xyz)
+    float4 out vTex0 : TEXCOORD0,     // xy: texture coordinates, z: oD1.w of technique 2 (decal light), w: fog
+    float3 out vReflect : TEXCOORD1)  // reflection vector (oT0.xyz)
 {
     vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
     float3 n = aNormal;
@@ -39,4 +48,11 @@ void main(
     // cfFogEnable (uFogColour.w). The fragment program blends toward cvFogColour by it, as D3D's FOGCOLOR does.
     float fogBase = 1.0 - saturate((uFogValue.x - vPosition.z) * uFogValue.y);
     vTex0.w = fogBase > 0.0 ? pow(fogBase, uFogValue.w) * uFogValue.z * uFogColour.w : 0.0;
+    float3 r = 2.0 * abs(dot(v, n)) * n - v;
+    r.z -= uEnvmapPull.x * r.z;
+    r = normalize(r);
+    vReflect = r.x * uWorldView[0].xyz + r.y * uWorldView[1].xyz + r.z * uWorldView[2].xyz;
+    float pe = ndv > 0.0 ? pow(ndv, uPowers.z) : 0.0;
+    float e = min(pe, uClampAndScales.y) * uClampAndScales.w;
+    vEnvColour = saturate(uEnvmapMin.xyz + e * uEnvmapRange.xyz) * uEnvmapPull.y;
 }

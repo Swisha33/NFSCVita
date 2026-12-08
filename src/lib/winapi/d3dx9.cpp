@@ -571,7 +571,8 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
         || effect.kind == EffectKindCarbonUcap)
         return slot == 0 ? 0 : -1;
     if (effect.kind == EffectKindCarbonCar)
-        return slot == 0 ? int(effect.pass) : -1;   // the stage of DIFFUSEMAP_SAMPLER (FxEffect::record)
+        // Slot 0: the stage of DIFFUSEMAP_SAMPLER, slot 1: of ENVIROMAP_SAMPLER (0xff: none; FxEffect::record).
+        return slot == 0 ? int(effect.pass) : slot == 1 && effect.pad[0] != 0xff ? int(effect.pad[0]) : -1;
     if (effect.kind == EffectKindCarbonMask || effect.kind == EffectKindCarbonSky)
         return slot < 2 ? int(slot) : -1;
     const EffectKind kind = effect.kind < EffectCount ? EffectKind(effect.kind) : EffectFilter;
@@ -594,12 +595,13 @@ const int s_carbonSlots[CarbonSlotCount] = { PWorldViewProj, PTextureOffset, PDi
                                              PHarmonicCoeff, PLocalEyePos, PSpecularMin, PSpecularRange,
                                              PEnvmapMin, PEnvmapRange, PHeadlightColor, PWorldView, PBlendMatrices,
                                              PBlendMatrices, PBlendMatrices, PBlendMatrices, PWorld, PHeadlightWVP,
-                                             PBlendMatrices, PBlendMatrices, PHeadlightPos, PFogColor };
+                                             PBlendMatrices, PBlendMatrices, PHeadlightPos, PFogColor,
+                                             PReflectedProj, PReflectedProj, PReflectedProj };
 // Offset of a slot inside its parameter: Carbon's UCAP PCA weights follow the 16 bone matrices (BlendMatrices holds
 // 256 + 3 * 32 floats).
 // The screen effects' tap offsets and weights use the bone matrices' floats too.
 const uint32_t s_carbonSlotOffsets[CarbonSlotCount] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 288, 320, 0, 0,
-                                                        0, 64, 0, 0 };
+                                                        0, 64, 0, 0, 0, 4, 8 };
 }
 
 uint16_t carbonBlockCreate()
@@ -704,8 +706,10 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     {
         b.vertexProgram = render::VpCCar;
         b.fragmentProgram = render::FpCCar;
-        b.samplerCount = 1;
+        b.samplerCount = 2;
         b.samplers[0] = samplerOf(render::AddressWrap, true);
+        b.samplers[1] = samplerOf(render::AddressClamp, true);
+        b.samplers[1].filter |= render::FilterCube;
         b.deviceStates = true;
         return;
     }
@@ -856,6 +860,10 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.flakes, own + s_offsets[PTextureOffset], sizeof(c.flakes));
         memcpy(c.fogValue, own + s_offsets[PHeadlightPos], sizeof(c.fogValue));
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
+        memcpy(c.worldView, own + s_offsets[PWorldView], sizeof(c.worldView));
+        memcpy(c.envmapMin, own + s_offsets[PReflectedProj], sizeof(c.envmapMin));
+        memcpy(c.envmapRange, own + s_offsets[PReflectedProj] + 4, sizeof(c.envmapRange));
+        memcpy(c.envmapPull, own + s_offsets[PReflectedProj] + 8, sizeof(c.envmapPull));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))

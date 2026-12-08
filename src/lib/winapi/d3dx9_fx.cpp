@@ -179,6 +179,7 @@ struct FxPass
     bool commitCached = false;
     int8_t headlight = -1;              // world family: stage 1 is HEADLIGHT_SAMPLER_OLD (1) or not (0)
     int8_t diffuseStage = -1;           // car family: stage of DIFFUSEMAP_SAMPLER
+    int8_t envStage = -1;               // car family: stage of ENVIROMAP_SAMPLER (-1: none)
     // BeginPass's states in their order, built on first use (applyPass): kind 0 render state (a = state), 1 stage
     // state (b = stage, a = type), 2 sampler state (b = stage, a = type), 3 a state the loop handles itself
     // (a = index in states: sampler texture, pixel shader). Walking the 112-byte FxStates and checking each was
@@ -326,7 +327,7 @@ enum FxFamily : uint8_t
     FamilyNone,
     FamilyWorld,        // cworld: the "lowlod" world shaders
     FamilyScreen,       // clip-space quads: cscreen (sampler 0 as it is), cpost (tap filters), cvt (visual treatment)
-    FamilyCar,          // ccar: harmonic diffuse light, paint and decals, no specular or environment map
+    FamilyCar,          // ccar: harmonic diffuse light, paint and decals, environment map (no specular)
     FamilyMask,         // cmask: front-end quads cut out by a mask texture (the minimap)
     FamilyParticle,     // cparticle: camera-facing particle and flare quads (not streak_flares)
     FamilyBone,         // UG1VITA's worldbone_v / world_f: skinned meshes (cutscene characters)
@@ -536,7 +537,7 @@ public:
                     : m_family == FamilyMask && m_fe ? 1 : 0;
         // Screen variant 5 (picture-in-picture): the stages of the scene and of the mask.
         const bool pip = m_family == FamilyScreen && m_screenVariant == 5;
-        effect.pad[0] = pip ? m_pipScene : 0;
+        effect.pad[0] = pip ? m_pipScene : m_family == FamilyCar ? m_envStage : 0;
         effect.pad[1] = pip ? m_pipMask : 0;
         for (uint32_t i = 0; i < render::MaxSamplers; ++i)
             textures[i] = nullptr;
@@ -663,6 +664,7 @@ public:
     mutable std::pair<const char*, int> m_literalSlots[32] = {};
     mutable std::vector<std::pair<const char*, int>> m_literalIndices;     // literalIndex cache   // IDI_SKY_FX technique 0 open: csky programs
     uint8_t                     m_diffuseStage = 1;     // car family: stage of DIFFUSEMAP_SAMPLER in the open pass
+    uint8_t                     m_envStage = 0xff;      // car family: stage of ENVIROMAP_SAMPLER, 0xff: none
     uint8_t                     m_screenVariant = 0;    // screen family: the pass's program (screenPass)
     uint8_t                     m_pipScene = 1;         // screen variant 5: stage of MISCMAP1_SAMPLER (the scene)
     uint8_t                     m_pipMask = 0;          // screen variant 5: stage of OPACITYMAP_SAMPLER (the mask)
@@ -1836,31 +1838,53 @@ void applyFamily(FxEffect& fx, Device& device)
     if (fx.family() == FamilyCar)
     {
         fx.m_diffuseStage = 1;
+        fx.m_envStage = 0xff;
         if (fx.m_technique < fx.m_techniques.size() && fx.m_pass < fx.m_techniques[fx.m_technique].passes.size())
         {
             FxPass& pass = fx.m_techniques[fx.m_technique].passes[fx.m_pass];
             if (pass.diffuseStage < 0 || !pass.samplersParsed)
             {
-                uint8_t stage = 1;
+                uint8_t stage = 1, env = 0xff;
                 for (const std::pair<uint32_t, std::string>& s : pass.samplers)
+                {
                     if (s.second == "DIFFUSEMAP_SAMPLER" && s.first < render::MaxSamplers)
                         stage = uint8_t(s.first);
+                    if (s.second == "ENVIROMAP_SAMPLER" && s.first < render::MaxSamplers)
+                        env = uint8_t(s.first);
+                }
                 if (pass.samplersParsed)
+                {
                     pass.diffuseStage = int8_t(stage);
+                    pass.envStage = env == 0xff ? int8_t(-1) : int8_t(env);
+                }
                 fx.m_diffuseStage = stage;
+                fx.m_envStage = env;
             }
             else
+            {
                 fx.m_diffuseStage = uint8_t(pass.diffuseStage);
+                fx.m_envStage = pass.envStage < 0 ? 0xff : uint8_t(pass.envStage);
+            }
+            // setting car_envmap=off: no environment map (the car as before the reflection).
+            static pf::LazyBool envmap_setting;
+            if (!envmap_setting.get("car_envmap", true))
+                fx.m_envStage = 0xff;
         }
         struct { const char* name; CarbonSlot slot; uint32_t n; } const params[] = {
             { "WorldViewProj", CarbonWvp, 16 }, { "cavHarmonicCoeff", CarbonHarmonic, 40 },
             { "cvLocalEyePos", CarbonLocalEyePos, 4 }, { "cvDiffuseMin", CarbonDiffuseMin, 4 },
             { "cvDiffuseRange", CarbonDiffuseRange, 4 }, { "cvPowers", CarbonPowers, 4 },
             { "cvClampAndScales", CarbonClampAndScales, 4 }, { "cvVinylScales", CarbonVinylScales, 4 },
-            { "cvFlakes", CarbonTextureOffset, 4 } };
+            { "cvFlakes", CarbonTextureOffset, 4 }, { "cmWorldView", CarbonWorldView, 16 },
+            { "cvEnvmapMin", CarbonEnvmapMin, 4 }, { "cvEnvmapRange", CarbonEnvmapRange, 4 } };
         for (const auto& p : params)
             fx.paramStore(d, p.slot, p.name, p.n);
         storeFog(fx, d);
+        // cfEnvmapPullAmount (x); y: 1 with an environment map stage, else 0 (no reflection).
+        float pull[4] = {};
+        fx.floatsOf("cfEnvmapPullAmount", pull, 1);
+        pull[1] = fx.m_envStage != 0xff ? 1.0f : 0.0f;
+        fx.plainStore(d, CarbonEnvmapPull, pull, 4);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon car effect draws with ccar_v / ccar_f");
         return;

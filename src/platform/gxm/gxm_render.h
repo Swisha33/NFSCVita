@@ -421,6 +421,7 @@ private:
     uint16_t*               m_sequence = nullptr;       // 0..65535
     SceUID                  m_arenaUid = -1;
     Texture*                m_black = nullptr;          // read by samplers without a texture
+    Texture*                m_blackCube = nullptr;      // read by cube samplers without a cube texture
     uint32_t                m_nextTicket = 1;
     Mutex*                  m_uploadLock = nullptr;
     CondVar*                m_uploadDone = nullptr;
