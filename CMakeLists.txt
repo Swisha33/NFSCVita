@@ -46,6 +46,7 @@ option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSU_ASSERT_SOFT      "Log failed assertions instead of trapping" OFF)
 # Profile-guided optimisation: cmake/gcc.cmake, cmake/clang.cmake.
 option(NFSU_PGO_GENERATE "Instrument for a PGO profile" OFF)
+option(NFSU_CSPGO_GENERATE "With NFSU_PGO_USE (clang): instrument for a context-sensitive profile" OFF)
 set(NFSU_PGO_USE "" CACHE STRING "Profile to optimise with: nfsu.gcov files (gcc, a list) or an indexed .profdata (clang)")
 if(NFSU_PGO_GENERATE AND NFSU_PGO_USE)
   message(FATAL_ERROR "NFSU_PGO_GENERATE and NFSU_PGO_USE exclude each other")

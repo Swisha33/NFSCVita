@@ -78,6 +78,19 @@ elseif(NFSU_PGO_USE)
   # Sources compiled with the profile are rebuilt when it changes.
   set_property(SOURCE ${NFSU_GENERATED_SOURCES} ${NFSU_RUNTIME_SOURCES} src/nfsc/main.cpp
                APPEND PROPERTY OBJECT_DEPENDS "${NFSU_PGO_USE}")
+  # Context-sensitive PGO (-CsPgoGenerate): instrumented after inlining with the first profile; the run's profile is
+  # merged with it (llvm-profdata merge first.profdata cs.profraw) for the final -PgoUse build.
+  if(NFSU_CSPGO_GENERATE)
+    include(cmake/pgo-runtime.cmake)
+    nfsu_pgo_runtime(NFSU_PGO_RUNTIME)
+    list(APPEND NFSU_CLANG_FLAGS -fcs-profile-generate -fprofile-update=prefer-atomic)
+    list(APPEND NFSU_CLANG_GAME_FLAGS -fcs-profile-generate -fprofile-update=prefer-atomic)
+    list(APPEND NFSU_CLANG_LINK_FLAGS -fcs-profile-generate)
+    list(APPEND NFSU_CLANG_LIGHT_FLAGS -fno-profile-generate)
+    list(APPEND NFSU_RUNTIME_DEFINES NFSU_PGO_GENERATE)
+    list(APPEND NFSU_CLANG_SOURCES src/platform/pgo.cpp)
+    set(NFSU_CLANG_LIBRARIES ${NFSU_PGO_RUNTIME})
+  endif()
 endif()
 
 message(STATUS "clang build: ThinLTO ${NFSU_LTO}, PGO generate ${NFSU_PGO_GENERATE} (list '${NFSU_PGO_LIST}'), "

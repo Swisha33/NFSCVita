@@ -1649,6 +1649,22 @@ fx_career, fx_boss5 (PGO build of the branch).
 - Test pitfall: vita_test.sh without the BUILD argument runs the installed game.bin (here the v0.6.0 release); the
   first preset/envmap comparisons of the day did that and were discarded.
 
+- Race-load crash (menu Quick Race, second race): std::bad_alloc of a 4 MB D3DXLoadSurfaceFromSurface texel buffer
+  (1024x1024 RGBA) when the newlib heap had no contiguous 4 MB; v0.6.0 got through by luck (peak 25.6 of ~27 MB).
+  Large texel scratch now comes from CDRAM memory blocks (d3dx9_30.cpp ScratchAllocator); 8 Quick Race runs since,
+  no crash. A failed operator new logs its size; requests of 1 MB or more log a stack scan (the module loads at an
+  offset from the ELF's link address: compare with the logged address of logStackCode).
+- PGO re-recorded (work/pgo_1208.profdata: free-roam AI drive, boot race with 3 opponents, menu Quick Race, front
+  end; runs pgo2_*). Recording fixes: nfsc.cpp (start-up registration) is not instrumented (the instrumented
+  compile ran out of memory), and the profile writer keeps a reserved file handle (with ~68 guest files open the
+  .part file could not be created after ~150 s). Same source, Quick Race 420 s, 3 alternating runs each (qab*):
+  pgo_040 19.1 / 18.8 / 19.0, pgo_1208 18.6 / 19.6 / 19.4 fps: no measurable difference; pgo_1208 kept (covers the
+  new shader paths).
+- CS-PGO (tools/build.ps1 -PgoUse X -CsPgoGenerate, build-release-cspgogen; profile work/pgo_1208cs.profdata):
+  Quick Race, 3 alternating pairs (qcs*): CS 19.2 / 19.4 / 19.2 vs pgo_1208 19.7 / 19.9 / 20.2 fps: 3 % slower.
+  Not used. Hot/cold splitting: lld's script already groups .text.hot / .text.unlikely from the profile;
+  -fsplit-machine-functions is not supported for ARMv7 by clang 22.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:

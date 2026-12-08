@@ -24,6 +24,7 @@ param(
     [ValidateSet('gcc', 'clang')][string]$Compiler = 'clang',
     [switch]$NoLto,
     [switch]$PgoGenerate,
+    [switch]$CsPgoGenerate,
     [string]$PgoList,
     [string[]]$PgoUse,
     [switch]$NoPgo,
@@ -36,6 +37,7 @@ if ($PgoList -and -not ($PgoGenerate -and $Compiler -eq 'clang')) { throw '-PgoL
 if ($PgoList) { $PgoList = (Resolve-Path $PgoList).Path -replace '\\', '/' }
 if ($SymbolOrder) { $SymbolOrder = (Resolve-Path $SymbolOrder).Path -replace '\\', '/' }
 if ($PgoGenerate -and $PgoUse) { throw '-PgoGenerate and -PgoUse exclude each other' }
+if ($CsPgoGenerate -and -not ($PgoUse -and $Compiler -eq 'clang')) { throw '-CsPgoGenerate needs -Compiler clang -PgoUse' }
 if ($PgoUse -and $Compiler -eq 'clang' -and $PgoUse.Count -ne 1) { throw '-PgoUse with clang takes one merged .profdata' }
 $PgoUse = @($PgoUse | Where-Object { $_ } | ForEach-Object { (Resolve-Path $_).Path -replace '\\', '/' })
 
@@ -57,7 +59,7 @@ if ($Compiler -eq 'clang') {
     }
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if ($Compiler -eq 'clang') { $suffix = if ($PgoGenerate) { '-pgogen' } elseif ($PgoUse) { '-clangpgo' } else { '-clang' } }
+if ($Compiler -eq 'clang') { $suffix = if ($PgoGenerate) { '-pgogen' } elseif ($CsPgoGenerate) { '-cspgogen' } elseif ($PgoUse) { '-clangpgo' } else { '-clang' } }
 else { $suffix = if ($PgoGenerate) { '-gcov' } elseif ($PgoUse) { '-pgo' } else { '' } }
 $build = Join-Path $repo "build-$($Config.ToLower())$suffix"
 $generated = Join-Path $repo 'src/nfsc/generated'
@@ -167,7 +169,7 @@ if ($Clean -and (Test-Path $build)) { Remove-Item $build -Recurse -Force -ErrorA
 
 # Reconfigures when the compiler options (and the profiles' contents) differ from build-options.txt in the build folder.
 $compilerOptions = @("-DNFSU_COMPILER=$Compiler", "-DNFSU_PGO_GENERATE=$(if ($PgoGenerate) { 'ON' } else { 'OFF' })",
-                     "-DNFSU_PGO_USE=$($PgoUse -join ';')")
+                     "-DNFSU_PGO_USE=$($PgoUse -join ';')", "-DNFSU_CSPGO_GENERATE=$(if ($CsPgoGenerate) { 'ON' } else { 'OFF' })")
 if ($Compiler -eq 'clang') {
     $compilerOptions += "-DNFSU_LTO=$(if ($NoLto) { 'OFF' } else { 'ON' })", "-DNFSU_PGO_LIST=$PgoList",
                         "-DNFSU_HOT_CALLSITE=$HotCallsite", "-DNFSU_SYMBOL_ORDER=$SymbolOrder"
