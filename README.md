@@ -52,8 +52,8 @@ Taken on a PS Vita (960x544).
 
 | | |
 |---|---|
-| ![A race entering Historic Chinatown](assets/screenshots/race-chinatown.png) | ![High preset: the car beside a neon-lit building](assets/screenshots/high-preset-neon.png) |
-| ![High preset: cornering under streetlights](assets/screenshots/high-preset-turn.png) | ![Headlights at night](assets/screenshots/headlights-front.png) |
+| ![Quick Race start with AI opponents (Medium preset)](assets/screenshots/race-chinatown.png) | ![High preset: Chinatown at night](assets/screenshots/high-preset-neon.png) |
+| ![High preset: cornering under streetlights](assets/screenshots/high-preset-turn.png) | ![High preset: headlights and car reflections](assets/screenshots/headlights-front.png) |
 | ![Main menu with PlayStation button prompts](assets/screenshots/main-menu.png) | ![Console on-screen keyboard (text_entry=console)](assets/screenshots/console-keyboard.png) |
 | ![Online lobby on the Warehouse server, chat box at the bottom](assets/screenshots/online-lobby.png) | ![An online race on the Warehouse server](assets/screenshots/online-race.png) |
 | ![Racing online from the Vita](assets/screenshots/online-race-2.png) | ![Online race results](assets/screenshots/online-standings.png) |
