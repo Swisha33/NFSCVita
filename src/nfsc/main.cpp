@@ -1622,6 +1622,14 @@ int main(int, char**)
         s_aiDrive = pf::Config::getBool("ai_drive", false);
         nfsc::installPad();
         win32::d3d9::bridge::setPresentHook(framePresent);
+        // Setting console_lighting (default on): the Xbox 360 lighting of the PC's WidescreenFix / FusionFix
+        // (GRAPHICS.ConsoleLighting): power 1.35 in the in-game cvVertexPowerBrightness vector (PC data 2.0); the
+        // brightness half is in d3dx9_fx.cpp consoleLighting.
+        if (pf::Config::getBool("console_lighting", true))
+        {
+            const float power = 1.35f;
+            memcpy(win32::g_guestBase + 0x00a6c204, &power, 4);
+        }
         if (pf::Config::getBool("boot_race", false))
         {
             app.getMemory<x86::reg32>(0x00a9e620) = 1;

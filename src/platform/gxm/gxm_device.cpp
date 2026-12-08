@@ -28,6 +28,13 @@ extern const unsigned char shader_clear_v[];
 extern const unsigned char shader_clear_f[];
 }
 
+// Setting console_gamma (default on): the blit applies the PC mod's console contrast curve (blit_f.cg).
+static const float& consoleGamma()
+{
+    static const float s_console = pf::Config::getBool("console_gamma", true) ? 1.0f : 0.0f;
+    return s_console;
+}
+
 namespace pf { namespace gxm {
 
 void Rect::unite(const Rect& r)
@@ -433,6 +440,7 @@ struct Device::Impl
     SceGxmVertexProgram*    clearV = nullptr;
     SceGxmFragmentProgram*  clearF = nullptr;
     const SceGxmProgramParameter* blitGammaParam = nullptr;
+    const SceGxmProgramParameter* blitConsoleParam = nullptr;   // setting console_gamma
     const SceGxmProgramParameter* clearColorParam = nullptr;
     unsigned int            blitTextureUnit = 0;
 
@@ -648,6 +656,7 @@ bool Device::Impl::initPrograms()
     }
     blitTextureUnit = resourceIndex(blitFProgram, "uTexture");
     blitGammaParam = sceGxmProgramFindParameterByName(blitFProgram, "uInvGamma");
+    blitConsoleParam = sceGxmProgramFindParameterByName(blitFProgram, "uConsole");
 
     SceGxmVertexAttribute clearAttribute = { 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, uint16_t(resourceIndex(clearVProgram, "aPosition")) };
     result = sceGxmShaderPatcherCreateVertexProgram(patcher, clearVId, &clearAttribute, 1, &quadStream, 1, &clearV);
@@ -664,7 +673,7 @@ bool Device::Impl::initPrograms()
         return false;
     }
     clearColorParam = sceGxmProgramFindParameterByName(clearFProgram, "uColor");
-    if (!clearColorParam || !blitGammaParam)
+    if (!clearColorParam || !blitGammaParam || !blitConsoleParam)
     {
         logError("shader uniforms not found");
         return false;
@@ -896,6 +905,7 @@ void Device::Impl::present(const Present& image, uint32_t frameIndex)
             void* uniforms = nullptr;
             sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
             sceGxmSetUniformDataF(uniforms, blitGammaParam, 0, 1, &invGamma);
+            sceGxmSetUniformDataF(uniforms, blitConsoleParam, 0, 1, &consoleGamma());
         }
         // Scaled windows are filtered; a window shown 1:1 (960x544) is copied texel for texel.
         const SceGxmTextureFilter filter = (box.x1 - box.x0 == int(image.width) && box.y1 - box.y0 == int(image.height))
@@ -942,6 +952,7 @@ void Device::Impl::blitPrograms()
     void* uniforms = nullptr;
     sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
     sceGxmSetUniformDataF(uniforms, blitGammaParam, 0, 1, &invGamma);
+    sceGxmSetUniformDataF(uniforms, blitConsoleParam, 0, 1, &consoleGamma());
 }
 
 // A frame with a scene that clears or tests depth (3D).

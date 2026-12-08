@@ -24,6 +24,8 @@
 namespace win32 { namespace d3d9
 {
 
+extern bool g_carCubeSampled;   // d3dx9.cpp
+
 namespace
 {
 
@@ -382,7 +384,8 @@ class FxEffect : public Object, public EffectPass
 public:
     FxEffect(Object* device, Object* pool, const std::string& name)
         :   Object(KindFxEffect), m_device(device), m_pool(pool), m_name(name), m_family(familyOf(name)),
-            m_fe(name == "IDI_FE_FX")
+            m_fe(name == "IDI_FE_FX"),
+            m_consoleBrightness(name == "IDI_WORLDNORMALMAP_FX" || name == "IDI_WATERSHADER_FX" ? 1.9f : 2.0f)
     {
         if (m_device)
             m_device->addRef();
@@ -659,6 +662,7 @@ public:
     reg32                       m_guestCreator = 0;
     bool                        m_skyProcedural = false;
     const bool                  m_fe;                   // IDI_FE_FX: mask family pass 1 (cfe_f)
+    const float                 m_consoleBrightness;    // console_lighting: in-game cvVertexPowerBrightness.y
     mutable FxName m_nameKind = FxNameUnknown;
     std::vector<std::pair<reg32, int>> m_nameIndices;       // param() cache for name handles
     mutable std::pair<const char*, int> m_literalSlots[32] = {};
@@ -1595,6 +1599,23 @@ namespace
 // with cfFogEnable in w. In the city the game sets (50, 0.02, 0.26, 2), enabled for ~93 % of world draws (run fog1):
 // geometry beyond ~50 units takes 26 % of the blue-grey fog colour. Without it distant black stayed black.
 // Setting fog (default on).
+// Setting console_lighting (default on): the Xbox 360 lighting that the PC's WidescreenFix / FusionFix applies
+// (GRAPHICS.ConsoleLighting, "LightingFix"): the in-game vector at 0xa6c204 gets power 1.35 (written at start-up,
+// nfsc/main.cpp) and the brightness the effects' setters read from [0xa650e0] becomes 2.0 (007497b9), 1.9 for the
+// normal-mapped world and water (00748a70). The PC with the mod (trace work/pctrace/spawn_low.trace): world t3
+// (1.35, 2.0), worldnormalmap t3 / water (1.35, 1.9); vanilla Carbon (2.0, 1.0) on the same spot is 3x darker.
+void consoleLighting(FxEffect& fx, Device* d)
+{
+    static pf::LazyBool console_setting;
+    if (!console_setting.get("console_lighting", true))
+        return;
+    float pb[4];
+    if (!fx.floatsOf("cvVertexPowerBrightness", pb, 4) || pb[0] != 1.35f)
+        return;     // the front end's vector (0xa6c214) or no value: unchanged
+    pb[1] = fx.m_consoleBrightness;
+    fx.plainStore(d, CarbonPowerBrightness, pb, 4);
+}
+
 void storeFog(FxEffect& fx, Device* d)
 {
     static pf::LazyBool fog_setting;
@@ -1758,6 +1779,19 @@ void applyFamily(FxEffect& fx, Device& device)
         fx.paramStore(d, CarbonTextureOffset, "cfSkyFogFalloff", 4);
         fx.paramStore(d, CarbonFragmentScale, "cvFogColour", 4);
         fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4);
+        // Setting debug_fog: the sky's fog falloff and power/brightness every 300 sky commits.
+        static pf::LazyBool s_skyFog_setting;
+        static uint32_t s_skyCommits = 0;
+        if (s_skyFog_setting.get("debug_fog", false) && s_skyCommits++ % 300 == 0)
+        {
+            float falloff[4] = {}, pbv[4] = {}, fogc[4] = {};
+            fx.floatsOf("cfSkyFogFalloff", falloff, 4);
+            fx.floatsOf("cvVertexPowerBrightness", pbv, 4);
+            fx.floatsOf("cvFogColour", fogc, 4);
+            pf::logInfo("debug_fog: sky falloff (%g, %g) power/brightness (%g, %g) fog colour (%g, %g, %g)",
+                        double(falloff[0]), double(falloff[1]), double(pbv[0]), double(pbv[1]), double(fogc[0]),
+                        double(fogc[1]), double(fogc[2]));
+        }
         fx.floatsOf("cvLocalEyePos", eye, 3);
         eye[3] = 1.0f;
         fx.floatsOf("cfTimeTicker", time, 1);
@@ -1884,6 +1918,8 @@ void applyFamily(FxEffect& fx, Device& device)
         float pull[4] = {};
         fx.floatsOf("cfEnvmapPullAmount", pull, 1);
         pull[1] = fx.m_envStage != 0xff ? 1.0f : 0.0f;
+        if (fx.m_envStage != 0xff)
+            win32::d3d9::g_carCubeSampled = true;    // frame_natives: the cube faces are drawn (else skipped, black)
         fx.plainStore(d, CarbonEnvmapPull, pull, 4);
         device.setEffectPass(&fx);
         D3D_LOG_ONCE("d3dx9: Carbon car effect draws with ccar_v / ccar_f");
@@ -1892,7 +1928,9 @@ void applyFamily(FxEffect& fx, Device& device)
     float offset[4] = {}, pb[4], scale[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
     fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
     fx.paramStore(d, CarbonTextureOffset, "cvTextureOffset", 4);
-    if (!fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4, false))
+    if (fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4, false))
+        consoleLighting(fx, d);
+    else
     {
         // IDI_WORLDREFLECT_FX (vs_3_0): pow(colour, 1.3) * 2; IDI_WORLDPRELIT_FX: colour, then mul_x2.
         const bool reflect = kind == FxNameWorldReflect;

@@ -1,7 +1,12 @@
-// Shows the front image with the gamma table: colour^(1/gamma).
+// Shows the front image with the gamma table: colour^(1/gamma). uConsole 1 (setting console_gamma): first the
+// contrast curve of the PC's WidescreenFix / FusionFix GRAPHICS.ConsoleGamma (its ps_3_0 at the end of the frame):
+// lerp(0.541901 x, x^1.13465 * (1 - 2^(-13.5305 x)), saturate(6.56649 x + 0.311465)).
 
-half4 main(float2 vTexCoord : TEXCOORD0, uniform sampler2D uTexture, uniform half uInvGamma) : COLOR
+half4 main(float2 vTexCoord : TEXCOORD0, uniform sampler2D uTexture, uniform half uInvGamma, uniform half uConsole)
+    : COLOR
 {
-    half3 color = tex2D<half4>(uTexture, vTexCoord).rgb;
+    float3 x = tex2D(uTexture, vTexCoord).rgb;
+    float3 curve = lerp(x * 0.541901, pow(x, 1.13465) * (1.0 - exp2(x * -13.5305)), saturate(x * 6.56649 + 0.311465));
+    half3 color = lerp(x, curve, uConsole);
     return half4(pow(color, uInvGamma), 1.0);
 }
