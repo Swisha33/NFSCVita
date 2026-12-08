@@ -235,7 +235,7 @@ in its Options menu and are kept between starts.
 
 - Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are as dark as on PC: raise Brightness in the game's Video options.
+- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Night scenes are darker than on PC, the road and the cars most of all (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong). A fix is in progress; until then, raise Brightness in the game's Video options.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance

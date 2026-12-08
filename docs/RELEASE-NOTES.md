@@ -131,7 +131,7 @@ Helped us (their finding, our own fix):
 - the "coming soon" text for the online dialogs.
 
 Not useful for our port:
-- dimmer characters and world brightness changes (ours already match the PC's techniques);
+- dimmer characters and world brightness changes (correction: these notes said ours already matched the PC; a later side-by-side test showed the Vita was darker than the PC, which is being fixed in the renderer);
 - a file-handle cache (files are never reopened in our port);
 - NEON swizzle / audio mixing, RPM sync, digital gas (well under 1 % of a frame, or not needed);
 - linker symbol ordering (tested: 27.4 vs 27.3 fps, no gain);
@@ -252,7 +252,7 @@ The PC's colour grading and glow, working graphics presets, and your video setti
 
 ### Known issues
 - Depth of field is not drawn, and motion blur (High) uses a simple stand-in.
-- Night scenes are as dark as on PC: raise Brightness in the game's Video options if you need to.
+- ~~Night scenes are as dark as on PC~~ Correction: night scenes are darker than on PC (a later side-by-side test showed this); raise Brightness in the game's Video options if you need to.
 - The career is tested up to just after the first boss; please report anything that stops you later on, with
   `nfscvita.log` and `nfscvita.prev.log` attached.
 
