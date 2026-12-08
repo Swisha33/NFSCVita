@@ -1920,6 +1920,44 @@ void applyFamily(FxEffect& fx, Device& device)
         float pull[4] = {};
         fx.floatsOf("cfEnvmapPullAmount", pull, 1);
         pull[1] = fx.m_envStage != 0xff ? 1.0f : 0.0f;
+        // The PC's techniques differ in the reflection and highlights (work/fx car_t*p0, run on PC Low: t1 for the
+        // body, t3 for the rest): t3 (ps_1_1) adds cube * oD1; t1 (vs_3_0/ps_3_0) 2 * cube * envColour (not clamped,
+        // no pull) * (n.v < 0.15 ? 0.25 : 1) plus a highlight from object-space up, (cvSpecularMin + s *
+        // cvSpecularRange) * s * (0.2, 0.15, 0.15), s = pow(n.h, cvPowers.y); t2 / t0 2 * cube * oD1 * (n.v < 0 ?
+        // 0.25 : 1) * (1 - min(a, vinyl.z)) plus three highlights (cmLocalDirectionMatrix . R, colours
+        // cmLocalColourMatrix) * (1 - min(a, vinyl.y)). Setting car_specular (default on): off draws all as t3.
+        // Layout in the CarbonBones slot: ccar_v uSpec[9] (36 floats), then ccar_f uCarMode (4).
+        static pf::LazyBool specular_setting;
+        const uint32_t t = fx.m_technique;
+        const uint32_t kind = !specular_setting.get("car_specular", true) || t >= 3 ? 0 : t == 1 ? 1 : 2;
+        float spec[40] = {};
+        fx.floatsOf("cvSpecularMin", spec, 4);
+        fx.floatsOf("cvSpecularRange", spec + 4, 4);
+        fx.floatsOf("cmLocalDirectionMatrix", spec + 8, 12);
+        fx.floatsOf("cmLocalColourMatrix", spec + 20, 12);
+        spec[32] = float(kind);
+        spec[33] = kind == 1 ? 0.15f : kind == 2 ? 0.0f : -1.0f;
+        spec[34] = kind == 1 ? 1.0f : 0.0f;
+        spec[36] = kind == 0 ? 1.0f : 2.0f;
+        spec[37] = kind == 2 ? 1.0f : 0.0f;
+        static pf::LazyBool cube_setting;
+        spec[38] = cube_setting.get("debug_car_cube", false) ? 1.0f : 0.0f;    // diagnostic: the cube lookup alone
+        if (kind == 1)
+            pull[0] = 0.0f;
+        fx.plainStore(d, CarbonBones, spec, 40);
+        {
+            static uint32_t s_seen = 0;
+            if (t < 32 && !(s_seen & 1u << t))
+            {
+                s_seen |= 1u << t;
+                std::string names;
+                if (t < fx.m_techniques.size() && fx.m_pass < fx.m_techniques[t].passes.size())
+                    for (const std::pair<uint32_t, std::string>& smp : fx.m_techniques[t].passes[fx.m_pass].samplers)
+                        names += " " + std::to_string(smp.first) + ":" + smp.second;
+                pf::logInfo("d3dx9: car technique %u (highlights %u, environment map stage %u), samplers%s",
+                            unsigned(t), unsigned(kind), unsigned(fx.m_envStage), names.c_str());
+            }
+        }
         if (fx.m_envStage != 0xff)
             win32::d3d9::g_carCubeSampled = true;    // frame_natives: the cube faces are drawn (else skipped, black)
         fx.plainStore(d, CarbonEnvmapPull, pull, 4);

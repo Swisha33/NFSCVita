@@ -18,6 +18,9 @@
 namespace win32 { namespace d3d9
 {
 
+// Draws recorded since start (all frames): nfsc/frame_natives.cpp tells whether a cube-face view drew anything.
+uint32_t g_drawsIssued = 0;
+
 static_assert(sizeof(D3DVIEWPORT9) % 4 == 0 && sizeof(render::Viewport) % 4 == 0, "viewports are whole words");
 
 namespace
@@ -616,6 +619,7 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
     if (indexStorage)
         indexStorage->lastUse = f->index;
     ++f->drawCount;
+    ++g_drawsIssued;
     s->drawCount = f->drawCount - s->firstDraw;
     return D3D_OK;
 }
@@ -1187,6 +1191,7 @@ HRESULT Device::StretchRect(WinApplication* app, x86::CPU& cpu, Surface* source,
         d.vertexConstants = render::NoConstants;
         d.viewport = viewport;
         ++f->drawCount;
+        ++g_drawsIssued;
         s->drawCount = f->drawCount - s->firstDraw;
         D3D_LOG_ONCE("d3d9: StretchRect copies colour with a quad (first: %ux%u -> %ux%u)", source->width(),
                      source->height(), dest->width(), dest->height());
@@ -1348,6 +1353,7 @@ HRESULT Device::Clear(WinApplication* app, x86::CPU& cpu, DWORD count, const D3D
         d.vertexConstants = render::NoConstants;
         d.viewport = viewport;
         ++f->drawCount;
+        ++g_drawsIssued;
         s->drawCount = f->drawCount - s->firstDraw;
     }
     return D3D_OK;

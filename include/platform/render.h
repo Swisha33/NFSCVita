@@ -319,6 +319,8 @@ struct CCarVertexConstants
     float envmapMin[4];         // cvEnvmapMin
     float envmapRange[4];       // cvEnvmapRange
     float envmapPull[4];        // x cfEnvmapPullAmount, y 1 with an environment map
+    float spec[36];             // technique 1/2 terms: cvSpecularMin, cvSpecularRange, cmLocalDirectionMatrix (3),
+                                // cmLocalColourMatrix (3), mode (x specular kind, y back-face threshold, z raw env)
 };
 
 struct CUcapVertexConstants
@@ -334,6 +336,7 @@ struct CCarFragmentConstants
     float alphaTest[4];
     float vinylScales[4];
     float fogColour[4];
+    float mode[4];              // x environment map scale, y vinyl alpha masks reflection/specular (technique 2)
 };
 
 struct CParticleVertexConstants

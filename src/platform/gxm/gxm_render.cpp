@@ -810,8 +810,35 @@ render::Frame* FrameRenderer::beginFrame(uint32_t width, uint32_t height)
     return &f;
 }
 
+// Setting debug_cube_stats (diagnostic): every 300 frames, the mean rgb of each face of the last cube render target
+// (the car environment map), read from its memory.
+static Texture* s_cubeTarget = nullptr;
+
+static void logCubeStats(uint32_t frame)
+{
+    static pf::LazyBool stats_setting;
+    if (!s_cubeTarget || frame % 300 != 0 || !stats_setting.get("debug_cube_stats", false))
+        return;
+    const uint32_t n = s_cubeTarget->desc.width * s_cubeTarget->desc.height;
+    char line[256];
+    int at = snprintf(line, sizeof(line), "cube stats frame %u:", unsigned(frame));
+    for (uint32_t face = 0; face < 6; ++face)
+    {
+        const uint8_t* p = static_cast<const uint8_t*>(s_cubeTarget->data) + face * s_cubeTarget->faceStride;
+        uint64_t sum[3] = {};
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < n; i += 61, ++count)
+            for (uint32_t c = 0; c < 3; ++c)
+                sum[c] += p[i * 4 + c];
+        at += snprintf(line + at, sizeof(line) - at, " f%u %u/%u/%u", unsigned(face), unsigned(sum[2] / count),
+                       unsigned(sum[1] / count), unsigned(sum[0] / count));
+    }
+    pf::logInfo("%s", line);
+}
+
 void FrameRenderer::submitted(render::Frame* frame, uint32_t vblanks)
 {
+    logCubeStats(frame->index);
     Slot& s = m_slots[frame->index % Slots];
     s.vblanks = vblanks;
     s.done.value = frame->index;
@@ -861,6 +888,8 @@ void FrameRenderer::destroy(int kind, void* object)
 
 void FrameRenderer::release(render::TextureStorage* texture)
 {
+    if (texture == s_cubeTarget)
+        s_cubeTarget = nullptr;
     if (texture)
         m_pending.push_back(Pending{ 0, texture, m_lastIndex + 1 });
 }
@@ -1036,6 +1065,7 @@ render::TextureStorage* FrameRenderer::createTexture(const render::TextureDesc& 
     if (desc.target)
     {
         // Cube target: each face a swizzled colour surface, black until the game draws it.
+        s_cubeTarget = t;
         memset(t->data, 0, t->bytes);
         for (uint32_t face = 0; face < 6; ++face)
             sceGxmColorSurfaceInit(&t->surfaces[face], SCE_GXM_COLOR_FORMAT_A8R8G8B8, SCE_GXM_COLOR_SURFACE_SWIZZLED,

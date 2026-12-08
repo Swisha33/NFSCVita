@@ -5,20 +5,29 @@
 
 float4 main(
     float4 vDiffuse : COLOR0,
-    float3 vEnvColour : COLOR1,
+    float3 vEnvColour : TEXCOORD2,
+    float3 vSpec : TEXCOORD3,
     float4 vTex0 : TEXCOORD0,         // w: fog amount
     float3 vReflect : TEXCOORD1,
     uniform sampler2D uTex0,          // DIFFUSEMAP (its stage in the game's pass: FxEffect::m_diffuseStage)
     uniform samplerCUBE uTex1,        // ENVIROMAP (black cube without one)
     uniform float4 uAlphaTest,
     uniform float4 uVinylScales,            // cvVinylScales
-    uniform float4 uFogColour) : COLOR      // cvFogColour
+    uniform float4 uFogColour,              // cvFogColour
+    uniform float4 uCarMode) : COLOR        // x: environment map scale, y: 1: vinyl alpha masks reflection / highlights, z: debug
 {
+    float3 rv = vReflect;
     float4 t = tex2D(uTex0, vTex0.xy);
     float3 decal = t.rgb * lerp(vTex0.zzz, vDiffuse.rgb, uVinylScales.x);
     float4 c = float4(lerp(vDiffuse.rgb, decal, t.a), t.a * vDiffuse.a);
-    c.rgb += texCUBE(uTex1, vReflect).rgb * vEnvColour;
+    // Techniques 1 and 2 (PC Low and up) double the reflection and add highlights; technique 2 masks both where the
+    // vinyl's alpha covers the paint (cvVinylScales.z / .y).
+    float envMask = 1.0 - uCarMode.y * min(t.a, max(uVinylScales.z, 0.0));
+    float specMask = 1.0 - uCarMode.y * min(t.a, max(uVinylScales.y, 0.0));
+    c.rgb += texCUBE(uTex1, rv).rgb * vEnvColour * (uCarMode.x * envMask) + vSpec * specMask;
     c.rgb = lerp(saturate(c.rgb), uFogColour.rgb, vTex0.w);
+    // Setting debug_car_cube (diagnostic): the environment map lookup alone.
+    c.rgb = lerp(c.rgb, texCUBE(uTex1, rv).rgb, uCarMode.z);
 #ifdef ATEST
     if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
         discard;

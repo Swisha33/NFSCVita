@@ -23,9 +23,13 @@ void main(
     uniform float4 uEnvmapMin,        // cvEnvmapMin
     uniform float4 uEnvmapRange,      // cvEnvmapRange
     uniform float4 uEnvmapPull,       // x: cfEnvmapPullAmount, y: 1 with an environment map, else 0
+    uniform float4 uSpec[9],          // cvSpecularMin, cvSpecularRange, cmLocalDirectionMatrix (3),
+                                      // cmLocalColourMatrix (3), mode: x specular kind (0 none, 1 technique 1,
+                                      // 2 technique 2), y back-face threshold (< 0: none), z 1: envColour not clamped
     float4 out vPosition : POSITION,
     float4 out vDiffuse : COLOR0,
-    float3 out vEnvColour : COLOR1,   // environment map colour (oD1.xyz)
+    float3 out vEnvColour : TEXCOORD2,  // environment map colour (oD1.xyz), times the back-face factor
+    float3 out vSpec : TEXCOORD3,       // highlights (techniques 1 and 2)
     float4 out vTex0 : TEXCOORD0,     // xy: texture coordinates, z: oD1.w of technique 2 (decal light), w: fog
     float3 out vReflect : TEXCOORD1)  // reflection vector (oT0.xyz)
 {
@@ -54,5 +58,34 @@ void main(
     vReflect = r.x * uWorldView[0].xyz + r.y * uWorldView[1].xyz + r.z * uWorldView[2].xyz;
     float pe = ndv > 0.0 ? pow(ndv, uPowers.z) : 0.0;
     float e = min(pe, uClampAndScales.y) * uClampAndScales.w;
-    vEnvColour = saturate(uEnvmapMin.xyz + e * uEnvmapRange.xyz) * uEnvmapPull.y;
+    float3 env = uEnvmapMin.xyz + e * uEnvmapRange.xyz;
+    env = uSpec[8].z > 0.0 ? max(env, 0.0) : saturate(env);
+    float back = ndv < uSpec[8].y ? 0.25 : 1.0;
+    vEnvColour = env * back * uEnvmapPull.y;
+    // Highlights. Technique 1: light from object-space up, h = normalize(v + (0, 0, 1)); technique 2: three lights
+    // (rows of cmLocalDirectionMatrix) against the reflection vector, colours from cmLocalColourMatrix's columns.
+    float3 spec = float3(0.0, 0.0, 0.0);
+    if (uSpec[8].x == 1.0)
+    {
+        float3 hv = normalize(v + float3(0.0, 0.0, 1.0));
+        float ndh = saturate(dot(hv, n));
+        float s1 = ndh > 0.0 ? pow(ndh, uPowers.y) : 0.0;
+        spec = (uSpec[0].xyz + s1 * uSpec[1].xyz) * s1 * float3(0.2, 0.15, 0.15);
+    }
+    else if (uSpec[8].x == 2.0)
+    {
+        float3 rl = 2.0 * dot(v, n) * n - v;
+        for (int i = 0; i < 3; i++)
+        {
+            float d = saturate(dot(uSpec[2 + i].xyz, rl));
+            float si = d > 0.0 ? saturate(pow(d, uPowers.y)) : 0.0;
+            float3 colour = float3(uSpec[5].x, uSpec[6].x, uSpec[7].x);
+            if (i == 1)
+                colour = float3(uSpec[5].y, uSpec[6].y, uSpec[7].y);
+            if (i == 2)
+                colour = float3(uSpec[5].z, uSpec[6].z, uSpec[7].z);
+            spec += (uSpec[0].xyz + si * uSpec[1].xyz) * colour * si;
+        }
+    }
+    vSpec = spec;
 }

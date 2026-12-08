@@ -1646,6 +1646,21 @@ fx_career, fx_boss5 (PGO build of the branch).
   now a vertex input. shader_detail defaults to game. Free-roam runs: Medium 27.0-27.4 fps (rfmed1/2), High 24.4
   (rfhigh1) vs 25.2 at the vita level (rfhighv). Players with a registry already clamped to level 1 have to pick
   Medium/High again in the Video menu.
+- Correction (2026-12-08): the vanilla PC is NOT as dark as v0.6.0 was. Same spawn on Low, PC with LightingFix=0 /
+  ConsoleGamma=0 (work/pc_boot/vanilla_spawn1.png): left-half luma PC 33.5, PC + FusionFix 31.8, Vita v0.6.0 21.7, Vita
+  with console lighting 27.1; road 37 / 35 / 13 / 25. The mod mostly adds contrast. README, release notes and the
+  issue 12 comment that said "as dark as on PC" were corrected on GitHub.
+- Random dark car (black reflection): envmap_interval's age rule counted every call of the face views as a draw, but
+  the game skips most of them itself (Low: one face a frame). The face the game meant to draw was then skipped for
+  good: per run 0, 3 or 6 faces had content (debug_cube_stats, runs cs1-cs3), the car was dark in about two runs of
+  three. The age now counts only calls that recorded draws (Device g_drawsIssued): Low all six faces in every run
+  (fix1/fix2, ~1 real face a frame), High two faces a frame, all six filled (fixhigh 23.6 fps). Car region luma at the
+  spawn 8.3 -> 16.6 (PC 23-24: the rest is mostly the console gamma's dark curve). PC reference: d3dretrace replay of
+  work/pctrace/spawn_low.trace (cube faces work/pcretrace/face_*.png; the PC car uses the render-target cube).
+- Car techniques: on PC Low most car draws are IDI_CAR_FX t3 (69 draws), t1 for small parts (19). ccar now also does
+  t1/t2's doubled reflection and highlights (setting car_specular). t1's pass lists no ENVIROMAP_SAMPLER in our parse
+  (environment map stage 255) although its ps_3_0 samples s1: open. Diagnostics: debug_car_cube (the cube lookup
+  alone), debug_cube_stats (mean of each cube face every 300 frames).
 - Test pitfall: vita_test.sh without the BUILD argument runs the installed game.bin (here the v0.6.0 release); the
   first preset/envmap comparisons of the day did that and were discarded.
 

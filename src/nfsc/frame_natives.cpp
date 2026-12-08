@@ -7,7 +7,8 @@
 // is at least n frames old, and at most ceil(6 / n) faces a frame; the other faces keep the previous picture.
 // The game itself picks the faces by detail level (scheduler 00721a68, divisor table 0xa63b18, rows 0xa63b28): High
 // all six every frame, Medium faces 3 and 5 every frame plus one of 0 / 1 / 2 / 4, Low one face a frame
-// ([0xab0a78] % 6). An age rule keeps High at two faces a frame and leaves Low as the game draws it. The rule before
+// ([0xab0a78] % 6). An age rule (counting only views that recorded draws) keeps High at two faces a frame and leaves Low as the
+// game draws it. The rule before
 // (face f only in frames where f % n == frame % n) locked onto the phase between Low's counter and ours: depending
 // on that phase Low drew all six faces or none (a black car reflection).
 // No face is drawn while no fragment program samples the cube map (win32::d3d9::g_carCubeSampled): the Carbon car
@@ -37,7 +38,7 @@ uint32_t g_presentedFrames = 0;     // main.cpp framePresent
 
 }
 
-namespace win32 { namespace d3d9 { extern bool g_carCubeSampled; } }
+namespace win32 { namespace d3d9 { extern bool g_carCubeSampled; extern uint32_t g_drawsIssued; } }
 
 namespace nfsc
 {
@@ -121,16 +122,25 @@ void sub_72e460(win32::WinApplication* app, x86::CPU& cpu)
             }
             ++s_requests;
             s_phaseRule += face % n == frame % n;
+            // The age counts only views that drew something: the game itself skips most face views (Low draws one
+            // face a frame), and counting those calls as drawn skipped the game's real draw of that face for good
+            // (half or all of the cube stayed black, a random dark car; runs cs1-cs3, 2026-12-08).
             const bool old = !s_drawn[face] || frame - s_drawnAt[face] >= n;
             if (!old || s_drawnThisFrame >= budget)
             {
                 cpu.esp += 4;   // cdecl: pop the return address only
                 return;
             }
-            s_drawn[face] = true;
-            s_drawnAt[face] = frame;
-            ++s_drawnThisFrame;
-            ++s_draws;
+            const uint32_t before = win32::d3d9::g_drawsIssued;
+            sub_72e460_guest(app, cpu);
+            if (win32::d3d9::g_drawsIssued != before)
+            {
+                s_drawn[face] = true;
+                s_drawnAt[face] = frame;
+                ++s_drawnThisFrame;
+                ++s_draws;
+            }
+            return;
         }
     }
     sub_72e460_guest(app, cpu);

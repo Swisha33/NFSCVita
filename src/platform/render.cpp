@@ -140,11 +140,13 @@ const UniformField s_ccarVertex[] = {
     FIELD(CCarVertexConstants, envmapMin, "uEnvmapMin"),
     FIELD(CCarVertexConstants, envmapRange, "uEnvmapRange"),
     FIELD(CCarVertexConstants, envmapPull, "uEnvmapPull"),
+    FIELD(CCarVertexConstants, spec, "uSpec"),
 };
 const UniformField s_ccarFragment[] = {
     FIELD(CCarFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CCarFragmentConstants, vinylScales, "uVinylScales"),
     FIELD(CCarFragmentConstants, fogColour, "uFogColour"),
+    FIELD(CCarFragmentConstants, mode, "uCarMode"),
 };
 const UniformField s_cparticleVertex[] = {
     FIELD(CParticleVertexConstants, wvp, "uWvp"),

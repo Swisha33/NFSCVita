@@ -878,6 +878,7 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.envmapMin, own + s_offsets[PReflectedProj], sizeof(c.envmapMin));
         memcpy(c.envmapRange, own + s_offsets[PReflectedProj] + 4, sizeof(c.envmapRange));
         memcpy(c.envmapPull, own + s_offsets[PReflectedProj] + 8, sizeof(c.envmapPull));
+        memcpy(c.spec, own + s_offsets[PBlendMatrices], sizeof(c.spec));   // CarbonBones: d3dx9_fx.cpp car pass
         return;
     }
     if (effect.kind == EffectKindCarbonWorld && effect.pad[0] == 1)
@@ -1038,6 +1039,8 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->vinylScales, own + s_offsets[PHeadlightColor],
                4 * sizeof(float));
         memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->fogColour, own + s_offsets[PFogColor],
+               4 * sizeof(float));
+        memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->mode, own + s_offsets[PBlendMatrices] + 36,
                4 * sizeof(float));
         return;
     }
