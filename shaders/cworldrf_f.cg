@@ -1,0 +1,54 @@
+// Carbon world family, shader detail 2: IDI_WORLDREFLECT_FX technique 4 (ps_2_0). Normal map (stage 2) in the
+// vertex's tangent frame; the player's headlight per pixel: distance falloff, spot pow(cos, 3.7), the headlight
+// texture (stage 3) at the direction in the headlight's frame; the road reflection (stage 1, screen space, x shifted
+// by the normal) times diffuse alpha, vertex alpha (wetness) and cfSurfaceReflection; the lighting's luminance
+// clamped to 1.8. Fog after it, as D3D's FOGCOLOR.
+
+float4 main(
+    float4 vColor : COLOR0,
+    float3 vTex0 : TEXCOORD0,
+    float4 vScreen : TEXCOORD1,
+    float4 vTangent : TEXCOORD2,
+    float3 vWorld : TEXCOORD3,
+    float3 vNormal : TEXCOORD4,
+    uniform sampler2D uTex0,            // DIFFUSEMAP
+    uniform sampler2D uTex1,            // MISCMAP1: road reflection, alpha the headlight
+    uniform sampler2D uTex2,            // NORMALMAP
+    uniform sampler2D uTex3,            // HEADLIGHT
+    uniform float4 uAlphaTest,
+    uniform float4 uScale,              // y: debug_carbon_colors
+    uniform float4 uHlPosition,         // cavWorldHeadlightPosition
+    uniform float4 uHlDirection,        // cavWorldHeadlightDirection
+    uniform float4 uHlUp,               // cavWorldHeadlightUpDirection
+    uniform float4 uSurface,            // x: cfSurfaceReflection
+    uniform float4 uFogColour) : COLOR
+{
+    float3 n = (tex2D(uTex2, vTex0.xy).xyz - 0.5) * 2.0;
+    float3 b = cross(vNormal, vTangent.xyz) * vTangent.w;
+    float3 np = vTangent.xyz * n.x + b * n.y + vNormal * n.z;
+    float3 l = uHlPosition.xyz + float3(0.0, 0.0, 1.0) - vWorld;
+    float dist = length(l);
+    l /= dist;
+    float atten = saturate(1.0 - dist * 0.00425532);
+    float spot = saturate(dot(l, -uHlDirection.xyz));
+    float3 right = cross(uHlDirection.xyz, uHlUp.xyz);
+    float2 cookieUv = float2((1.0 - dot(l, right)) * 0.5, (dot(l, uHlUp.xyz) + 0.85) * 0.588235);
+    float hl = atten * atten * 7.7 * pow(spot, 3.7) * (saturate(dot(l, np)) + 0.07);
+    float4 cookie = tex2D(uTex3, cookieUv);
+    float4 refl = tex2D(uTex1, float2(np.x * 0.5 + vScreen.x, vScreen.y) / vScreen.w);
+    float4 diffuse = tex2D(uTex0, vTex0.xy);
+    float az = abs(np.z);
+    float3 light = vColor.rgb + np.y * az * (vColor.rgb * 0.5 + 0.4);
+    light += pow(az, 0.2) * hl * cookie.rgb;
+    light += refl.a * (diffuse.a + 0.4) * 1.5;
+    float lum = dot(float3(0.2125, 0.7154, 0.0721), light);
+    light *= min(max(lum, 0.0), 1.8) / max(lum, 0.0001);
+    float4 c = float4(light * diffuse.rgb + refl.rgb * (diffuse.a * vColor.a * uSurface.x), 1.0);
+    c.rgb = lerp(c.rgb, uFogColour.rgb, vTex0.z);
+    c = lerp(c, float4(0.0, 1.0, 0.0, 1.0), uScale.y);
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
+        discard;
+#endif
+    return c;
+}

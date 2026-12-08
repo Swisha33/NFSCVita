@@ -1199,6 +1199,7 @@ VertexDeclaration::VertexDeclaration(Device* device, const D3DVERTEXELEMENT9* el
             break;
         case D3DDECLUSAGE_POSITION:     usage = render::UsagePosition; break;
         case D3DDECLUSAGE_NORMAL:       usage = render::UsageNormal; break;
+        case 6:                         usage = render::UsageTangent; break;    // D3DDECLUSAGE_TANGENT
         case D3DDECLUSAGE_BLENDWEIGHT:  usage = render::UsageWeight; break;
         case D3DDECLUSAGE_BLENDINDICES: usage = render::UsageIndices; break;
         case D3DDECLUSAGE_COLOR:

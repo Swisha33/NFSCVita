@@ -556,7 +556,7 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
 {
     // World: stages 1 and 2 hold the projected headlight's textures (cworldhl; unused by cworld).
     if (effect.kind == EffectKindCarbonWorld)
-        return slot < 3 ? int(slot) : -1;
+        return slot < (effect.pad[0] == 1 ? 4u : 3u) ? int(slot) : -1;
     // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp); pass 4
     // (headlight combine) stages 0-1: reflection, headlight.
     if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
@@ -596,12 +596,13 @@ const int s_carbonSlots[CarbonSlotCount] = { PWorldViewProj, PTextureOffset, PDi
                                              PEnvmapMin, PEnvmapRange, PHeadlightColor, PWorldView, PBlendMatrices,
                                              PBlendMatrices, PBlendMatrices, PBlendMatrices, PWorld, PHeadlightWVP,
                                              PBlendMatrices, PBlendMatrices, PHeadlightPos, PFogColor,
+                                             PReflectedProj, PReflectedProj, PReflectedProj, PReflectedProj,
                                              PReflectedProj, PReflectedProj, PReflectedProj };
 // Offset of a slot inside its parameter: Carbon's UCAP PCA weights follow the 16 bone matrices (BlendMatrices holds
 // 256 + 3 * 32 floats).
 // The screen effects' tap offsets and weights use the bone matrices' floats too.
 const uint32_t s_carbonSlotOffsets[CarbonSlotCount] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 288, 320, 0, 0,
-                                                        0, 64, 0, 0, 0, 4, 8 };
+                                                        0, 64, 0, 0, 0, 4, 8, 0, 4, 8, 12 };
 }
 
 uint16_t carbonBlockCreate()
@@ -651,6 +652,19 @@ static bool carbonHeadlight(const float* own)
 void effectBinding(const EffectDraw& effect, const float* own, const float* shared, bool projected,
                    EffectBinding& b)
 {
+    if (effect.kind == EffectKindCarbonWorld && effect.pad[0] == 1)
+    {
+        // Shader detail 2 (IDI_WORLDREFLECT_FX t0/t2/t3/t4): diffuse, road reflection, normal map, headlight.
+        b.vertexProgram = render::VpCWorldReflect;
+        b.fragmentProgram = render::FpCWorldReflect;
+        b.samplerCount = 4;
+        b.samplers[0] = samplerOf(render::AddressWrap, true);
+        b.samplers[1] = samplerOf(render::AddressClamp, true);
+        b.samplers[2] = samplerOf(render::AddressWrap, true);
+        b.samplers[3] = samplerOf(render::AddressClamp, true);
+        b.deviceStates = true;
+        return;
+    }
     if (effect.kind == EffectKindCarbonWorld)
     {
         const bool headlight = carbonHeadlight(own);
@@ -866,6 +880,15 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.envmapPull, own + s_offsets[PReflectedProj] + 8, sizeof(c.envmapPull));
         return;
     }
+    if (effect.kind == EffectKindCarbonWorld && effect.pad[0] == 1)
+    {
+        render::CWorldReflectVertexConstants& c = *reinterpret_cast<render::CWorldReflectVertexConstants*>(out);
+        memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
+        memcpy(c.powerBrightness, own + s_offsets[PDiffuseMin], sizeof(c.powerBrightness));
+        memcpy(c.fogValue, own + s_offsets[PHeadlightPos], sizeof(c.fogValue));
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
+        return;
+    }
     if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))
     {
         render::CWorldHeadlightVertexConstants& c = *reinterpret_cast<render::CWorldHeadlightVertexConstants*>(out);
@@ -1016,6 +1039,15 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
                4 * sizeof(float));
         memcpy(reinterpret_cast<render::CCarFragmentConstants*>(out)->fogColour, own + s_offsets[PFogColor],
                4 * sizeof(float));
+        return;
+    }
+    if (effect.kind == EffectKindCarbonWorld && effect.pad[0] == 1)
+    {
+        render::CWorldReflectFragmentConstants& c = *reinterpret_cast<render::CWorldReflectFragmentConstants*>(out);
+        memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
+        c.scale[1] = debug;
+        memcpy(c.hlPosition, own + s_offsets[PReflectedProj], 16 * sizeof(float));   // position, direction, up, surface
+        memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
     if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))

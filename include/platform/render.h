@@ -90,6 +90,7 @@ enum VertexProgram : uint8_t
     VpCUcap,                    // Carbon UCAP faces (cucap_v.cg), with world_f
     VpCWorldHeadlight,          // Carbon world family with the player's headlight (cworldhl_v.cg)
     VpCFe,                      // Carbon FE quads (cfe_v.cg), with cfe_f
+    VpCWorldReflect,            // Carbon world family, shader detail 2: road lighting (cworldrf_v.cg)
     VpCount
 };
 
@@ -122,6 +123,7 @@ enum FragmentProgram : uint8_t
     FpCHeadlightCombine,        // Carbon road reflection colour + headlight alpha, screen effect t7 (chlcomb_f.cg)
     FpCPip,                     // Carbon picture-in-picture: scene colour + mask alpha (cpip_f.cg)
     FpCFe,                      // Carbon FE quads: texture * doubled colour (cfe_f.cg)
+    FpCWorldReflect,            // Carbon world family, shader detail 2: road lighting (cworldrf_f.cg)
     FpCount
 };
 
@@ -253,6 +255,26 @@ struct CWorldHeadlightVertexConstants
     float fogColour[4];
 };
 
+// The world family at shader detail 2 (cworldrf_v / cworldrf_f).
+struct CWorldReflectVertexConstants
+{
+    float wvp[16];
+    float powerBrightness[4];
+    float fogValue[4];
+    float fogColour[4];
+};
+
+struct CWorldReflectFragmentConstants
+{
+    float alphaTest[4];
+    float scale[4];
+    float hlPosition[4];        // cavWorldHeadlightPosition
+    float hlDirection[4];       // cavWorldHeadlightDirection
+    float hlUp[4];              // cavWorldHeadlightUpDirection
+    float surface[4];           // x: cfSurfaceReflection
+    float fogColour[4];
+};
+
 struct CWorldHeadlightFragmentConstants
 {
     float alphaTest[4];
@@ -373,6 +395,7 @@ enum Usage : uint8_t
     UsageTex6,
     UsageTex7,
     UsageTex8,
+    UsageTangent,
     UsageCount
 };
 

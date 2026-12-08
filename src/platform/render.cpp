@@ -96,6 +96,21 @@ const UniformField s_cworldHeadlightVertex[] = {
     FIELD(CWorldHeadlightVertexConstants, fogValue, "uFogValue"),
     FIELD(CWorldHeadlightVertexConstants, fogColour, "uFogColour"),
 };
+const UniformField s_cworldReflectVertex[] = {
+    FIELD(CWorldReflectVertexConstants, wvp, "uWvp"),
+    FIELD(CWorldReflectVertexConstants, powerBrightness, "uPowerBrightness"),
+    FIELD(CWorldReflectVertexConstants, fogValue, "uFogValue"),
+    FIELD(CWorldReflectVertexConstants, fogColour, "uFogColour"),
+};
+const UniformField s_cworldReflectFragment[] = {
+    FIELD(CWorldReflectFragmentConstants, alphaTest, "uAlphaTest"),
+    FIELD(CWorldReflectFragmentConstants, scale, "uScale"),
+    FIELD(CWorldReflectFragmentConstants, hlPosition, "uHlPosition"),
+    FIELD(CWorldReflectFragmentConstants, hlDirection, "uHlDirection"),
+    FIELD(CWorldReflectFragmentConstants, hlUp, "uHlUp"),
+    FIELD(CWorldReflectFragmentConstants, surface, "uSurface"),
+    FIELD(CWorldReflectFragmentConstants, fogColour, "uFogColour"),
+};
 const UniformField s_cworldHeadlightFragment[] = {
     FIELD(CWorldHeadlightFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CWorldHeadlightFragmentConstants, scale, "uScale"),
@@ -202,6 +217,7 @@ const VertexProgramInfo s_vertexPrograms[VpCount] = {
     { "cucap_v", FLOATS(CUcapVertexConstants), COUNT(s_cucapVertex), s_cucapVertex },
     { "cworldhl_v", FLOATS(CWorldHeadlightVertexConstants), COUNT(s_cworldHeadlightVertex), s_cworldHeadlightVertex },
     { "cfe_v", FLOATS(CFeVertexConstants), COUNT(s_cfeVertex), s_cfeVertex },
+    { "cworldrf_v", FLOATS(CWorldReflectVertexConstants), COUNT(s_cworldReflectVertex), s_cworldReflectVertex },
 };
 
 const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
@@ -239,11 +255,13 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "chlcomb_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
     { "cpip_f", FLOATS(CScreenFragmentConstants), COUNT(s_cscreenFragment), s_cscreenFragment, 2, 0 },
     { "cfe_f", FLOATS(WorldFragmentConstants), COUNT(s_worldFragment), s_worldFragment, 1, 0 },
+    { "cworldrf_f", FLOATS(CWorldReflectFragmentConstants), COUNT(s_cworldReflectFragment), s_cworldReflectFragment,
+      4, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {
     "aPosition", "aNormal", "aColor", "aTex0", "aTex1", "aTex2", "aTex3", "aWeight", "aIndex", "aTex4", "aTex5",
-    "aTex6", "aTex7", "aTex8"
+    "aTex6", "aTex7", "aTex8", "aTangent"
 };
 
 enum

@@ -1,0 +1,39 @@
+// Carbon world family, shader detail 2: the vertex shader of IDI_WORLDREFLECT_FX technique 4 (vs_2_0; the per-pixel
+// road lighting the PC's Medium/High presets draw). Colour = pow(vertex colour, 1.3) * 2 (uPowerBrightness), alpha
+// the PC's per-vertex wetness hash of the position; the screen position for the projected road reflection; tangent
+// frame and position for the per-pixel headlight; fog as cworld_v.
+
+void main(
+    float3 aPosition,
+    float3 aNormal,
+    float4 aColor,
+    float2 aTex0,
+    float4 aTangent,
+    uniform float4 uWvp[4],
+    uniform float4 uPowerBrightness,    // x power, y brightness
+    uniform float4 uFogValue,           // cvFogValue
+    uniform float4 uFogColour,          // cvFogColour, w: cfFogEnable
+    float4 out vPosition : POSITION,
+    float4 out vColor : COLOR0,
+    float3 out vTex0 : TEXCOORD0,       // z: fog amount
+    float4 out vScreen : TEXCOORD1,     // (x + w, w - y) / 2, z, w
+    float4 out vTangent : TEXCOORD2,
+    float3 out vWorld : TEXCOORD3,
+    float3 out vNormal : TEXCOORD4)
+{
+    vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
+    float4 c = aColor.zyxw;
+    float3 powered = c.rgb > 0.0 ? pow(c.rgb, uPowerBrightness.x) : 0.0;
+    // Wetness: frac(2^(3.20367 (3 + s frac(x / s))) * 2^(2.83258 (3 + s frac(y / s))))^2 * 3, s = +-0.25 by sign.
+    float2 s = aPosition.xy >= 0.0 ? 0.25 : -0.25;
+    float2 e = (s * frac(aPosition.xy / s) + 3.0) * float2(3.20367, 2.83258);
+    float h = frac(exp2(e.x) * exp2(e.y));
+    vColor = saturate(float4(powered * uPowerBrightness.y, h * h * 3.0));
+    vTex0.xy = aTex0;
+    float fogBase = 1.0 - saturate((uFogValue.x - vPosition.z) * uFogValue.y);
+    vTex0.z = fogBase > 0.0 ? pow(fogBase, uFogValue.w) * uFogValue.z * uFogColour.w : 0.0;
+    vScreen = float4((vPosition.x + vPosition.w) * 0.5, (vPosition.w - vPosition.y) * 0.5, vPosition.z, vPosition.w);
+    vTangent = aTangent;
+    vWorld = aPosition;
+    vNormal = aNormal;
+}

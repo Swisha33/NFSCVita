@@ -934,6 +934,10 @@ enum CarbonSlot : uint8_t
     CarbonEnvmapMin,                // 4: car cvEnvmapMin
     CarbonEnvmapRange,              // 4: car cvEnvmapRange
     CarbonEnvmapPull,               // 4: x cfEnvmapPullAmount, y 1 with an environment map stage
+    CarbonHlPosition,               // 4: world, shader detail 2: cavWorldHeadlightPosition (the car's slots)
+    CarbonHlDirection,              // 4: cavWorldHeadlightDirection
+    CarbonHlUp,                     // 4: cavWorldHeadlightUpDirection
+    CarbonSurfaceReflection,        // 4: x cfSurfaceReflection, y 1: the pass draws with cworldrf
     CarbonSlotCount
 };
 // debug_frame_dump: the Carbon effect and technique whose pass is open (d3dx9_fx.cpp), or null.

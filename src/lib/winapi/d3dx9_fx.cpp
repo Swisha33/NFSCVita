@@ -180,6 +180,7 @@ struct FxPass
     std::vector<std::pair<uint32_t, int>> commitTextures;
     bool commitCached = false;
     int8_t headlight = -1;              // world family: stage 1 is HEADLIGHT_SAMPLER_OLD (1) or not (0)
+    int8_t roadLighting = -1;           // world family: stages 1-3 MISCMAP1 / NORMALMAP / HEADLIGHT_SAMPLER (cworldrf)
     int8_t diffuseStage = -1;           // car family: stage of DIFFUSEMAP_SAMPLER
     int8_t envStage = -1;               // car family: stage of ENVIROMAP_SAMPLER (-1: none)
     // BeginPass's states in their order, built on first use (applyPass): kind 0 render state (a = state), 1 stage
@@ -540,7 +541,7 @@ public:
                     : m_family == FamilyMask && m_fe ? 1 : 0;
         // Screen variant 5 (picture-in-picture): the stages of the scene and of the mask.
         const bool pip = m_family == FamilyScreen && m_screenVariant == 5;
-        effect.pad[0] = pip ? m_pipScene : m_family == FamilyCar ? m_envStage : 0;
+        effect.pad[0] = pip ? m_pipScene : m_family == FamilyCar ? m_envStage : m_roadLighting ? 1 : 0;
         effect.pad[1] = pip ? m_pipMask : 0;
         for (uint32_t i = 0; i < render::MaxSamplers; ++i)
             textures[i] = nullptr;
@@ -670,6 +671,7 @@ public:
     uint8_t                     m_diffuseStage = 1;     // car family: stage of DIFFUSEMAP_SAMPLER in the open pass
     uint8_t                     m_envStage = 0xff;      // car family: stage of ENVIROMAP_SAMPLER, 0xff: none
     uint8_t                     m_screenVariant = 0;    // screen family: the pass's program (screenPass)
+    bool                        m_roadLighting = false; // world family: the pass draws with cworldrf (shader detail 2)
     uint8_t                     m_pipScene = 1;         // screen variant 5: stage of MISCMAP1_SAMPLER (the scene)
     uint8_t                     m_pipMask = 0;          // screen variant 5: stage of OPACITYMAP_SAMPLER (the mask)
 
@@ -2029,6 +2031,40 @@ void applyFamily(FxEffect& fx, Device& device)
     else
         headlight[0] = 0.0f;
     fx.plainStore(d, CarbonHeadlight, headlight, 4);
+    // Shader detail 2 (IDI_WORLDREFLECT_FX t0/t2/t3/t4): per-pixel road lighting, cworldrf programs (setting
+    // road_lighting, default on). The arrays of t0/t2 (two headlights) give their first element.
+    bool road = false;
+    if (fx.m_technique < fx.m_techniques.size() && fx.m_pass < fx.m_techniques[fx.m_technique].passes.size())
+    {
+        FxPass& pass = fx.m_techniques[fx.m_technique].passes[fx.m_pass];
+        if (pass.roadLighting < 0 || !pass.samplersParsed)
+        {
+            int found = 0;
+            for (const std::pair<uint32_t, std::string>& s : pass.samplers)
+                found |= (s.first == 1 && s.second == "MISCMAP1_SAMPLER" ? 1 : 0)
+                       | (s.first == 2 && s.second == "NORMALMAP_SAMPLER" ? 2 : 0)
+                       | (s.first == 3 && s.second == "HEADLIGHT_SAMPLER" ? 4 : 0);
+            road = found == 7;
+            if (pass.samplersParsed)
+                pass.roadLighting = road ? 1 : 0;
+        }
+        else
+            road = pass.roadLighting != 0;
+    }
+    static pf::LazyBool road_setting;
+    road = road && road_setting.get("road_lighting", true);
+    fx.m_roadLighting = road;
+    if (road)
+    {
+        fx.paramStore(d, CarbonHlPosition, "cavWorldHeadlightPosition", 4);
+        fx.paramStore(d, CarbonHlDirection, "cavWorldHeadlightDirection", 4);
+        fx.paramStore(d, CarbonHlUp, "cavWorldHeadlightUpDirection", 4);
+        float surface[4] = {};
+        fx.floatsOf("cfSurfaceReflection", surface, 1);
+        surface[1] = 1.0f;
+        fx.plainStore(d, CarbonSurfaceReflection, surface, 4);
+        D3D_LOG_ONCE("d3dx9: Carbon road lighting (shader detail 2) draws with cworldrf_v / cworldrf_f");
+    }
     device.setEffectPass(&fx);
     D3D_LOG_ONCE("d3dx9: Carbon world effects draw with cworld_v / cworld_f (setting carbon_shaders)");
 }

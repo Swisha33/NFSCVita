@@ -580,13 +580,13 @@ void racingResolutionPresent(win32::WinApplication* app)
     }
 }
 
-// Setting shader_detail=vita (default), live: the start-up clamp of g_ShaderDetailLevel (registry, below) did not
+// Setting shader_detail=vita (default game since the port draws level 2: cworldrf), live: the start-up clamp of g_ShaderDetailLevel (registry, below) did not
 // cover the Video menu: choosing Medium/High there set level 2 at once and the headlight beam was gone until the next
 // start (user report, 0.4.0 test). The level lives at [0xa63e60]; its setter 007111c0 (cdecl, level) stores it and
 // re-selects the techniques (0073e7e0), so a level above 1 is set back to 1 through it.
 void shaderDetailPresent(win32::WinApplication* app, x86::CPU& cpu)
 {
-    static const bool s_vita = std::string(pf::Config::getString("shader_detail", "vita")) != "game";
+    static const bool s_vita = std::string(pf::Config::getString("shader_detail", "game")) != "game";
     // debug_shader_detail_at=N (test): at Present N the game's setter picks level 2, as the Video menu's Medium/High.
     static const uint32_t s_testAt = uint32_t(std::max(0, pf::Config::getInt("debug_shader_detail_at", 0)));
     const auto setLevel = [&](x86::reg32 value) {
@@ -1348,9 +1348,9 @@ int main(int, char**)
         // (IDI_WORLDREFLECT_FX t0/t4, ps_2_0/3_0), which the port does not draw, and the game then leaves
         // cmHeadlight1WVP at zero, so the projected beam (level 1: t5, cworldhl) is gone too: no headlights on
         // Medium/High (runs hl_high, hl_medium1, hl_high4). Level 1 is as fast (abl_shader1 20.4 vs 20.2 fps).
-        // Setting shader_detail=vita (default) keeps it at most 1 (gfx_detail writes the preset's values first);
-        // "game" leaves the Video menu's choice.
-        if (std::string(pf::Config::getString("shader_detail", "vita")) != "game")
+        // Setting shader_detail=vita keeps it at most 1 (gfx_detail writes the preset's values first); "game"
+        // (default: level 2 draws with cworldrf, d3dx9_fx.cpp) leaves the Video menu's choice.
+        if (std::string(pf::Config::getString("shader_detail", "game")) != "game")
         {
             x86::reg32 level = 0, levelSize = 4;
             type = 0;
