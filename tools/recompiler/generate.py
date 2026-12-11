@@ -66,7 +66,9 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 
                     0x8D3750,  # movies.cpp: EA's memcpy (the movie decoder's plane rows)
                     0x583D70, 0x5B0920, 0x600C90, 0x5CDBF0, 0x5C3880,
                     0x59A100,  # fe_prompts.cpp (console button prompts; 59a100: console keyboard accepts)
-                    0x79FDB0, 0x79FA60]  # scenery_natives.cpp (scenery tree walk, one instance)
+                    0x79FDB0, 0x79FA60,  # scenery_natives.cpp (scenery tree walk, one instance)
+                    0x69C5D0,  # jdlz_native.cpp (JDLZ decompressor)
+                    0x79B620]  # native_math.cpp (point in polygon of the track section lookups)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}
@@ -74,8 +76,9 @@ INLINE_HELPERS = {0x87EAC0: 'ftol2'}
 # Native overrides that never run guest code that could wait or set cpu.terminate (--pure-natives): _ftol2 and the
 # x87 leaf maths of native_math.cpp (their native_check mode runs the guest leaf body, which neither waits nor ends
 # the thread), the clock read of frame_natives.cpp, the view block accessor 0073eae0 (flush_offload.cpp), the movie
-# YUV to RGB row 0057dba0 (movies.cpp).
-PURE_NATIVES = [0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0, 0x46CEC0, 0x73EAE0, 0x57DBA0, 0x8D3750]
+# YUV to RGB row 0057dba0 (movies.cpp), the JDLZ decompressor 0069c5d0 and point in polygon 0079b620.
+PURE_NATIVES = [0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0, 0x46CEC0, 0x73EAE0, 0x57DBA0, 0x8D3750, 0x69C5D0,
+                0x79B620]
 
 # Entries no static analysis finds: reached only through pointers, vtables or as thread starts. Found during the
 # macOS port's bring-up as "call to unknown target" (github.com/vasist15-source/nfs-carbon-mac game.toml).
@@ -185,6 +188,12 @@ PATCHES = [
     # cFEng's object renderer 005b0920 never draws a console prompt (objects flagged 0x40): test al, 0x40 / jne at
     # 005b092d. Its native (fe_prompts.cpp, after the Mac port's game.toml) skips whichever prompt set is not shown.
     (0x005b092d, '753f', '9090'),
+    # Sim time scale 0076ace0: the controller eases the time scale (slow-motion jumps, crashes) with the step time,
+    # passed as the immediate 1/60 (FusionFix SimRate hooks the same push). It now reads the step time [0x9ebb6c]
+    # (RDATA_WRITTEN, 1/60 = the same bits unless sim_hz is set), so a 30 Hz sim eases at the right speed.
+    #   mov ecx, [esi+0x1c] / mov edx, [eax] / push ecx / push 0x3c888889 / mov ecx, eax
+    #   ->  push [esi+0x1c] / push [0x9ebb6c] / mov edx, [eax] / mov ecx, eax  (same registers and stack after)
+    (0x0076ad01, '8b4e1c8b1051688988883c8bc8', 'ff761cff356cbb9e008b108bc8'),
 ] + WIDESCREEN_PATCHES
 
 # Busy-wait loops: the generated code releases the execution lock there so other guest threads can run.

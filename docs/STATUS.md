@@ -1659,7 +1659,11 @@ fx_career, fx_boss5 (PGO build of the branch).
   work/pctrace/spawn_low.trace (cube faces work/pcretrace/face_*.png; the PC car uses the render-target cube).
 - Car techniques: on PC Low most car draws are IDI_CAR_FX t3 (69 draws), t1 for small parts (19). ccar now also does
   t1/t2's doubled reflection and highlights (setting car_specular). t1's pass lists no ENVIROMAP_SAMPLER in our parse
-  (environment map stage 255) although its ps_3_0 samples s1: open. Diagnostics: debug_car_cube (the cube lookup
+  (environment map stage 255) although its ps_3_0 samples s1: open. Resolved 2026-12-08: that log line was
+  IDI_CARNORMALMAP_FX's t1 (the tyres; the log kept one flag per technique number for both car effects). IDI_CAR_FX
+  t1 parses DIFFUSEMAP s0 / ENVIROMAP s1 correctly (work/fx car_t1p0_ps CTAB). The tyres' t1 is ps_1_1 without a
+  cube and without highlights but got IDI_CAR_FX t1's lowlod highlights: now t1 -> the t3 path, t0 / t2 -> the
+  t0 / t2 one; the log names the effect. Not ported: the tyres' t1 lerps to 0.5 * oD0 where the texture alpha is 0. Diagnostics: debug_car_cube (the cube lookup
   alone), debug_cube_stats (mean of each cube face every 300 frames).
 - Test pitfall: vita_test.sh without the BUILD argument runs the installed game.bin (here the v0.6.0 release); the
   first preset/envmap comparisons of the day did that and were discarded.
@@ -1679,6 +1683,74 @@ fx_career, fx_boss5 (PGO build of the branch).
   Quick Race, 3 alternating pairs (qcs*): CS 19.2 / 19.4 / 19.2 vs pgo_1208 19.7 / 19.9 / 20.2 fps: 3 % slower.
   Not used. Hot/cold splitting: lld's script already groups .text.hot / .text.unlikely from the profile;
   -fsplit-machine-functions is not supported for ARMv7 by clang 22.
+
+## Road brightness on Low, vanilla PC match (2026-12-08, after 0.7.0)
+- Cause: IDI_WORLDREFLECT_FX (the road on every preset) declares cvVertexPowerBrightness but none of its shaders
+  reads it: all techniques use pow(colour, 1.3) * 2. The port took the declared world vector instead: vanilla
+  (2.0, 1.0) left the road almost black, console lighting (1.35, 2.0) hid it. Now fixed values (setting
+  reflect_fixed_power, default on).
+- Evidence: unattended vanilla PC trace (work/pc_vanilla_trace.ps1: SkipFE boot race written into the suspended
+  process, apitrace d3d9.dll wrapper in the game folder, FusionFix LightingFix/ConsoleGamma off, Low registry values;
+  everything restored) -> work/pctrace/vanilla_low.trace. Step snapshots of the scene pass (d3dretrace -S every 250
+  calls) showed the road beside the car drawn by worldreflect t6 (17 draws). On the Vita, debug_tint=NAME:T (new:
+  paints one effect / technique green) showed the same road is IDI_WORLDREFLECT_FX.
+- Same spawn, luma (road beside the car / road ahead / left half): PC vanilla 34.1 / 61.8 / 27.9 (scene before post)
+  and 33.7 / 63.0 / 31.7 (screenshot); Vita without console lighting/gamma before 4.1 / 38.6 / 19.7, now 35.0 / 65.5 /
+  33.4 (run fixvan). With the defaults (console lighting + gamma): 20.0 / 49.4 / 26.0 (fixdef; PC FusionFix 26.0 /
+  47.4 / 30.1). work/road_fix_compare.png. Free roam 29 fps, no change.
+- Also matched to the PC shaders: IDI_WORLDREFLECT_FX's vertex alpha a * a * 3 in cworld_v / cworldhl_v (setting
+  reflect_alpha); no visible change at the spawn.
+- Unmodded PC frames are brighter than the FusionFix ones (the mod adds contrast): with console_lighting /
+  console_gamma off the Vita now looks like the original PC game.
+- Brightness slider jump fixed (2026-12-09, user report: "at 50 % it gets lighter, then darker again"): the game's
+  ramp at the middle setting is the identity (exponent 1.000), and the present then drew the back buffer straight to
+  the display, skipping the blit and with it the console_gamma curve. gxm_device.cpp now takes that shortcut only
+  when console_gamma is off too. The ramps themselves are monotonic power curves (exponent 0.50..1.46, logs).
+
+## Quick Race profile, Low (2026-12-08, run qrprof1, release PGO build)
+300 s Quick Race with ai_drive, sampler with stacks, first 3200 frames (loading) skipped: 2771 frames, mean 54 ms
+(17.8 fps in 3D), fast frames (<= 42 ms) 31 ms, slow (>= 55 ms) 75 ms. The main thread is CPU-bound: waits for
+the GPU, the execution lock or sleeps are < 1 ms per frame (wait samples are almost all in loading).
+Inclusive ms per frame (mean / fast / slow):
+- sim dispatch sub_5612c0 13.7 / 1.3 / 21.7: the fixed 1/60 s steps, ~4 ms each, ~3.3 per drawn frame. Spread over
+  many functions (sub_4098a0 3.3, sub_4366c0 3.0, sub_764b10 3.0, sub_42f8e0 2.5, sub_70ad30 2.3 ...): no hotspot.
+- view render sub_7311b0 13.1 (frame render sub_699230 12.7; scenery per-view setup sub_7a4ba0 1.0 + section
+  lookup sub_7a3290/7a03e0 0.4; render-state setup sub_79afa0 1.6).
+- front end / HUD sub_730cb0 -> sub_5f9e40 6.4 (steady): the FEng object tree render sub_5f7000 (recursive)
+  5.6, its widget loop sub_571d80 4.3 (obj->vtable[0x34]), text sub_599cc0 1.5 / sub_599370 1.2. 1.8 ms of it is
+  in system code (libc). The FE script update sub_5fcdc0 is only 0.8.
+- streaming sub_6b68d0 5.0 / 2.5 / 9.2; sub_72eba0 5.4.
+- sceKernelUnlockMutex 0.9 under the HUD loop: the execution lock handed to a waiting thread, not overhead.
+Levers: (1) a real 30 Hz sim (FusionFix SimRate sites: constructor 764a3f, timescale push 76ad07, fixed frame
+time 6b79df plus the step loop copy; sim_hz only covers 3 of them, run 326: 21.0 vs 18.1-19.5 fps) is the only
+large one, a gameplay change and a regeneration: user decision; (2) a native FEng tree render (5f7000 / 571d80),
+up to ~4 ms, a large exact port; (3) small natives (79afa0, 7a4ba0, 7a03e0), ~0.5-1 ms each.
+- 30 Hz sim, completed (2026-12-08, regenerated): the time scale controller (slow-motion jumps) eased with the
+  immediate 1/60 at 0076ad07 (run 328's slow jumps): a same-length PATCH now pushes [0x9ebb6c] (1/60 bits unless
+  sim_hz is set). With the Sim::Service constants, the step loop's 0x9db360 and 0076ad60 this covers every site
+  FusionFix's SimRate changes except the constructor 00764a3f (overwritten each step by 0076ad67) and debug modes.
+  No other port changes Carbon's sim rate. Same build, menu Quick Race Low 300 s (ai_drive): sim_hz 60 (qr60) 19.2
+  fps in 3D, sim_hz=30 (qr30) 20.8 (+8 %); both races 180-190 s from start to results, no errors. sim_hz stays
+  default 60 until the user has driven it (feel, jumps, collisions).
+  User test drive (2026-12-09, Quick Race, sim_hz=30): "feels off": throttle response odd, boost too fast (maybe
+  the car). Some per-step code still assumes 1/60 (input/throttle smoothing, nitro): not found yet. Stays opt-in,
+  default 60; the Vita's cfg is back to 60.
+  Checked: the 1/60 constant at 0x9cbc14 (16 uses) converts the real-time tick counters 0xa62f04 / 0xa62ee8
+  (advanced by elapsed time * 60, 006a2620 / 006ab7a0), so those stay right at 30 Hz; the 60.0 at 0x9c1a9c in the
+  car code (0041xxxx-0044xxxx) is a 60 m distance. The odd throttle/boost is per-step state elsewhere (not found).
+
+## Race profile 2 and small natives (2026-12-09, runs qrprof2, qrcheck, qrnat)
+- qrprof2 (current build, sampler): mean frame 58.4 ms; game thread inclusive: sim 14.5, view render 13.9, HUD 6.3,
+  streaming 4.7 (section loaders 6b4760/6a9d50 2.9, model fixups 7e6e00 1.3), our runtime < 2 ms in total. The
+  unnamed system code ("sceNetCtlInit", 0xdffb....) is 3.6 ms, 1.5 of it under the HUD; it lies in no module the
+  sampler lists.
+- New natives (regenerated): JDLZ decompressor 0069c5d0 (jdlz_native.cpp, 0.6 ms) and point in polygon 0079b620
+  (native_math.cpp, under the track section lookup 007a03e0, 0.5 ms). qrcheck: 40 decompressions and 3000 polygon
+  tests identical to the translated bodies (the first check run ran out of native heap copying a 14 MB block:
+  checks are now limited to 1 MB). qrnat (same cfg as qr60): 18.6 fps in 3D vs qr60 19.2 and qrcheck 19.2: the gain
+  (~1 ms, ~2 %) is below the run-to-run spread of these AI races.
+- Left: 79afa0 (render list setup, 1.7 ms, calls five guest functions per entry, no check mode possible), the
+  FEng tree (5f7000: a thin walk; the cost is in the per-object vtable calls), 7de460 (2779 instructions).
 
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours

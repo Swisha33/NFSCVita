@@ -977,7 +977,9 @@ static bool usesDepth(const render::Frame& frame)
 void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
 {
     frameShown = true;
-    // A stretched back buffer without gamma can be drawn to the display directly.
+    // A stretched back buffer without gamma and without the console curve can be drawn to the display directly.
+    // (Before 2026-12-09 the console curve was not checked: Brightness exactly in the middle, ramp = identity, skipped
+    // it and the picture jumped brighter there than on either side.)
     const Rect box = Device::windowRect(frame.width, frame.height);
     const bool stretched = box.x0 == 0 && box.y0 == 0 && box.x1 == DisplayWidth && box.y1 == DisplayHeight;
     // A frame at the display's size is drawn into the display buffer, which keeps what an earlier frame left. The
@@ -1005,7 +1007,7 @@ void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
     }
     // The frame is not read after drawFrame: its last scene may let the game thread reuse it.
     const FrameRenderer::Shown drawn =
-        frames.drawFrame(frame, &displaySurface[backBuffer], displaySync[backBuffer], stretched && gammaBits.load() == 0x3f800000);
+        frames.drawFrame(frame, &displaySurface[backBuffer], displaySync[backBuffer], stretched && gammaBits.load() == 0x3f800000 && consoleGamma() == 0.0f);
     if (drawn.presentScene)
     {
         sceGxmBeginScene(context, 0, displayTarget, nullptr, nullptr, displaySync[backBuffer], &displaySurface[backBuffer],

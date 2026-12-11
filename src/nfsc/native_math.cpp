@@ -14,6 +14,11 @@
 //   2 inside. The planes are 16 bytes each from [this] + 0x140 (x, y, z, w).
 // 0046fcc0 square overlap (cdecl; p*, e*, q*, r float): 0 when p.x - r > q.x, r + e.x < q.x, p.y - r > q.y or
 //   r + e.y < q.y, else 1 (NaN compares as the x87 test does: never rejects).
+// 0079b620 point in polygon (eax = point*, ecx = vertex count, cdecl stack argument vertices*, (x, y) floats): the
+//   crossing test (PNPOLY), unrolled by four in the game. For i = 0..n-1 with j = i - 1 (n - 1 for i = 0): when
+//   (yi <= py < yj or yj <= py < yi) and px < (xj - xi) * (py - yi) / (yj - yi) + xi (double), the result flips.
+//   Returns it in al (the callers test al only). Track section lookups (0079b970, 007a03e0) run it per section and
+//   per object: 0.5 ms of a race frame (qrprof2).
 
 #include <lib/winapp.h>
 #include <platform/config.h>
@@ -35,6 +40,7 @@ void sub_87eac0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_70f0b0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_71b630_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_46fcc0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_79b620_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_79f9c0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 using x86::reg32;
@@ -280,6 +286,21 @@ void frustumNative(win32::WinApplication*, x86::CPU& cpu)
     cpu.eax = reg32(boxInView(rc::ld32(cpu.ecx), lo, hi));
 }
 
+bool insideNative(reg32 point, reg32 count, reg32 vertices)
+{
+    const double px = ldf(point), py = ldf(point + 4);
+    bool inside = false;
+    const int32_t n = int32_t(count);
+    for (int32_t i = 0, j = n - 1; i < n; j = i++)
+    {
+        const double xi = ldf(vertices + 8 * reg32(i)), yi = ldf(vertices + 8 * reg32(i) + 4);
+        const double xj = ldf(vertices + 8 * reg32(j)), yj = ldf(vertices + 8 * reg32(j) + 4);
+        if (((yi <= py && py < yj) || (yj <= py && py < yi)) && px < (xj - xi) * (py - yi) / (yj - yi) + xi)
+            inside = !inside;
+    }
+    return inside;
+}
+
 void overlapNative(win32::WinApplication*, x86::CPU& cpu)
 {
     const reg32 p = arg(cpu, 0), e = arg(cpu, 1), q = arg(cpu, 2);
@@ -350,6 +371,30 @@ void sub_79f9c0(win32::WinApplication* app, x86::CPU& cpu)
     }
     else
         sizeNative(app, cpu);
+    popReturn(cpu, 0);
+}
+
+void sub_79b620(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (nativeOff())
+        return sub_79b620_guest(app, cpu);
+    const bool inside = insideNative(cpu.eax, cpu.ecx, arg(cpu, 0));
+    static int checks = -1;
+    if (checksLeft(checks) > 0)
+    {
+        --checks;
+        const reg32 eax = cpu.eax, ecx = cpu.ecx, esp = cpu.esp;
+        sub_79b620_guest(app, cpu);
+        cpu.esp = esp;
+        if (bool(cpu.eax & 0xff) != inside)
+            pf::logError("native point in polygon 0x79b620 differs: point 0x%08x count %u native %d guest %d",
+                         unsigned(eax), unsigned(ecx), int(inside), int(cpu.eax & 0xff));
+        else if (checks == 0)
+            pf::logInfo("native check: point in polygon 0x79b620: last of %d checks identical",
+                        pf::Config::getInt("native_check", 0));
+        cpu.eax = eax;
+    }
+    cpu.eax = (cpu.eax & ~reg32(0xff)) | (inside ? 1 : 0);
     popReturn(cpu, 0);
 }
 

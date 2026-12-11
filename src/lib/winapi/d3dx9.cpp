@@ -1048,7 +1048,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
     {
         render::CWorldReflectFragmentConstants& c = *reinterpret_cast<render::CWorldReflectFragmentConstants*>(out);
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
-        c.scale[1] = debug;
+        c.scale[1] = debug > c.scale[1] ? debug : c.scale[1];    // debug_carbon_colors or debug_tint
         memcpy(c.hlPosition, own + s_offsets[PReflectedProj], 16 * sizeof(float));   // position, direction, up, surface
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
@@ -1057,7 +1057,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
     {
         render::CWorldHeadlightFragmentConstants& c = *reinterpret_cast<render::CWorldHeadlightFragmentConstants*>(out);
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
-        c.scale[1] = debug;
+        c.scale[1] = debug > c.scale[1] ? debug : c.scale[1];    // debug_carbon_colors or debug_tint
         memcpy(c.headlight, own + s_offsets[PHeadlightWVP], sizeof(c.headlight));
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
@@ -1066,7 +1066,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
     {
         render::CWorldFragmentConstants& c = *reinterpret_cast<render::CWorldFragmentConstants*>(out);
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));
-        c.scale[1] = debug;
+        c.scale[1] = debug > c.scale[1] ? debug : c.scale[1];    // debug_carbon_colors or debug_tint
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }

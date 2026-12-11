@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Start (the gate) boots the game directly; Settings (frame3, as in gtasa_vita) starts the launcher with the
+<!-- (content-rev 8, v0.7.1: the gate shows the 0.1.9 logo at 280x158 with transparency; the big-logo style ad0
+     holds one button only, so it cannot carry Settings.)
+     Start (the gate) boots the game directly; Settings (frame3, as in gtasa_vita) starts the launcher with the
      LiveArea parameter "-config", which opens its settings screen (src/launcher/main.cpp). -->
-<livearea style="a1" format-ver="01.00" content-rev="5">
+<livearea style="a1" format-ver="01.00" content-rev="8">
   <livearea-background>
     <image>bg.png</image>
   </livearea-background>

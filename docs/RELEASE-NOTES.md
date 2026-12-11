@@ -1,5 +1,26 @@
 # Release notes
 
+## v0.7.1 — Clear Road (pre-release)
+
+A small fix-up for v0.7.0. Install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves
+and settings stay. Required plugins as before: [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) and
+[PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz.
+
+### Fixed
+- **The road on Low is no longer too dark.** The road shader got the wrong brightness values from the port, which
+  left it almost black without console lighting. It now uses the same fixed values as the PC shaders: compared at
+  the same spot, the road is as bright as in the original PC game.
+- **Tyres on Low** used the car body's highlight formula; they now get the tyres' own, as on PC.
+- **Brightness slider:** the picture no longer jumps brighter at exactly 50 % and darker again on either side.
+- **LiveArea:** the Start button shows the Need for Speed Carbon logo from v0.1.2-v0.1.9 again instead of the
+  black box, with the Settings button below it.
+
+### Coming next
+- Performance in races with AI cars is being worked on, but I'm busy right now, so the next bigger update will take
+  a while.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
 ## v0.7.0 — Lights On (pre-release)
 
 **The game is no longer too dark.** I compared the Vita side by side with the original PC game (same spot, same

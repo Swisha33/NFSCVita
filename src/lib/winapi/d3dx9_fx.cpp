@@ -163,7 +163,7 @@ struct FxParam
 };
 
 enum FxName : uint8_t { FxNameUnknown, FxNameOther, FxNameSky, FxNameWorldReflect, FxNameWorldPrelit,
-                        FxNameScreenEffect, FxNameRvmPip };
+                        FxNameScreenEffect, FxNameRvmPip, FxNameCarNormalMap };
 
 struct FxPass
 {
@@ -581,7 +581,8 @@ public:
             m_nameKind = m_name == "IDI_SKY_FX" ? FxNameSky : m_name == "IDI_WORLDREFLECT_FX" ? FxNameWorldReflect
                        : m_name == "IDI_WORLDPRELIT_FX" ? FxNameWorldPrelit
                        : m_name == "IDI_SCREENEFFECT_FX" ? FxNameScreenEffect
-                       : m_name == "IDI_RVMPIP_FX" ? FxNameRvmPip : FxNameOther;
+                       : m_name == "IDI_RVMPIP_FX" ? FxNameRvmPip
+                       : m_name == "IDI_CARNORMALMAP_FX" ? FxNameCarNormalMap : FxNameOther;
         return m_nameKind;
     }
     // Floats of a numeric parameter (n of them, zero-filled), false when the effect has no such parameter.
@@ -1929,7 +1930,13 @@ void applyFamily(FxEffect& fx, Device& device)
         // Layout in the CarbonBones slot: ccar_v uSpec[9] (36 floats), then ccar_f uCarMode (4).
         static pf::LazyBool specular_setting;
         const uint32_t t = fx.m_technique;
-        const uint32_t kind = !specular_setting.get("car_specular", true) || t >= 3 ? 0 : t == 1 ? 1 : 2;
+        // IDI_CARNORMALMAP_FX (the tyres) orders its techniques by shader model differently: t0 ps_3_0 and t2 ps_2_0
+        // (highlights like IDI_CAR_FX t0 / t2), t1 ps_1_1 (no environment map, no highlights: like IDI_CAR_FX t3).
+        // It took IDI_CAR_FX t1's lowlod formula before (the "technique 1 without ENVIROMAP_SAMPLER" of 2026-12-08:
+        // the log's technique was the tyres' t1, work/fx_dump.txt).
+        const bool tyres = fx.nameKind() == FxNameCarNormalMap;
+        const uint32_t kind = !specular_setting.get("car_specular", true) || t >= 3 ? 0
+                            : tyres ? (t == 1 ? 0 : 2) : t == 1 ? 1 : 2;
         float spec[40] = {};
         fx.floatsOf("cvSpecularMin", spec, 4);
         fx.floatsOf("cvSpecularRange", spec + 4, 4);
@@ -1946,16 +1953,16 @@ void applyFamily(FxEffect& fx, Device& device)
             pull[0] = 0.0f;
         fx.plainStore(d, CarbonBones, spec, 40);
         {
-            static uint32_t s_seen = 0;
-            if (t < 32 && !(s_seen & 1u << t))
+            static uint32_t s_seen[2] = {};
+            if (t < 32 && !(s_seen[tyres] & 1u << t))
             {
-                s_seen |= 1u << t;
+                s_seen[tyres] |= 1u << t;
                 std::string names;
                 if (t < fx.m_techniques.size() && fx.m_pass < fx.m_techniques[t].passes.size())
                     for (const std::pair<uint32_t, std::string>& smp : fx.m_techniques[t].passes[fx.m_pass].samplers)
                         names += " " + std::to_string(smp.first) + ":" + smp.second;
-                pf::logInfo("d3dx9: car technique %u (highlights %u, environment map stage %u), samplers%s",
-                            unsigned(t), unsigned(kind), unsigned(fx.m_envStage), names.c_str());
+                pf::logInfo("d3dx9: %s technique %u (highlights %u, environment map stage %u), samplers%s",
+                            fx.name().c_str(), unsigned(t), unsigned(kind), unsigned(fx.m_envStage), names.c_str());
             }
         }
         if (fx.m_envStage != 0xff)
@@ -1968,15 +1975,27 @@ void applyFamily(FxEffect& fx, Device& device)
     float offset[4] = {}, pb[4], scale[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
     fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
     fx.paramStore(d, CarbonTextureOffset, "cvTextureOffset", 4);
-    if (fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4, false))
+    // IDI_WORLDREFLECT_FX declares cvVertexPowerBrightness but none of its shaders reads it: every technique uses
+    // pow(colour, 1.3) * 2 (vs_1_1 / vs_2_0 / vs_3_0 defs). Taking the world's vector made the road far too dark
+    // without console lighting (vanilla (2.0, 1.0): road beside the car luma 4 vs the PC's 32; run vanilla, PC trace
+    // work/pctrace/vanilla_low.trace) and hid the bug with it (1.35, 2.0). Setting reflect_fixed_power (default on).
+    static pf::LazyBool s_reflectFixed_setting;
+    const bool reflectFixed = kind == FxNameWorldReflect && s_reflectFixed_setting.get("reflect_fixed_power", true);
+    if (!reflectFixed && fx.paramStore(d, CarbonPowerBrightness, "cvVertexPowerBrightness", 4, false))
         consoleLighting(fx, d);
     else
     {
-        // IDI_WORLDREFLECT_FX (vs_3_0): pow(colour, 1.3) * 2; IDI_WORLDPRELIT_FX: colour, then mul_x2.
+        // IDI_WORLDREFLECT_FX (all techniques): pow(colour, 1.3) * 2; IDI_WORLDPRELIT_FX: colour, then mul_x2.
         const bool reflect = kind == FxNameWorldReflect;
         pb[0] = reflect ? 1.3f : 1.0f;
         pb[1] = reflect ? 2.0f : 1.0f;
         pb[2] = pb[3] = 0.0f;
+        // Every IDI_WORLDREFLECT_FX technique outputs alpha = a * a * 3 (vs_1_1 oD0.w, clamped): cworld_v /
+        // cworldhl_v take w < 0 as that rule. The road's blended layers (wet / lit patches) were too faint with the
+        // plain vertex alpha (setting reflect_alpha).
+        static pf::LazyBool s_reflectAlpha_setting;
+        if (reflect && s_reflectAlpha_setting.get("reflect_alpha", true))
+            pb[3] = -3.0f;
         if (kind == FxNameWorldPrelit)
             scale[0] = 2.0f;
         // IDI_SKY_FX (vs_1_1): colour = (vertex rgb, 0.5).
@@ -2033,6 +2052,19 @@ void applyFamily(FxEffect& fx, Device& device)
                         double(fog[3]), double(enable[0]), s_enabled, s_commits);
             if (s_commits >= 3000)
                 s_commits = s_enabled = 0;
+        }
+    }
+    // Setting debug_tint (diagnostic): "NAME:T" paints the world draws of that effect and technique green (T * for
+    // all), to see which pixels an effect covers; compare with the PC's draws of the same effect.
+    {
+        static const std::string s_tint = pf::Config::getString("debug_tint", "");
+        if (!s_tint.empty())
+        {
+            const size_t colon = s_tint.find(':');
+            const std::string name = s_tint.substr(0, colon);
+            const std::string tech = colon == std::string::npos ? "*" : s_tint.substr(colon + 1);
+            if (fx.name() == name && (tech == "*" || unsigned(atoi(tech.c_str())) == unsigned(fx.m_technique)))
+                scale[1] = 1.0f;
         }
     }
     fx.plainStore(d, CarbonFragmentScale, scale, 4);

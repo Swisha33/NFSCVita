@@ -9,7 +9,7 @@ void main(
     float2 aTex0,
     uniform float4 uWvp[4],
     uniform float4 uTextureOffset,
-    uniform float4 uPowerBrightness,    // x power, y brightness, z 1: alpha = w
+    uniform float4 uPowerBrightness,    // x power, y brightness, z 1: alpha = w; w < 0: a*a*-w
     uniform float4 uHeadlightWvp[4],
     uniform float4 uFogValue,           // cvFogValue
     uniform float4 uFogColour,          // cvFogColour, w: cfFogEnable
@@ -22,7 +22,10 @@ void main(
     vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
     float4 c = aColor.zyxw;
     float3 powered = c.rgb > 0.0 ? pow(c.rgb, uPowerBrightness.x) : 0.0;
-    vColor = float4(saturate(powered * uPowerBrightness.y), lerp(c.a, uPowerBrightness.w, uPowerBrightness.z));
+    // w < 0: alpha = saturate(a * a * -w), IDI_WORLDREFLECT_FX's vs_1_1 (oD0.w = a * a * 3).
+    float alpha = uPowerBrightness.w < 0.0 ? saturate(c.a * c.a * -uPowerBrightness.w)
+                                           : lerp(c.a, uPowerBrightness.w, uPowerBrightness.z);
+    vColor = float4(saturate(powered * uPowerBrightness.y), alpha);
     vTex0 = aTex0 + uTextureOffset.xy;
     vHeadlight = aPosition.x * uHeadlightWvp[0] + aPosition.y * uHeadlightWvp[1] + aPosition.z * uHeadlightWvp[2]
                + uHeadlightWvp[3];

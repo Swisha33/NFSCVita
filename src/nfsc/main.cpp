@@ -755,6 +755,10 @@ void simRatePresent(win32::WinApplication* app)
     // The step loop (00672f02) adds a step to the simulation clock from its own 1/60 copy (its only reader); left
     // at 1/60, that clock ran at half speed at 30 Hz (run 327, user: strange, slower after jumps).
     app->getMemory<float>(0x009db360) = 1.0f / float(s_hz);
+    // The time scale's easing (slow-motion jumps) took the immediate 1/60 at 0076ad07: now [0x9ebb6c] (generate.py
+    // PATCHES), the site run 328's slow jumps came from. The remaining 1/60 immediates FusionFix's SimRate also
+    // changes are not needed: 00764a3f (constructor; 0076ad67 stores the step time every step) and the debug modes
+    // 006b79df / fast forward ([0xa995d6]).
     pf::logInfo("sim_hz: simulation steps at %d Hz (game: 60)", s_hz);
 }
 

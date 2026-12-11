@@ -26,12 +26,13 @@
 
 </div>
 
-> **Version 0.7.0, pre-release: the game is no longer too dark.** Car reflections, distance fog, full-brightness
-> menus, the console lighting and gamma of the PC's FusionFix mod, and road lighting on Medium/High. Online play
+> **Version 0.7.1, pre-release: the game is no longer too dark.** Car reflections, distance fog, full-brightness
+> menus, the console lighting and gamma of the PC's FusionFix mod, road lighting on Medium/High, and (new in 0.7.1)
+> the road on Low as bright as on PC and a smooth Brightness slider. Online play
 > works on the [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
 > free roam and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
 > Medium, 28 on High at 500 MHz); races with AI cars are slower (about 19-20 fps on Low in a Quick Race). There are
-> known issues. Expect bugs; save often. Next up: the road on Low (v0.7.1), then performance in races with AI cars.
+> known issues. Expect bugs; save often. Next up: performance in races with AI cars.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -240,7 +241,7 @@ in its Options menu and are kept between starts.
 
 - Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 fixes the causes. The road on Low is still a bit darker than on PC (fix planned for v0.7.1).
+- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and v0.7.1 fix the causes.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
