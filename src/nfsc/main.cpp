@@ -506,6 +506,48 @@ void installBotPower(win32::WinApplication& app)
         pf::logError("bot: engine update 0x006e3df0 not registered");
 }
 
+// Setting bot_drift_win (development, for the test bot; default off): the AI driver (ai_drive) drives racing lines and
+// scores 0 in drift events, and the game has no drifting AI (the opponents' scores are precalculated by the script
+// function PrecalculateDriftOpponentScores 0064c0c0 -> 006bac30), so the career loop could never pass one. The script
+// function DriftFinalizeScore (0064c060, registered at 0066a763) takes the drift scoring object
+// S = [[0xa9828c] + 0x44] (006133c0) and finalizes it (006be1f0; its commit 006bdda0 adds the combo to [[S + 0x70] +
+// 0xc]). [[S + 0x70] + 0xc] is the pending combo, not the total: the commit runs only while the byte [S + 3] is 0, scales
+// the combo and adds it to the player's entry (+0xc) in the results map S + 0xd0 (006bdf32), so the race end has
+// usually banked it already (run driftwin2: "0 -> 9999999" logged, results 0 pts). Before DriftFinalizeScore runs, the
+// combo is raised to bot_drift_win's score and [S + 3] cleared, so the finalize banks it again.
+static win32::MethodPtr s_driftFinalize = nullptr;
+static int s_driftWinScore = 0;
+static void driftFinalize(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const x86::reg32 owner = app->getMemory<x86::reg32>(0x00a9828c);
+    const x86::reg32 scoring = owner ? x86::reg32(app->getMemory<x86::reg32>(owner + 0x44)) : 0u;
+    const x86::reg32 points = scoring ? x86::reg32(app->getMemory<x86::reg32>(scoring + 0x70)) : 0u;
+    if (points)
+    {
+        const int32_t before = int32_t(app->getMemory<x86::reg32>(points + 0xc));
+        const unsigned banked = app->getMemory<uint8_t>(scoring + 3);
+        if (before < s_driftWinScore)
+            app->getMemory<x86::reg32>(points + 0xc) = x86::reg32(s_driftWinScore);
+        app->getMemory<uint8_t>(scoring + 3) = 0;
+        pf::logInfo("bot_drift_win: drift combo %d -> %d, banked flag %u -> 0 (scoring %08x, points %08x)", before,
+                    std::max(before, s_driftWinScore), banked, unsigned(scoring), unsigned(points));
+    }
+    else
+        pf::logInfo("bot_drift_win: no drift scoring object ([0xa9828c] %08x, +0x44 %08x)", unsigned(owner),
+                    unsigned(scoring));
+    s_driftFinalize(app, cpu);
+}
+
+void installBotDriftWin(win32::WinApplication& app)
+{
+    s_driftWinScore = pf::Config::getInt("bot_drift_win", 0);
+    if (s_driftWinScore <= 0)
+        return;
+    s_driftFinalize = app.replaceMethod(0x0064c060, &driftFinalize);
+    if (!s_driftFinalize)
+        pf::logError("bot_drift_win: DriftFinalizeScore 0x0064c060 not registered");
+}
+
 // Script functions AwardPoints / AwardCash (both registered by 00669fd8.. to 006565b0; 0065c000 is a jump to it;
 // cdecl: racer object, amount). The body looks the racer up in GRaceStatus [0xa98284] (00655870: 1-based slot or -1),
 // adds the amount to slot - 1 (006121e0 / 00612e70) and calls the racer's vtable +0x20. Without a race status
@@ -862,6 +904,22 @@ void feBotPresent(const std::string& control, const std::string& loaded, unsigne
     static const std::vector<BotRule> rules = loadBotRules();
     if (rules.empty())
         return;
+    // bot_qr_filter=N (test only): the Quick Race list's race-type filter. The list (FeWorldMapQuickList, screen object
+    // [0xa977f4]) copies it from 0x00a5ec74 when it opens (005ce2d3 -> [list + 0xd8]) and writes it back when it closes
+    // (005ce47f); -1 = All Available Races, 0..16 race types, R1/L1 step through the non-empty ones (005c9af0 /
+    // 005c9b50). It is kept between runs in some way, so counting R1 presses is unreliable: while the list is not
+    // loaded the setting is written to 0x00a5ec74.
+    static const int qrFilter = pf::Config::getInt("bot_qr_filter", -2);
+    if (qrFilter >= -1 && qrFilter <= 16)
+    {
+        static bool s_listLoaded = false;
+        const bool listLoaded = loaded.find("FeWorldMapQuickList") != std::string::npos;
+        if (!listLoaded)
+            rc::st32(0x00a5ec74, x86::reg32(qrFilter));
+        else if (!s_listLoaded)
+            pf::logInfo("bot_qr_filter: list opened with filter %d", int32_t(rc::ld32(0x00a5ec74)));
+        s_listLoaded = listLoaded;
+    }
     // fe_bot_shot_s=N: also a screenshot every N seconds (0 = off).
     static const uint64_t shotUs = uint64_t(std::max(0, pf::Config::getInt("fe_bot_shot_s", 0))) * 1000000;
     static uint64_t s_nextShot = 0;
@@ -1608,6 +1666,7 @@ int main(int, char**)
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
         nfsc::installFlushOffload(app);
         installBotPower(app);
+        installBotDriftWin(app);
         installAwardPointsGuard(app);
         pf::gxm::setDescriptorRelief(&win32::File::parkIdle);
         // Setting audio_thread_core: the core of the EA audio thread (0x008a800c). "audio" (default, core 2: SceAudioOut

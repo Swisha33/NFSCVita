@@ -30,6 +30,7 @@ The registry values the game writes are kept in `ux0:data/NFSCVITA/registry.txt`
 - `sampler=on` (with CapUnlocker): sampling profiler into `samples.bin`; `sampler_thread=audio` profiles the EA audio
   thread, `sampler_mark_section=HEX` marks the time a critical section is held. Read with
   `python -I tools/samples.py samples.bin build-release-clang/NFSCVita.elf [--callers] [--mark ID]`.
+- `fe_bot=...` drives the menus: ready-made paths to every part of the game are in docs/MENU-PATHS.md.
 - `boot_race=on` skips the front end into a race; `ai_drive=on` lets the AI drive (benchmark);
   `auto_input=FROM-TO:buttons[:hold|tap|weave]` presses buttons without a player.
 - `screenshot_every=N` (`screenshot_from`, `screenshot_count`) saves frames as `shot_*.bmp`.
