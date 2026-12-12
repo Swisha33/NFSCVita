@@ -94,9 +94,15 @@ picks another car (work/nfscvita_mem_*.cfg). Benchmark cfg: work/nfscvita_relock
 ### Challenge Series event
 
 ```
-fe_bot=DEMO_SPLASH=cross,MC_List=cross,FeDialog=cross,FeMainMenu=right right cross,FeChallengeSeries=down cross,FePostRaceResults=cross
+fe_bot=DEMO_SPLASH=cross,MC_List=cross,FeDialog/FeChallengeSeries=down cross,FeDialog/FeChallengeSeries=cross,FeDialog=cross,FeMainMenu=right right cross,FeChallengeSeries=down cross,FePostRaceResults=cross
 ai_drive=on
 ```
+
+Co-op events (row 2, Canyon Race) first ask "Select Co-op Challenge Mode": **Online** (highlighted) / Single
+Player. A plain `FeDialog=cross` picks Online, connects to the server and drops back to the grid, where the
+rule's `down cross` then starts the next row (the city pursuit; run gab_base, 2026-12-12). Hence the two
+`FeDialog/FeChallengeSeries` rules: `down cross` (Single Player) on the first visit, `cross` after that.
+The grid opens on row 1, bronze (probe chgrid).
 
 Screens: FeChallengeSeries (grid: rows = events, columns = bronze/silver/gold; `down` moves one row) -> FeDialog
 (confirm, handled by `FeDialog=cross`) -> Loading_Tips -> race (HUD_SingleRace) -> FePostRaceResults -> Loading ->

@@ -8,6 +8,9 @@
 float4 main(
     float2 vTex0 : TEXCOORD0,
     float4 vObject : TEXCOORD1,         // xyz: object position, w: fog factor
+    float4 vMoon : TEXCOORD2,           // from csky_v: direction to the moon, w: its distance
+    float3 vTangent : TEXCOORD3,
+    float3 vBitangent : TEXCOORD4,
     uniform sampler2D uTex0,            // DIFFUSEMAP: clouds
     uniform sampler2D uTex1,            // MISCMAP1: moon
     uniform float4 uAlphaTest,
@@ -18,17 +21,12 @@ float4 main(
 {
     float3 p = vObject.xyz;
     const float3 moon = float3(-50000.0, 60000.0, 30000.0);
-    const float3 c6 = float3(0.0995037, 0.995037, 0.0);
-
-    float3 toMoon = moon - p;
-    float3 d = normalize(toMoon);
-    float distMoon = dot(toMoon, d);
-    float3 tangent = normalize(d.yzx * c6.yzx - d.zxy * c6.xyz);
+    // The moon's frame comes per vertex (csky_v); only the view ray is per pixel.
+    float3 d = vMoon.xyz;
     float3 view = normalize(p - uEyePos.xyz);
-    float3 bitangent = normalize(d.yzx * tangent.zxy - d.zxy * tangent.yzx);
-    float3 q = p + (distMoon - dot(view, d)) * view - moon;
+    float3 q = p + (vMoon.w - dot(view, d)) * view - moon;
 
-    float2 moonUv = (float2(dot(tangent, q), dot(bitangent, q)) * float2(1.21, 1.0) + 3200.0) * 0.00015625;
+    float2 moonUv = (float2(dot(vTangent, q), dot(vBitangent, q)) * float2(1.21, 1.0) + 3200.0) * 0.00015625;
     float4 moonTex = tex2D(uTex1, moonUv);
     float glowBase = min(1.0 / pow(length(q) * 0.000477, 0.57), 0.915);
     float glow = moonTex.y * pow(glowBase, 1.7);
