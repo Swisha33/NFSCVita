@@ -569,6 +569,11 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
     m_drawSort = Config::getChoice("alpha_draw_order", DrawOrders, 2, 0) == 0;
     logInfo("gxm: alpha-tested draws %s (alpha_draw_order=%s)", m_drawSort ? "after opaque draws" : "in game order",
             m_drawSort ? "sorted" : "game");
+    static const char* const SkyOrders[] = { "late", "game" };
+    m_skyLate = Config::getChoice("sky_draw_order", SkyOrders, 2, 0) == 0;
+    logInfo("gxm: sky draws %s (sky_draw_order=%s)", m_skyLate ? "after the opaque world" : "in game order",
+            m_skyLate ? "late" : "game");
+    m_sortToggle = uint32_t(std::max(0, Config::getInt("debug_sort_toggle", 0)));
     m_textureHeap = new GpuHeap("gxm_textures", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 16 * 1024 * 1024,
                                 SCE_GXM_MEMORY_ATTRIB_RW);
     // Phycont memory: nothing else uses that pool, and every MB the buffers leave in main memory goes to the guest
@@ -1985,7 +1990,9 @@ SortClass sortClass(const render::DrawCall& d, const render::TextureStorage* tar
         return SortOpaque;
     const render::DrawState& s = d.state;
     // D3DCMP_LESS 2, D3DCMP_LESSEQUAL 4.
-    if (s.vertexProgram == render::VpClear || s.blendEnable || s.colorMask != 0xf || !s.depthEnable || !s.depthWrite
+    // RGB written (the game draws its world with D3DRS_COLORWRITEENABLE 7); sortScene only moves draws across
+    // draws of the same mask, as the alpha a pixel keeps would otherwise depend on the order.
+    if (s.vertexProgram == render::VpClear || s.blendEnable || (s.colorMask & 7) != 7 || !s.depthEnable || !s.depthWrite
         || (s.depthFunc != 2 && s.depthFunc != 4))
         return SortFixed;
     for (const render::TextureStorage* t : s.textures)
@@ -2012,6 +2019,21 @@ uint32_t flushTransitions(const render::Frame& frame, const uint32_t* order, uin
     return transitions;
 }
 
+// A sky draw that may move after the opaque world drawn behind it in game order: it tests depth with LESS or
+// LESSEQUAL, so the opaque draws it then follows hide the same pixels of it, and the GPU no longer shades them (the
+// game draws the sky first, and its blended layers made the GPU shade the whole dome).
+bool lateSky(const render::DrawCall& d, const render::TextureStorage* target)
+{
+    const render::DrawState& s = d.state;
+    if (!d.count || s.fragmentProgram != render::FpCSky || !s.depthEnable || (s.colorMask & 7) != 7
+        || (s.depthFunc != 2 && s.depthFunc != 4))
+        return false;
+    for (const render::TextureStorage* t : s.textures)
+        if (t && t == target)
+            return false;
+    return true;
+}
+
 uint64_t geometryBit(const void* vertices)
 {
     return uint64_t(1) << ((uintptr_t(vertices) >> 4) & 63);
@@ -2027,21 +2049,47 @@ void FrameRenderer::sortScene(const render::Frame& frame, uint32_t scene)
     uint32_t* order = m_order.data() + p.firstOrder;
     const bool timed = perf::enabled();
     const uint32_t before = timed ? flushTransitions(frame, order, p.orderCount) : 0;
-    if (m_drawSort && p.depthUsed)
+    if ((m_drawSort || m_skyLate) && p.depthUsed)
     {
         const render::TextureStorage* target = frame.scenes[scene].target.color;
         m_held.clear();
+        m_sky.clear();
         uint64_t held = 0;
         uint32_t out = 0;
+        int heldMask = -1;      // colour mask of the held draws, -1 while none is held
+        const auto releaseAll = [&]()
+        {
+            for (uint32_t h : m_held)
+                order[out++] = h;
+            for (uint32_t k : m_sky)
+                order[out++] = k;
+            m_held.clear();
+            m_sky.clear();
+            held = 0;
+            heldMask = -1;
+        };
         for (uint32_t n = 0; n < p.orderCount; ++n)
         {
             const uint32_t index = order[n];
             const render::DrawCall& d = frame.draws[index];
-            const SortClass c = sortClass(d, target);
+            if (heldMask >= 0 && d.count && d.state.colorMask != heldMask)
+                releaseAll();
+            // Sky draws wait, in their order, for the first draw that is not an opaque depth-writing one; the
+            // alpha-tested draws held meanwhile go first, as they are world drawn in front of the sky.
+            if (m_skyLate && lateSky(d, target))
+            {
+                m_sky.push_back(index);
+                heldMask = d.state.colorMask;
+                continue;
+            }
+            SortClass c = sortClass(d, target);
+            if (c == SortDiscard && !m_drawSort)
+                c = SortOpaque;
             if (c == SortDiscard)
             {
                 m_held.push_back(index);
                 held |= geometryBit(d.vertices);
+                heldMask = d.state.colorMask;
                 continue;
             }
             bool release = c == SortFixed;
@@ -2058,18 +2106,20 @@ void FrameRenderer::sortScene(const render::Frame& frame, uint32_t scene)
                     }
                 }
             }
-            if (release)
+            if (c == SortFixed)
+                releaseAll();
+            else if (release)
             {
                 for (uint32_t h : m_held)
                     order[out++] = h;
                 m_held.clear();
                 held = 0;
+                if (m_sky.empty())
+                    heldMask = -1;
             }
             order[out++] = index;
         }
-        for (uint32_t h : m_held)
-            order[out++] = h;
-        m_held.clear();
+        releaseAll();
     }
     if (!timed)
         return;
@@ -2108,6 +2158,17 @@ FrameRenderer::Shown FrameRenderer::drawFrame(const render::Frame& frame, const 
     {
         perf::renderPart(perf::RenderSceneCount, frame.sceneCount);
         perf::renderPart(perf::RenderDrawCount, frame.drawCount);
+    }
+    // debug_sort_toggle=N: the draw sorting (alpha-tested and sky draws) flips every N frames, with the GPU time of each window (timing_log=on).
+    if (m_sortToggle && ++m_sortToggleFrames >= m_sortToggle)
+    {
+        uint32_t sum = 0, count = 0;
+        perf::takeGpuBusyWindow(sum, count);
+        logInfo("debug_sort_toggle: draws %s: gpu busy %.1f ms (%u frames timed)", m_skyLate ? "sorted" : "game",
+                count ? sum / 1000.0 / count : 0.0, count);
+        m_skyLate = !m_skyLate;
+        m_drawSort = m_skyLate;
+        m_sortToggleFrames = 0;
     }
     // A worker whose job the previous frame took over may still read the plan, order and programs changed below.
     waitRecorders();

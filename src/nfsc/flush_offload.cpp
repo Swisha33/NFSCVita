@@ -99,6 +99,7 @@ void deferStatsLine()
                 double(st.runUs) / 1000.0, unsigned(st.drains), double(st.waitUs) / 1000.0,
                 unsigned(st.windowDrains), unsigned(st.fallbacks), unsigned(st.mismatches), unsigned(st.deletes),
                 sites);
+    br::logNativeDrains();
     for (uint32_t i = 0; i < br::DeferOpCount; ++i)
         if (st.errors[i])
             pf::logInfo("d3d_defer: %u queued %s calls returned 0x%08x", unsigned(st.errors[i]), br::deferOpName(i),

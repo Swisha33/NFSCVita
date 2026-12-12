@@ -444,6 +444,9 @@ private:
     std::vector<uint32_t>       m_order;                // draw indices of the scenes, carried clears first
     bool                        m_drawSort = true;      // setting alpha_draw_order
     std::vector<uint32_t>       m_held;                 // sortScene: alpha-tested draws not placed yet
+    bool                        m_skyLate = true;       // setting sky_draw_order
+    std::vector<uint32_t>       m_sky;                  // sortScene: sky draws not placed yet
+    uint32_t                    m_sortToggle = 0, m_sortToggleFrames = 0;   // setting debug_sort_toggle
     SortStats                   m_sortStats;
 
     // Command lists. m_workers[0] is the render thread's own deferred context.

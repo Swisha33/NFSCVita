@@ -547,6 +547,55 @@ static void critSecWaited(x86::reg32 section, uint32_t owner, uint32_t us)
     s_critSecHolds.clear();
 }
 
+// Setting critsec_trace (guest address, hex; diagnostics): each wait of a thread holding the execution lock (the
+// game thread) on that section keeps the host return addresses on its stack; every 10 s the log lists the stacks
+// that waited longest (pf::sampler::ownStack; symbolize with the ELF and the logged runtime address of this function).
+static void critSecTraced(x86::reg32 section, uint32_t us)
+{
+    static const x86::reg32 s_traced =
+        x86::reg32(strtoul(pf::Config::getString("critsec_trace", "0"), nullptr, 16));
+    if (!s_traced || section != s_traced)
+        return;
+    const uint32_t Depth = 64; // stale words included: symbolize with verified chains
+    struct Key
+    {
+        uint32_t words[Depth];
+        bool operator<(const Key& o) const { return memcmp(words, o.words, sizeof(words)) < 0; }
+    };
+    static std::map<Key, std::pair<uint32_t, uint64_t>> s_stacks;
+    static uint32_t s_since = 0;
+    Key key;
+    memset(&key, 0, sizeof(key));
+    pf::sampler::ownStack(key.words, Depth);
+    pf::LwLockGuard guard(critSecStatsMutex());
+    auto& e = s_stacks[key];
+    ++e.first;
+    e.second += us;
+    const uint32_t now = pf::ticksUsLow();
+    if (!s_since)
+        s_since = now;
+    if (now - s_since < 10000000u)
+        return;
+    s_since = now;
+    std::vector<std::pair<uint64_t, Key>> order;
+    for (const auto& k : s_stacks)
+        order.emplace_back(k.second.second, k.first);
+    std::sort(order.begin(), order.end(),
+              [](const std::pair<uint64_t, Key>& a, const std::pair<uint64_t, Key>& b) { return a.first > b.first; });
+    pf::logInfo("critsec_trace: 0x%08x, %u stacks, EnterCriticalSection at %p", unsigned(section),
+                unsigned(s_stacks.size()), reinterpret_cast<void*>(&EnterCriticalSection));
+    for (size_t i = 0; i < order.size() && i < 48; ++i)
+    {
+        char line[900];
+        int at = snprintf(line, sizeof(line), "critsec_trace: %u waits %.1f ms:", unsigned(s_stacks[order[i].second].first),
+                          double(order[i].first) / 1000.0);
+        for (uint32_t d = 0; d < Depth && at < int(sizeof(line)) - 12; ++d)
+            at += snprintf(line + at, sizeof(line) - at, " %08x", unsigned(order[i].second.words[d]));
+        pf::logInfo("%s", line);
+    }
+    s_stacks.clear();
+}
+
 void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
                           LPCRITICAL_SECTION lpCriticalSection)
 {
@@ -581,9 +630,34 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
         const bool timed = pf::perf::timed();
         const uint32_t start = timed ? pf::perf::now() : 0;
         const uint32_t owner = reinterpret_cast<const uint32_t*>(lpCriticalSection)[3];
+        const uint32_t traceStart = pf::ticksUsLow();
         app->unlockContext(cpu);
-        (*lpCriticalSection)->lock();
-        app->lockContext(cpu);
+        // The section is not held while this thread waits to re-take the execution lock: an unlocked holder (the EA
+        // audio thread on EA's sound lock) would otherwise wait for whichever guest thread holds the execution lock
+        // (audprof: 20-40 ms waits of the audio thread with owner 0x0, ~0.6/s, then a long catch-up hold the game
+        // waits for). Wait for the owner to leave, take the execution lock, then the section if still free; after
+        // a few lost races the old order. Setting critsec_free_relock (default on).
+        static const bool s_freeRelock = pf::Config::getBool("critsec_free_relock", true);
+        bool entered = false;
+        for (int attempt = 0; s_freeRelock && attempt < 4; ++attempt)
+        {
+            (*lpCriticalSection)->lock();
+            (*lpCriticalSection)->unlock();
+            app->lockContext(cpu);
+            if ((*lpCriticalSection)->tryLock())
+            {
+                entered = true;
+                break;
+            }
+            app->unlockContext(cpu);
+        }
+        if (!entered)
+        {
+            (*lpCriticalSection)->lock();
+            app->lockContext(cpu);
+        }
+        critSecTraced(x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)),
+                      pf::ticksUsLow() - traceStart);
         if (timed)
             critSecWaited(x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)),
                           owner, pf::perf::now() - start);

@@ -505,7 +505,13 @@ bool Device::Impl::initCore()
     init.displayQueueMaxPendingCount = 2;
     init.displayQueueCallback = &displayCallback;
     init.displayQueueCallbackDataSize = sizeof(DisplayData);
-    init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    // gxm_parameter_buffer_mb (test setting, default 16 = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE): a scene whose
+    // transformed geometry overflows the parameter buffer is rendered in parts (partial renders, each storing and
+    // reloading the whole surface).
+    const int parameterMb = std::max(4, std::min(64, Config::getInt("gxm_parameter_buffer_mb", 16)));
+    init.parameterBufferSize = uint32_t(parameterMb) << 20;
+    if (parameterMb != 16)
+        logInfo("gxm: parameter buffer %d MB", parameterMb);
     int result = sceGxmInitialize(&init);
     if (result < 0)
     {

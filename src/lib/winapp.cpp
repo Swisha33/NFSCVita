@@ -1001,9 +1001,18 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
     if (!holdsContext(cpu))
     {
         bool lockFree = false;
-        unsigned i = 0;
-        while (i < m_lockFreeCount && m_lockFree[i].address != address)
-            ++i;
+        // audprof: the linear search was 2.5 % of the audio thread's time under EA's sound lock (every import
+        // call of its mixing tick): a direct-mapped cache of the entry index first.
+        const unsigned slot = (address ^ (address >> 6)) & 63;
+        unsigned i = m_lockFreeCache[slot];
+        if (i >= m_lockFreeCount || m_lockFree[i].address != address)
+        {
+            i = 0;
+            while (i < m_lockFreeCount && m_lockFree[i].address != address)
+                ++i;
+            if (i < m_lockFreeCount)
+                m_lockFreeCache[slot] = uint8_t(i);
+        }
         if (i < m_lockFreeCount)
             lockFree = m_lockFree[i].lockFree;
         else

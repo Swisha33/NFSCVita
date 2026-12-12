@@ -420,6 +420,7 @@ void SetVertexDeclaration(WinApplication* app, x86::CPU& cpu);
 void SetStreamSource(WinApplication* app, x86::CPU& cpu);
 void SetIndices(WinApplication* app, x86::CPU& cpu);
 void DrawIndexedPrimitive(WinApplication* app, x86::CPU& cpu);
+void DrawPrimitive(WinApplication* app, x86::CPU& cpu);
 void DrawPrimitiveUP(WinApplication* app, x86::CPU& cpu);
 void EffectSetInt(WinApplication* app, x86::CPU& cpu);
 void EffectSetFloat(WinApplication* app, x86::CPU& cpu);

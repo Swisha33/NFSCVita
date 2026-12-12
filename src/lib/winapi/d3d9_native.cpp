@@ -277,6 +277,7 @@ enum : uint8_t
     OpFpscr,                // the FPSCR the following calls run with
     OpGuestCall,            // method, self, argument count | blob argument << 8 | blob words << 16, arguments, blob
     OpBufferData,           // buffer, offset, bytes, lock flags, data (a private lock's Unlock)
+    OpDrawPrimitive,        // device, type, start vertex, count
     OpWrap,                 // the next record is at the start of the ring
     OpCount
 };
@@ -319,6 +320,7 @@ const char* opName(uint32_t op)
     case OpCalls:                return "call group";
     case OpGuestCall:            return "guest call";
     case OpBufferData:           return "Buffer upload";
+    case OpDrawPrimitive:        return "DrawPrimitive";
     default:                     return methodName(uint8_t(op));
     }
 }
@@ -558,6 +560,8 @@ HRESULT expected(uint32_t op, const uint32_t* w)
     }
     case MethodDrawIndexedPrimitive:
     case OpDrawFrameVertices:       return drawBindings() ? typeResult(w[1]) : invalid;
+    case OpDrawPrimitive:
+        return d.streamBound && (d.declarationBound || d.fvf) && d.streamStride ? typeResult(w[1]) : invalid;
     case MethodDrawPrimitiveUP:
     {
         d.streamBound = false;
@@ -716,6 +720,9 @@ uint32_t runRecord(const uint32_t* p)
         break;
     case MethodDrawPrimitiveUP:
         h = dev()->DrawPrimitiveUP(app, cpu, w[1], w[2], w[4] ? w + 5 : nullptr, w[3]);
+        break;
+    case OpDrawPrimitive:
+        h = dev()->DrawPrimitive(app, cpu, w[1], w[2], w[3]);
         break;
     case MethodEffectSetInt:
         h = effect::setInt(app, cpu, w[0], w[1], x86::sreg32(w[2]));
@@ -1323,6 +1330,31 @@ void deviceGone(const Device* device)
     d.deviceGuest = 0;
 }
 
+// Drains by caller, for logNativeDrains: native callers (site 0) by host return address, guest methods by their slot
+// and the guest return address (g_methodCaller).
+struct NativeDrain { uintptr_t at; reg32 site; uint32_t count, us; };
+NativeDrain s_nativeDrains[12];
+
+void noteNativeDrain(uintptr_t at, reg32 site, uint32_t us)
+{
+    const uint32_t count = sizeof(s_nativeDrains) / sizeof(s_nativeDrains[0]);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        NativeDrain& e = s_nativeDrains[i];
+        if (e.count == 0 || (e.at == at && e.site == site) || i == count - 1)
+        {
+            if (e.count == 0)
+            {
+                e.at = i == count - 1 ? 0 : at;
+                e.site = i == count - 1 ? 0 : site;
+            }
+            ++e.count;
+            e.us += us;
+            return;
+        }
+    }
+}
+
 void drainSlow(reg32 site)
 {
     Deferral& d = s_defer;
@@ -1345,6 +1377,10 @@ void drainSlow(reg32 site)
             waitRead(d.head);
             const uint32_t waited = clockUs() - start;
             noteSite(site, waited);
+            if (site == 0)
+                noteNativeDrain(reinterpret_cast<uintptr_t>(__builtin_return_address(0)), 0, waited);
+            else
+                noteNativeDrain(g_methodCaller, site, waited);
             // Native callers that waited over 1 ms: their host return addresses (offsets from drainSlow), once each.
             if (site == 0 && waited > 1000)
             {
@@ -1406,6 +1442,27 @@ DeferStats takeDeferStats()
 const char* deferOpName(uint32_t op)
 {
     return opName(op);
+}
+
+void logNativeDrains()
+{
+    char line[600];
+    size_t at = 0;
+    line[0] = 0;
+    for (NativeDrain& e : s_nativeDrains)
+    {
+        if (e.count && e.site && at < sizeof(line) - 96)
+            at += size_t(snprintf(line + at, sizeof(line) - at, " %s(0x%08x) from 0x%08x %u/%.1fms",
+                                  drainSiteName(e.site), unsigned(e.site), unsigned(e.at), unsigned(e.count),
+                                  double(e.us) / 1000.0));
+        else if (e.count && at < sizeof(line) - 48)
+            at += size_t(snprintf(line + at, sizeof(line) - at, " %p %u/%.1fms", reinterpret_cast<void*>(e.at),
+                                  unsigned(e.count), double(e.us) / 1000.0));
+        e = NativeDrain{};
+    }
+    if (line[0])
+        pf::logInfo("d3d_defer: drains by caller (native: return address, drainSlow %p):%s",
+                    reinterpret_cast<void*>(&drainSlow), line);
 }
 
 const char* drainSiteName(reg32 address)
@@ -2188,6 +2245,30 @@ HRESULT drawIndexedPrimitiveDirect(WinApplication* app, x86::CPU& cpu, reg32 gue
     return h;
 }
 
+// DrawPrimitive from the bound vertex buffer: queued like DrawIndexedPrimitive. It used to drain: the HUD map's ~150
+// triangle fans a frame (00742df0) waited there for the queue to run empty, 6-10 ms once a frame in races (run
+// drainwho3, drained<Device::DrawPrimitive> under native::sub_742df0).
+HRESULT drawPrimitive(WinApplication* app, x86::CPU& cpu, reg32 guest, DWORD type, UINT start, UINT count)
+{
+    if (deferringDraw(cpu, guest))
+    {
+        uint32_t* w = put(OpDrawPrimitive, 4);
+        w[0] = guest;
+        w[1] = type;
+        w[2] = start;
+        w[3] = count;
+        const HRESULT h = queued();
+        publishDraw();
+        return h;
+    }
+    if (deferring(cpu))
+        fallback();
+    drain();
+    const HRESULT h = device(guest)->DrawPrimitive(app, cpu, type, start, count);
+    refreshBindings();
+    return h;
+}
+
 HRESULT drawPrimitiveUP(WinApplication* app, x86::CPU& cpu, reg32 guest, DWORD type, UINT count, const void* data,
                         UINT stride)
 {
@@ -2799,6 +2880,16 @@ void DrawIndexedPrimitive(WinApplication* app, x86::CPU& cpu)
     cpu.eax = bridge::drawIndexedPrimitive(app, cpu, arg(cpu, 0), arg(cpu, 1), LONG(arg(cpu, 2)), arg(cpu, 3),
                                            arg(cpu, 4), arg(cpu, 5), arg(cpu, 6));
     cpu.esp += 32;
+}
+
+// Setting d3d_queue_draw_primitive (default on): DrawPrimitive goes to the Direct3D queue like the indexed draws.
+void DrawPrimitive(WinApplication* app, x86::CPU& cpu)
+{
+    static const bool s_queued = pf::Config::getBool("d3d_queue_draw_primitive", true);
+    if (!s_queued)
+        return drained<&Wrapper<decltype(&Device::DrawPrimitive), &Device::DrawPrimitive>::stdcall>(app, cpu);
+    cpu.eax = bridge::drawPrimitive(app, cpu, arg(cpu, 0), arg(cpu, 1), arg(cpu, 2), arg(cpu, 3));
+    cpu.esp += 20;
 }
 
 void DrawPrimitiveUP(WinApplication* app, x86::CPU& cpu)

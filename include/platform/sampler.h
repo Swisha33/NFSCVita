@@ -22,6 +22,8 @@ void mark(uint32_t value);
 // Ends sampling and writes the file.
 void stop();
 
+// The calling thread's return addresses into this module, innermost first (any thread, sampler off too).
+uint32_t ownStack(uint32_t* out, uint32_t max);
 // Vita: finds the pc, lr and sp context words once.
 bool calibrate();
 // Vita: a VM-suspended thread's registers; negative on failure.

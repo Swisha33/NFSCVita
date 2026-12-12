@@ -75,6 +75,7 @@ struct SkipCycle
     std::vector<std::string> groups;
     int from = 0;
     int current = -1;
+    uint32_t windowStart = 0, windowFrame = 0;
 };
 
 SkipCycle& skipCycle()
@@ -111,6 +112,20 @@ bool skipDraw(uint32_t frameIndex, const EffectPass* pass, bool toTexture)
     const int group = int((frameIndex - uint32_t(c.from - 75)) / 150) % int(c.groups.size());
     if (group != c.current)
     {
+        // With timing_log=on: the GPU time per frame (display callback, gpuBusy) and the frame time of the group that
+        // ends, to rank the effects' GPU cost in one run.
+        if (pf::perf::enabled())
+        {
+            uint32_t sum = 0, count = 0;
+            pf::perf::takeGpuBusyWindow(sum, count);
+            const uint32_t now = pf::perf::now();
+            if (c.current >= 0 && frameIndex > c.windowFrame)
+                pf::logInfo("debug_skip_cycle: without %s: gpu busy %.1f ms (%u frames timed), frame %.1f ms",
+                            c.groups[c.current].c_str(), count ? double(sum) / count / 1000.0 : 0.0, count,
+                            double(now - c.windowStart) / 1000.0 / double(frameIndex - c.windowFrame));
+            c.windowStart = now;
+            c.windowFrame = frameIndex;
+        }
         c.current = group;
         pf::logInfo("debug_skip_cycle: frame %u skips %s (screenshot frame %u)", frameIndex, c.groups[group].c_str(),
                     unsigned((frameIndex + 75) / 150 * 150));

@@ -590,6 +590,56 @@ void pf_noteCopy(void* caller, size_t bytes)
 
 }
 
+// This module's code segment (the one holding this function), for the stack scans.
+static void findCodeSegment()
+{
+    if (s_codeHi)
+        return;
+    const uint32_t self = uint32_t(reinterpret_cast<uintptr_t>(&findCodeSegment));
+    SceUID modules[64];
+    SceSize count = 64;
+    if (sceKernelGetModuleList(0xff, modules, &count) >= 0)
+        for (SceSize m = 0; m < count && !s_codeHi; ++m)
+        {
+            SceKernelModuleInfo info;
+            memset(&info, 0, sizeof(info));
+            info.size = sizeof(info);
+            if (sceKernelGetModuleInfo(modules[m], &info) < 0)
+                continue;
+            for (const SceKernelSegmentInfo& segment : info.segments)
+            {
+                const uint32_t lo = uint32_t(uintptr_t(segment.vaddr));
+                if (segment.memsz && self - lo < segment.memsz)
+                {
+                    s_codeLo = lo;
+                    s_codeHi = lo + segment.memsz;
+                }
+            }
+        }
+}
+
+uint32_t ownStack(uint32_t* out, uint32_t max)
+{
+    findCodeSegment();
+    if (!s_codeHi)
+        return 0;
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0)
+        return 0;
+    const uint32_t lo = uint32_t(uintptr_t(info.stack)), top = lo + uint32_t(info.stackSize);
+    const uint32_t sp = uint32_t(uintptr_t(__builtin_frame_address(0)));
+    if (sp - lo >= uint32_t(info.stackSize))
+        return 0;
+    const uint32_t end = top - sp > StackScanBytes ? sp + StackScanBytes : top;
+    uint32_t k = 0;
+    for (const uint32_t* w = reinterpret_cast<const uint32_t*>(uintptr_t(sp & ~3u)); uintptr_t(w) < end && k < max; ++w)
+        if (isReturnAddress(*w))
+            out[k++] = *w;
+    return k;
+}
+
 bool calibrate()
 {
     if (!s_layout.done)
@@ -645,28 +695,7 @@ void start(const char* path)
     s_stack = Config::getBool("sampler_stack", false);
     if (s_stack)
     {
-        // This module's code segment: the one holding this function.
-        const uint32_t self = uint32_t(reinterpret_cast<uintptr_t>(&start));
-        SceUID modules[64];
-        SceSize count = 64;
-        if (sceKernelGetModuleList(0xff, modules, &count) >= 0)
-            for (SceSize m = 0; m < count && !s_codeHi; ++m)
-            {
-                SceKernelModuleInfo info;
-                memset(&info, 0, sizeof(info));
-                info.size = sizeof(info);
-                if (sceKernelGetModuleInfo(modules[m], &info) < 0)
-                    continue;
-                for (const SceKernelSegmentInfo& segment : info.segments)
-                {
-                    const uint32_t lo = uint32_t(uintptr_t(segment.vaddr));
-                    if (segment.memsz && self - lo < segment.memsz)
-                    {
-                        s_codeLo = lo;
-                        s_codeHi = lo + segment.memsz;
-                    }
-                }
-            }
+        findCodeSegment();
         if (!s_codeHi || s_layout.sp < 0)
         {
             logError("sampler: sampler_stack needs the code segment and the sp word; off");

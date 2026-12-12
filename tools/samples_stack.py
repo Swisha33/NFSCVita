@@ -73,6 +73,9 @@ def main():
     ap.add_argument('--skip', type=int, default=0, help='ignore the first N frames (loading)')
     ap.add_argument('--raw', action='store_true', help='count every return address found (no chain check)')
     ap.add_argument('--under', help='only samples with this function (name substring) on the stack')
+    ap.add_argument('--mark', type=lambda s: int(s, 0), default=None,
+                    help='only samples taken while the mark had this value (sampler::mark, e.g. a thread id with '
+                         'sampler_mark_section)')
     a = ap.parse_args()
     data = open(a.samples, 'rb').read()
     magic, pairs, interval, pcword, start_addr, failures = struct.unpack_from('<6I', data, 0)
@@ -128,13 +131,15 @@ def main():
     pending = None       # (pc, lr) waiting for its stack record
     waiting = None       # (type, id) of a waiting sample, for its stack record
     frame_no = 0
+    mark = 0
     i = 0
     n = len(words)
 
     def flush_pending():
         nonlocal pending
         if pending is not None:
-            cur.append({fn(pending[0])})
+            if a.mark is None or mark == a.mark:
+                cur.append({fn(pending[0])})
             pending = None
 
     while i + 1 < n:
@@ -143,8 +148,9 @@ def main():
             k = pc & 0xffffff
             st = words[i + 2:i + 2 + k]
             if pending is not None:
-                cur.append(chain(pending[0], pending[1], st) if not a.raw else
-                           {fn(pending[0])} | {fn(w) for w in st})
+                if a.mark is None or mark == a.mark:
+                    cur.append(chain(pending[0], pending[1], st) if not a.raw else
+                               {fn(pending[0])} | {fn(w) for w in st})
                 pending = None
             elif waiting is not None:
                 # A waiting sample's stack (second word: the pc): counted as running time under "wait <id>".
@@ -161,6 +167,8 @@ def main():
                 frame_no += 1
                 frames.append((lr & 0xff, cur, curwait))
                 cur, curwait = [], 0
+            else:
+                mark = lr
             continue
         if pc >= 0xff000000:
             curwait += 1
@@ -169,8 +177,10 @@ def main():
         pending = (pc, lr)
     flush_pending()
     if not frames:
+        # No frame marks (another thread sampled, sampler_thread): all samples as one chunk.
         frames.append((0, cur, curwait))
-    frames = frames[1 + a.skip:]   # the first chunk ends at the first mark: no frame length known
+    else:
+        frames = frames[1 + a.skip:]   # the first chunk ends at the first mark: no frame length known
     groups = {'all': [], 'fast': [], 'slow': []}
     for f in frames:
         groups['all'].append(f)

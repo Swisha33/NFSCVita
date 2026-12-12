@@ -573,7 +573,7 @@ of 83-166 MB was far off: code size is not a memory problem. The guest heap and 
       stand-in for nothing: skip them for speed).
    PC reference capture (2026-11-18): apitrace 14.0 win32 (.deps/apitrace, unpacked with py7zr; RenderDoc has no
       D3D9) traced NFSC.exe on this PC through the menus into the career prologue race (night canyon, opponent
-      car): work/pctrace/nfsc.trace, 6.3 GB, 35,440 frames (race ~34,000-35,300). Tools: `apitrace dump --grep=` /
+      car): work/pctrace/nfsc.trace (moved 2026-12-12 to the NAS backup, PC-Archive-2026-12-12), 6.3 GB, 35,440 frames (race ~34,000-35,300). Tools: `apitrace dump --grep=` /
       `--calls=a-b` (a scan of the whole trace takes ~10 min); work/pctrace/frame34801.txt is one race frame;
       work/pctrace/shadermap.txt maps the trace's shader handles to work/fx/<effect>_t<T>p<P> by bytecode (all 194
       matched). Frame 34801: 484 draws; reflection pass, then the scene with sky t0 (vs_3_0/ps_3_0, the procedural
@@ -1751,6 +1751,68 @@ up to ~4 ms, a large exact port; (3) small natives (79afa0, 7a4ba0, 7a03e0), ~0.
   (~1 ms, ~2 %) is below the run-to-run spread of these AI races.
 - Left: 79afa0 (render list setup, 1.7 ms, calls five guest functions per entry, no check mode possible), the
   FEng tree (5f7000: a thin walk; the cost is in the per-object vtable calls), 7de460 (2779 instructions).
+
+## AI race GPU/CPU split, draw sorting fixed (2026-12-12, runs gpuskip, skyab, skyab2, spawn_sorted/game)
+- GPU per shader group (debug_skip_cycle, one group off per 150 frames, GPU busy per window, AI Quick Race, Low):
+  base ~38 ms; without IDI_SKY_FX 24-26 ms (the sky alone ~12-14 ms: four layers of a heavy procedural shader,
+  drawn first, two of them blended, so the GPU shaded the whole dome); IDI_WORLD_FX ~-5, VISUALTREATMENT ~-3,
+  WORLDNORMALMAP -2..-5, CAR ~-2; FE_MASK (minimap, 161 fans) -3 is within the +-3 ms spread of the windows.
+- The draw sort (alpha_draw_order, gxm_render.cpp sortScene) never moved a draw in races: the game draws its world
+  with D3DRS_COLORWRITEENABLE 7 and the sort required mask 0xf ("HSR flush transitions 8.9 -> 8.9"). Now: RGB
+  written is enough, and draws only move across draws of the same mask. New: sky_draw_order=late (default) holds
+  the IDI_SKY_FX draws (LESS/LESSEQUAL depth test) until the first draw that is not opaque and depth-writing, so the
+  world drawn after the sky hides those pixels before they are shaded.
+- debug_sort_toggle=150 (both sorts on/off every 150 frames, skyab2): race windows 33.9 vs 39.0 ms GPU busy on
+  average (-5 ms, -8..-11 in many windows). Spawn screenshots, sorted vs game order: identical except animated
+  parts (logo, light trail, wheels).
+- CPU: the game thread (~50 ms frames) is the limit now. EA's SND lock 0x00bc9a50 still costs it 4.5-7 ms per frame
+  (critsec_trace run qraudio: the audio thread holds it ~1 long hold per 256-sample tick; inside: bank routines,
+  skid_big/sml_mb.abk entry 0 at ~760 runs/s = 2 per car per tick, 576 calls into small EA helpers 897ba8, 897bb7,
+  8979a4, 89819f, 898014, 89805f, 897fda; inlining them was tried in run 417 and was slower). The race has 7 AI cars.
+- The HUD map mesh native (src/nfsc/hud_natives.cpp, 00742df0, check mode native_hud_check): regenerated after
+  moving 17.7 GB of old test data to the user's NAS (21 GB free now). hudchk: 300 calls identical to the
+  translated body (0 differ). Profiles hudprof_on/off (same build, native_hud on/off, AI Quick Race): 0.84 vs
+  1.19 ms per frame (-0.35 ms; the rest is its guest wrapper/draw calls), HUD 3.83 vs 4.04 ms; fps 18.5/18.0 vs
+  17.4 (noise). Stays on (default).
+- SND lock waits measured again (runs sndwait/sndwait2/polite, timing_log): in race windows the game thread waits
+  400-660 times per 10 s, 1.35-2.1 s in total (14-20 % of its time); the audio thread 0xa holds the lock ~3,700
+  times per 10 s, 4.7-4.9 s (~48 %), max 10-11 ms. critsec_trace stacks (now 64 words) are mostly stale words; the
+  translated callers call the import through a frame-less path, so the waiting game code is not identifiable that
+  way.
+- Tried and removed: "polite audio" (the audio thread polls until the game thread has stayed out of the lock for
+  150 us, at most 1.5 ms late, instead of blocking and getting the mutex handed over between two game calls).
+  Toggle A/B every 30 s: slips (game wait < 100 us after its own release) went from ~20 % of the waits to ~0, but
+  the waits did not drop (on 420-520 / 1.5-2.1 s vs off 410-660 / 1.35-2.07 s per 10 s), frames per 10 s fell
+  (~170 on vs ~195 off) and the audio thread started ticks up to 40-190 ms late (sleepUs wake-ups). Most waits are
+  game calls that arrive while a tick runs: only shorter ticks (less work under the lock) help.
+- Audio thread profile under the lock (run audprof, sampler_thread=audio, mark 0xa, 67.7 s): engine synthesis
+  005373b0 18.9 % self (its inlined 00537310 float->int16 loop ~40 % of that), skid routine bank_a7eb6b92 15.6 %
+  (11 KB straight-line, samples spread flat, 576 library calls), mixer 008a25b8 8.6 %, 008adce0 6.4 %, the bank
+  helpers 0089819f/00898423/00897fda/... ~15 % together, lockedCall 2.5 % (linear search of the lock-free table).
+- **critsec_free_relock** (kernel32.cpp EnterCriticalSection, default on): a waiting guest thread no longer holds
+  the section while it re-takes the execution lock (it waits for the owner to leave, takes the execution lock,
+  then the section if still free; old order after 4 lost races). Before, the game thread got EA's sound lock and
+  then waited for the execution lock held by another guest thread, while the audio thread waited 20-40 ms for the
+  sound lock with owner 0x0 (~0.7/s, then a long catch-up tick). Run relock_on: those waits 175-189 -> 6 per run,
+  game "cs" blocked 4.3-6.2 -> 3.7 ms per frame, fps 3D 18.7 (race noise). lockedCall: direct-mapped cache of the
+  lock-free table (winapp.h m_lockFreeCache).
+- **What the game thread waits on in races** (sampler wait naming, run hudprof_on): d3d9_queue_done 65-73 % of its
+  waiting samples, the SND lw guest_mutex 20-30 %, ExecutionContext ~7 %. The drains (d3d_defer lines): 1.0-1.95 s
+  per 10 s, "native callers". New "d3d_defer: native drains by return address" line (run relock_on): bufferUnlock
+  once a frame, 1.1-1.6 s per 10 s (6-9 ms each); beginScene once a frame, ~0.12 ms each. The unlock is an Unlock
+  over 128 KB (MaxRecordWords) that cannot be queued: the HUD map mesh locks its whole 160000-byte buffer
+  (hud_natives.cpp now locks only the bytes the fill wrote; "Unlock of buffer ... not queued" logs the others).
+- With the HUD lock smaller (run hudlock: no unqueued Unlock any more) the same wait moved on: an "ID3DXEffect::
+  BeginPass" drain once a frame, 1.0-1.6 s per 10 s. "drains by caller" plus a host-stack dump (runs drainwho,
+  drainwho3) showed what it was: drained<Device::DrawPrimitive> under native::sub_742df0, i.e. DrawPrimitive (from
+  the bound vertex buffer) was never queued, so the HUD map's ~150 fans waited for the queue to run empty (the
+  site name is the stale cpu.ip of the last guest method).
+- **DrawPrimitive queued** (d3d9_native.cpp drawPrimitive, OpDrawPrimitive; setting d3d_queue_draw_primitive,
+  default on). Run drawprim (AI Quick Race, Low, 240 s): drains waited 28-48 ms per 10 s (was 1.0-1.95 s), 0
+  mismatches, 0 errors, fps 3D 21.0 (18.7-19.3 in relock_on/hudlock/drainwho), minimap and HUD correct in the race
+  shots. The game thread no longer waits for the queue in races; the queue thread runs 3.3-4.1 s per 10 s. GPU busy
+  is now 39-49 ms per frame in many windows (perf lines), close to the frame time. A d3d_frame_ahead option (the
+  queue thread opens frames itself) was written and removed untested: the BeginScene drain is ~0.1 ms.
 
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours

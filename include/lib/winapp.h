@@ -259,6 +259,7 @@ private:
     struct LockFreeEntry { x86::reg32 address; bool lockFree; };
     LockFreeEntry                           m_lockFree[128];
     unsigned                                m_lockFreeCount = 0;
+    uint8_t                                 m_lockFreeCache[64] = {}; // direct-mapped index into m_lockFree
     MethodPtr                               m_lockFreeMethod = nullptr;
     x86::reg32                              m_textBegin = 0;
     x86::reg32                              m_textEnd = 0;

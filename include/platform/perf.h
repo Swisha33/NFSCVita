@@ -264,6 +264,8 @@ void preemptWait(uint32_t microseconds);
 // Display callback: GPU time of one frame, from the later of its sceGxmEndScene and the previous frame's
 // completion until its own completion; only reported for frames whose completion time is known.
 void gpuBusy(uint32_t microseconds);
+// Any thread: the gpuBusy sum and count since the previous call (debug_skip_cycle's GPU time per group).
+void takeGpuBusyWindow(uint32_t& sumUs, uint32_t& count);
 // Any thread: adds to an upload counter.
 void upload(Upload counter, uint32_t value);
 // Any thread: a guest memory block of a kind was created in this many microseconds, searchUs of them finding the

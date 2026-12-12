@@ -455,7 +455,7 @@ const MethodEntry s_device[] = {
     D3D_METHOD(Device, GetSoftwareVertexProcessing),
     D3D_METHOD(Device, SetNPatchMode),
     D3D_TRAP(GetNPatchMode),
-    D3D_METHOD(Device, DrawPrimitive),
+    D3D_GUEST(DrawPrimitive),
     D3D_GUEST(DrawIndexedPrimitive),
     D3D_GUEST(DrawPrimitiveUP),
     D3D_METHOD(Device, DrawIndexedPrimitiveUP),
@@ -626,6 +626,10 @@ void bufferUnlock(WinApplication* app, x86::CPU& cpu)
             }
             else if (!bridge::queueUpload(cpu, self, offset, size, flags, bytes))
             {
+                static uint32_t s_unqueued = 0;
+                if (++s_unqueued <= 8 || s_unqueued % 1000 == 0)
+                    pf::logInfo("d3d9: Unlock of buffer 0x%08x (%u bytes at %u) not queued, the queue drains (%u so far)",
+                                unsigned(self), unsigned(size), unsigned(offset), unsigned(s_unqueued));
                 bridge::drain();
                 b->upload(offset, size, flags, bytes);
             }

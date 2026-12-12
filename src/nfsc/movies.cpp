@@ -19,6 +19,7 @@
 // Setting debug_movies logs the decoder thread's objects.
 
 #include "vp6native.h"
+#include <atomic>
 
 #include <lib/file.h>
 #include <lib/memmap.h>
@@ -104,6 +105,7 @@ struct Movie
 
 pf::Mutex s_lock("movies", false);
 std::map<reg32, Movie*> s_movies;              // by VP6 library instance
+std::atomic<int> s_movieCount{0};              // s_movies.size(), read without s_lock (moviePlaying)
 std::string s_lastVp6;                         // host path of the .vp6 the game opened last (s_lock)
 
 // CreateFileA hook: the movie files (MOVIES/<name>.vp6) as the game opens them.
@@ -191,6 +193,7 @@ Movie* findOrCreate(reg32 ctx)
     if (!m)
     {
         m = new Movie;
+        s_movieCount.store(int(s_movies.size()), std::memory_order_release);
         m->startMs = pf::ticksMs();
         m->name = s_lastVp6;
         s_lastVp6.clear();
@@ -550,6 +553,7 @@ void sub_87f983(win32::WinApplication* app, x86::CPU& cpu)
         {
             m = it->second;
             s_movies.erase(it);
+            s_movieCount.store(int(s_movies.size()), std::memory_order_release);
         }
     }
     if (m)
@@ -651,10 +655,11 @@ void sub_57dff0(win32::WinApplication* app, x86::CPU& cpu)
 }
 
 // A movie is open (between its first frame and the library's free): widescreen.cpp scales its picture.
+// Asked for every FE quad (widescreen.cpp sub_71c770): a kernel mutex here cost ~1 ms per race frame (qrprof4,
+// sceKernelLockMutex inlined into the HUD's quad loops), so the count is read without s_lock.
 bool moviePlaying()
 {
-    pf::LockGuard guard(s_lock);
-    return !s_movies.empty();
+    return s_movieCount.load(std::memory_order_acquire) != 0;
 }
 
 void installMovies(win32::WinApplication& app)

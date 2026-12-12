@@ -119,6 +119,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/jdlz_native.cpp
   src/nfsc/scenery_natives.cpp
   src/nfsc/frame_natives.cpp
+  src/nfsc/hud_natives.cpp
   src/nfsc/flush_offload.cpp
   src/nfsc/pad.cpp
   src/nfsc/texturepacks.cpp

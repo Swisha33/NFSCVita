@@ -59,6 +59,8 @@ HRESULT setStreamSource(WinApplication* app, x86::CPU& cpu, reg32 device, UINT s
 HRESULT setIndices(WinApplication* app, x86::CPU& cpu, reg32 device, reg32 buffer);
 HRESULT drawIndexedPrimitive(WinApplication* app, x86::CPU& cpu, reg32 device, DWORD type, LONG baseVertex,
                              UINT minIndex, UINT vertices, UINT startIndex, UINT count);
+// From the bound vertex buffer (not recorded by a capture).
+HRESULT drawPrimitive(WinApplication* app, x86::CPU& cpu, reg32 device, DWORD type, UINT start, UINT count);
 // data: the vertices in host memory (a capture records them by value).
 HRESULT drawPrimitiveUP(WinApplication* app, x86::CPU& cpu, reg32 device, DWORD type, UINT count, const void* data,
                         UINT stride);
@@ -414,6 +416,8 @@ struct DeferStats
     uint32_t compactCalls;                      // calls in the records of several calls (effect setters, pass draws)
 };
 DeferStats takeDeferStats();
+// Native callers' drains since the last call, by host return address ("d3d_defer: native drains" line).
+void logNativeDrains();
 // Name of a queue operation (DeferStats::errors index) and of a drain site.
 const char* deferOpName(uint32_t op);
 const char* drainSiteName(reg32 address);

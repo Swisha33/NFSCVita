@@ -467,10 +467,21 @@ void preemptWait(uint32_t microseconds)
     raiseMax(s_preemptMax, microseconds);
 }
 
+std::atomic<uint32_t> s_gpuWindowCount{0};
+std::atomic<uint32_t> s_gpuWindowSum{0};
+
 void gpuBusy(uint32_t microseconds)
 {
     s_gpuBusyCount.fetch_add(1, std::memory_order_relaxed);
     s_gpuBusySum.fetch_add(microseconds, std::memory_order_relaxed);
+    s_gpuWindowCount.fetch_add(1, std::memory_order_relaxed);
+    s_gpuWindowSum.fetch_add(microseconds, std::memory_order_relaxed);
+}
+
+void takeGpuBusyWindow(uint32_t& sumUs, uint32_t& count)
+{
+    count = s_gpuWindowCount.exchange(0, std::memory_order_relaxed);
+    sumUs = s_gpuWindowSum.exchange(0, std::memory_order_relaxed);
 }
 
 void gameBlocked(Block block, uint32_t microseconds, uint32_t relockUs)
