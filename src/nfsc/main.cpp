@@ -1586,9 +1586,11 @@ int main(int, char**)
         // the world filling in afterwards); 50 MB streams ahead without long stops (arena: ~108 MB were free).
         // 46 MB since 2026-11-18: with 50 MB the career load after the intro race lacked ~300 KB of main heap
         // (stopgap until the 74 MB city section is handled; confirmed by the user).
-        const int trackKb = pf::Config::getInt("stream_track_kb", 46000);
+        // With the DMR plugin the arena is 8 MB larger and 6 MB of that go to the track pool, on top of the setting.
+        const int dmrBonusKb = win32::MemMap::dmrTrackBonusKb();
+        const int trackKb = pf::Config::getInt("stream_track_kb", 46000) + dmrBonusKb;
         app.getMemory<x86::reg32>(0x00c2b400) = x86::reg32(trackKb) * 1024u;
-        pf::logInfo("memory: streaming track part [0xc2b400] %d KB (PC: 70000)", trackKb);
+        pf::logInfo("memory: streaming track part [0xc2b400] %d KB (PC: 70000; +%d KB with DMR)", trackKb, dmrBonusKb);
         // Track section buffers: generate.py PATCHES turn the streamer's oversized-section allocation into malloc
         // and its frees into free; free passes the game allocator's own blocks on to bFree (00476d70).
         win32::msvcr71::setForeignFree(0x00476d70);

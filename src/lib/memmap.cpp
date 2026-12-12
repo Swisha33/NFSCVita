@@ -19,6 +19,11 @@ static const x86::reg32 s_minMemory = 96*1024*1024;
 // 236 MB until v0.1.3; +10 MB for the car pool (stream_subpool_kb, via s_reserveMemory): runs 295-299 had 14-20 MB
 // of user memory unused outside the arena, and the graphics heaps overflow into CDRAM.
 static const x86::reg32 s_maxMemory = 246*1024*1024;
+// With the DMR plugin (growMemoryBudget below) the cap rises by up to s_dmrGameShare: the arena takes half of the
+// 16 MB DMR adds (the track streaming pool grows by MemMap::dmrTrackBonusKb, main.cpp), the rest stays outside as
+// margin for the graphics heaps (2-4 MB free in races without DMR, run build_1212_1822: 18 MB with all 16 outside).
+static const x86::reg32 s_dmrGameShare = 8*1024*1024;
+static const x86::reg32 s_maxMemoryLimit = s_maxMemory + s_dmrGameShare;
 // 64 MB before the vertex/index heap moved to phycont memory, 48 MB until v0.1.3 (10 MB went to the car pool).
 static const x86::reg32 s_reserveMemory = 38*1024*1024;
 // End of the highest image section (the generated layout), page-aligned.
@@ -57,17 +62,48 @@ static SceUID allocBlock(x86::reg32 memory)
     return sceKernelAllocMemBlock("guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_RW, s_arenaSize, nullptr);
 }
 
+// sceAppMgrGrowMemory (SceAppMgr, NID 0x842FCE8C; not in VitaSDK's headers) grows the application's MAIN memory
+// budget. Retail firmware allows it only for mini apps; the DMR kernel plugin (github.com/GrapheneCt/DMR, 3.65)
+// allows it for games, up to a 381 MiB budget (365 MiB without). Without DMR every call fails and nothing changes.
+extern "C" int sceAppMgrGrowMemory(unsigned int size, int killMiniApps);
+
+static x86::reg32 s_budgetGrown = 0;
+static int s_budgetGrowError = 0;
+
+// Grows the budget as far as it goes, largest steps first (1 MB granularity), before the arena is sized from the
+// free user memory. Runs before main: MemMap::init logs the result.
+static void growMemoryBudget()
+{
+    static const x86::reg32 steps[] = {16, 8, 4, 2, 1};
+    for (x86::reg32 mb : steps)
+    {
+        for (int tries = 0; tries < 64; ++tries)
+        {
+            const int ret = sceAppMgrGrowMemory(mb * 1024 * 1024, 0);
+            if (ret < 0)
+            {
+                if (!s_budgetGrowError)
+                    s_budgetGrowError = ret;
+                break;
+            }
+            s_budgetGrown += mb * 1024 * 1024;
+        }
+    }
+}
+
 static x86::reg8* allocArena()
 {
     x86::reg32 memory = s_minMemory;
+    growMemoryBudget();
     memset(&s_freeAtStart, 0, sizeof(s_freeAtStart));
     s_freeAtStart.size = sizeof(s_freeAtStart);
     if (sceKernelGetFreeMemorySize(&s_freeAtStart) >= 0)
     {
-        const x86::reg32 overhead = s_sectionLimit + blockMapSize(s_maxMemory) + s_reserveMemory;
+        const x86::reg32 cap = s_maxMemory + std::min(s_dmrGameShare, s_budgetGrown / 2);
+        const x86::reg32 overhead = s_sectionLimit + blockMapSize(cap) + s_reserveMemory;
         const x86::reg32 free = x86::reg32(std::max(0, s_freeAtStart.size_user));
         if (free > overhead + s_minMemory)
-            memory = std::min(s_maxMemory, (free - overhead) & ~(1024u * 1024 - 1));
+            memory = std::min(cap, (free - overhead) & ~(1024u * 1024 - 1));
     }
     s_arenaBlock = allocBlock(memory);
     if (s_arenaBlock < 0 && memory > s_minMemory)
@@ -92,7 +128,7 @@ static void freeArena()
 x86::reg8* const g_guestBase = allocArena();
 
 // One bit per block of the simulated memory, set while the block is free; kept with s_blocks under s_lock.
-static const x86::reg32 s_freeWordCount = s_maxMemory / 4096 / 32;
+static const x86::reg32 s_freeWordCount = s_maxMemoryLimit / 4096 / 32;
 static uint32_t s_freeBits[s_freeWordCount];
 
 static void markBlocks(x86::reg32 begin, x86::reg32 count, bool free)
@@ -415,6 +451,13 @@ static void logFreeMemory(const char* when)
                     info.size_cdram / 1024, info.size_phycont / 1024);
 }
 
+int MemMap::dmrTrackBonusKb()
+{
+    // 6 of the arena's 8 extra MB; 2 MB stay for the main heap (the career load after the intro race lacked 300 KB
+    // with a 50 MB track pool and no DMR).
+    return s_simulatedMemory >= s_maxMemory + s_dmrGameShare ? 6000 : 0;
+}
+
 void MemMap::report(x86::reg32 requested)
 {
     static const int Largest = 8;
@@ -508,7 +551,12 @@ void MemMap::init(x86::reg32 baseAddress, const std::vector<Section>& sections)
 {
     if (!g_guestBase)
         pf::fatal("guest memory allocation of %u bytes failed: 0x%08x", s_arenaSize, unsigned(s_arenaBlock));
-    pf::logInfo("guest memory: %u bytes at %p, %u KB for blocks (free user memory at startup %d KB, cdram %d KB)",
+    if (s_budgetGrown)
+        pf::logInfo("memory: budget grown by %u KB (DMR plugin), first refusal 0x%08x", s_budgetGrown / 1024,
+                    unsigned(s_budgetGrowError));
+    else
+        pf::logInfo("memory: budget not grown (0x%08x: DMR plugin not loaded?)", unsigned(s_budgetGrowError));
+    pf::logInfo("guest memory:%u bytes at %p, %u KB for blocks (free user memory at startup %d KB, cdram %d KB)",
                 s_arenaSize, static_cast<void*>(g_guestBase), s_simulatedMemory / 1024, s_freeAtStart.size_user / 1024,
                 s_freeAtStart.size_cdram / 1024);
     logFreeMemory("after the guest memory");

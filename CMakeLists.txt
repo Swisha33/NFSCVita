@@ -184,6 +184,7 @@ target_link_libraries(NFSCVita.elf
   SceTouch_stub
   SceCommonDialog_stub
   SceAppUtil_stub
+  SceAppMgr_stub
   SceAudio_stub
   ScePower_stub
   SceRtc_stub

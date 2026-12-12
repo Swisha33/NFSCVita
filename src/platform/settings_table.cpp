@@ -113,7 +113,7 @@ const Setting s_table[] =
 
     // ---- Performance ----
     BOOL("use_core3", Performance, 1, "Use the Vita's fourth CPU core when CapUnlocker opens it.", 0),
-    INT("stream_track_kb", Performance, 46000, 30000, 60000, 1000, "Track streaming pool in KB; larger can crash at the career start.", 0),
+    INT("stream_track_kb", Performance, 46000, 30000, 60000, 1000, "Track streaming pool in KB (6000 more with the DMR plugin); larger can crash at the career start.", 0),
     INT("stream_subpool_kb", Performance, 46000, 30000, 60000, 1000, "Streaming sub-pool in KB (cars and the track); smaller can stop a race with top-tier cars from loading.", 0),
     INT("audio_pool_kb", Performance, 32768, 16384, 32768, 1024, "Audio pool in KB; smaller frees memory but sounds may drop.", 0),
     INT("texture_cache_mb", Performance, 12, 0, 64, 1, "Memory for kept texture levels in MB.", 0),

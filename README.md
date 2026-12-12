@@ -76,6 +76,8 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
 - [PSVshell](https://github.com/Electry/PSVshell) (required): set the CPU to 500 MHz (the speeds below were measured
   at 500). The port sets the bus and GPU clocks itself but leaves the CPU clock to you (see `cpu_clock` under
   [Settings](#settings)).
+- [DMR](https://github.com/GrapheneCt/DMR) (required, firmware 3.65): it raises the memory a game may use from 365 to
+  381 MiB. The port gives part of it to the track streaming pool and keeps the rest free for the graphics heaps.
 
 ## Install
 
@@ -84,9 +86,12 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
 2. On your PC, open the game folder (the one with `NFSC.exe`) and copy **everything inside it** to
    `ux0:data/NFSCVITA/` (VitaShell's FTP or USB mode works). `NFSC.exe` must end up at `ux0:data/NFSCVITA/NFSC.exe`.
    The `MOVIES` folder can be left out.
-3. **Required:** install [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) and
-   [PSVshell](https://github.com/Electry/PSVshell) (follow their instructions). CapUnlocker lets the port use the
-   Vita's fourth CPU core; in PSVshell set the CPU to 500 MHz. The speeds in this README were measured with both.
+3. **Required:** install [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker),
+   [PSVshell](https://github.com/Electry/PSVshell) and [DMR](https://github.com/GrapheneCt/DMR) (follow their
+   instructions; all three go under `*KERNEL` in `ur0:tai/config.txt`, then reboot). CapUnlocker lets the port use the
+   Vita's fourth CPU core; in PSVshell set the CPU to 500 MHz; DMR gives the game 16 MB more memory. The speeds in this
+   README were measured with all three. Without DMR the game still starts, but with less memory (the log says
+   "budget not grown").
 4. Start the game from the home screen.
 
 If the game closes right away, `ux0:data/NFSCVITA/nfscvita.log` says why (most often: a missing file or a different
@@ -307,7 +312,7 @@ changed. The build options are described at the top of `tools/build.ps1`.
   (Carbon notes)
 - [Grarak](https://github.com/Grarak): [psp2-tooling](https://github.com/Grarak/psp2-tooling) and
   [mh3-wii](https://github.com/Grarak/mh3-wii)
-- [GrapheneCt](https://github.com/GrapheneCt): CapUnlocker
+- [GrapheneCt](https://github.com/GrapheneCt): CapUnlocker, [DMR](https://github.com/GrapheneCt/DMR)
 - [TheOfficialFloW](https://github.com/TheOfficialFloW): [gtasa_vita](https://github.com/TheOfficialFloW/gtasa_vita)
   (the LiveArea Settings button)
 - [valentinorzusa](https://github.com/valentinorzusa): [their fork](https://github.com/valentinorzusa/NFSCVita)'s
