@@ -43,6 +43,7 @@ set(NFSU_VERSION  "0.7.1")
 set(VITA_VERSION  "00.71")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
+option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)
 option(NFSU_ASSERT_SOFT      "Log failed assertions instead of trapping" OFF)
 # Profile-guided optimisation: cmake/gcc.cmake, cmake/clang.cmake.
 option(NFSU_PGO_GENERATE "Instrument for a PGO profile" OFF)
@@ -93,6 +94,10 @@ set(NFSU_COMMON_FLAGS
 )
 # Generated code only sees the stable defines; debug switches stay in the runtime to avoid full rebuilds.
 set(NFSU_DEFINES VITA __vita__ WITH_MMX)
+# The census hooks every guest access of the generated code too (its own build directory, tools/build.ps1 -Census).
+if(NFSC_CENSUS)
+  list(APPEND NFSU_DEFINES NFSC_CENSUS)
+endif()
 set(NFSU_RUNTIME_DEFINES ${NFSU_DEFINES} NFSU_VERSION="${NFSU_VERSION}")
 if(NFSU_LOG_DEBUG)
   list(APPEND NFSU_RUNTIME_DEFINES NFSU_LOG_DEBUG)

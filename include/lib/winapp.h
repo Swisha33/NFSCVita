@@ -5,6 +5,7 @@
 #include    <cpu.h>
 #include    <fpu.h>
 #include    <lib/memmap.h>
+#include    <census.h>
 #include    <atomic>
 #include    <cstring>
 #include    <initializer_list>
@@ -72,6 +73,9 @@ struct MemoryAccessor
 private:
     MemoryAccessor(x86::reg8* address) : address(address) {}
     x86::reg8* address;
+    x86::reg32 guest() const { return x86::reg32(address - g_guestBase); }
+    void seenLoad() const { census::load(guest(), sizeof(T)); }
+    void seenStore() const { census::store(guest(), sizeof(T)); }
 
 public:
     MemoryAccessor(const MemoryAccessor& other) = default;
@@ -80,23 +84,24 @@ public:
         if (this != &other)
         {
             T value = other;
+            seenStore();
             memcpy(address, &value, sizeof(T));
         }
         return *this;
     }
-    operator T() const { T result; memcpy(&result, address, sizeof(T)); return result; }
-    MemoryAccessor& operator=(T value) { memcpy(address, &value, sizeof(T)); return *this; }
-    T operator-=(T value) { T result = *this; result -= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator+=(T value) { T result = *this; result += value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator|=(T value) { T result = *this; result |= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator&=(T value) { T result = *this; result &= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator^=(T value) { T result = *this; result ^= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator>>=(T value) { T result = *this; result >>= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator<<=(T value) { T result = *this; result <<= value; memcpy(address, &result, sizeof(T)); return result; }
-    T operator++(int) { T result = *this; T newValue = result; newValue++; memcpy(address, &newValue, sizeof(T)); return result; }
-    T operator--(int) { T result = *this; T newValue = result; newValue--; memcpy(address, &newValue, sizeof(T)); return result; }
-    T operator++() { T result = *this; T newValue = result; newValue++; memcpy(address, &newValue, sizeof(T)); return newValue; }
-    T operator--() { T result = *this; T newValue = result; newValue--; memcpy(address, &newValue, sizeof(T)); return newValue; }
+    operator T() const { seenLoad(); T result; memcpy(&result, address, sizeof(T)); return result; }
+    MemoryAccessor& operator=(T value) { seenStore(); memcpy(address, &value, sizeof(T)); return *this; }
+    T operator-=(T value) { T result = *this; seenStore(); result -= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator+=(T value) { T result = *this; seenStore(); result += value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator|=(T value) { T result = *this; seenStore(); result |= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator&=(T value) { T result = *this; seenStore(); result &= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator^=(T value) { T result = *this; seenStore(); result ^= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator>>=(T value) { T result = *this; seenStore(); result >>= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator<<=(T value) { T result = *this; seenStore(); result <<= value; memcpy(address, &result, sizeof(T)); return result; }
+    T operator++(int) { T result = *this; seenStore(); T newValue = result; newValue++; memcpy(address, &newValue, sizeof(T)); return result; }
+    T operator--(int) { T result = *this; seenStore(); T newValue = result; newValue--; memcpy(address, &newValue, sizeof(T)); return result; }
+    T operator++() { T result = *this; seenStore(); T newValue = result; newValue++; memcpy(address, &newValue, sizeof(T)); return newValue; }
+    T operator--() { T result = *this; seenStore(); T newValue = result; newValue--; memcpy(address, &newValue, sizeof(T)); return newValue; }
     T* operator&() { return reinterpret_cast<T*>(address); }
 };
 

@@ -6,6 +6,7 @@
 #include <x86.h>
 #include <cpu.h>
 #include <lib/memmap.h>
+#include <census.h>
 #include <csetjmp>
 #include <cstring>
 
@@ -31,6 +32,8 @@ inline bool repMove(bool df, x86::reg32 dst, x86::reg32 src, x86::reg32 count, x
         return false;
     if (dst > src && dst - src < bytes)
         return false;
+    census::load(src, x86::reg32(bytes));
+    census::store(dst, x86::reg32(bytes));
     memmove(host(dst), host(src), size_t(bytes));
     return true;
 }
@@ -41,6 +44,7 @@ inline bool repStore(bool df, x86::reg32 dst, x86::reg32 count, x86::reg32 size,
     const x86::reg64 bytes = x86::reg64(count) * size;
     if (df || x86::reg64(dst) + bytes > 0x100000000ull)
         return false;
+    census::store(dst, x86::reg32(bytes));
     x86::reg8* p = host(dst);
     const x86::reg8 b = x86::reg8(value);
     const bool uniform = size == 1 || (size == 2 ? x86::reg16(value) == x86::reg16(b * 0x101u)
@@ -135,6 +139,7 @@ inline Division divideSigned(x86::reg32 hi, x86::reg32 lo, x86::reg32 d)
 template< typename T >
 inline T load(x86::reg32 address)
 {
+    census::load(address, sizeof(T));
     T value;
     memcpy(&value, win32::g_guestBase + address, sizeof(T));
     return value;
@@ -143,6 +148,7 @@ inline T load(x86::reg32 address)
 template< typename T >
 inline void store(x86::reg32 address, T value)
 {
+    census::store(address, sizeof(T));
     memcpy(win32::g_guestBase + address, &value, sizeof(T));
 }
 
@@ -157,6 +163,7 @@ inline double ldf64(x86::reg32 address)     { return load<double>(address); }
 template< typename T >
 inline T loadAligned(x86::reg32 address)
 {
+    census::load(address, sizeof(T));
     T value;
     memcpy(&value, __builtin_assume_aligned(win32::g_guestBase + address, 4), sizeof(T));
     return value;
@@ -165,6 +172,7 @@ inline T loadAligned(x86::reg32 address)
 template< typename T >
 inline void storeAligned(x86::reg32 address, T value)
 {
+    census::store(address, sizeof(T));
     memcpy(__builtin_assume_aligned(win32::g_guestBase + address, 4), &value, sizeof(T));
 }
 

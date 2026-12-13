@@ -69,7 +69,8 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 
                     0x79FDB0, 0x79FA60,  # scenery_natives.cpp (scenery tree walk, one instance)
                     0x69C5D0,  # jdlz_native.cpp (JDLZ decompressor)
                     0x79B620,  # native_math.cpp (point in polygon of the track section lookups)
-                    0x742DF0]  # hud_natives.cpp (HUD map line mesh draw)
+                    0x742DF0,  # hud_natives.cpp (HUD map line mesh draw)
+                    0x699230, 0x5612C0]  # census.cpp (frame part markers: display call, event flush)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

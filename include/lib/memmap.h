@@ -53,6 +53,8 @@ public:
     static MemMap* findBlock(x86::reg32 memIndex);
     // True when [address, address + size) lies inside the guest address space.
     static bool isGuestRange(x86::reg32 address, x86::reg32 size);
+    // Bytes of the guest arena from address 0 (image sections, block map, simulated memory).
+    static x86::reg32 arenaSize();
     static void setReclaim(Reclaim reclaim);
     // Up to 4 reports.
     static void addReport(Report report);

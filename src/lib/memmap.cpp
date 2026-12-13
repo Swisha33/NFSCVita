@@ -22,10 +22,22 @@ static const x86::reg32 s_maxMemory = 246*1024*1024;
 // With the DMR plugin (growMemoryBudget below) the cap rises by up to s_dmrGameShare: the arena takes half of the
 // 16 MB DMR adds (the track streaming pool grows by MemMap::dmrTrackBonusKb, main.cpp), the rest stays outside as
 // margin for the graphics heaps (2-4 MB free in races without DMR, run build_1212_1822: 18 MB with all 16 outside).
+#ifdef NFSC_CENSUS
+// Census builds (include/census.h) leave all of DMR's memory outside the arena for the census maps (~5.5 MB): the
+// arena and the track pool are as without DMR.
+static const x86::reg32 s_dmrGameShare = 0;
+#else
 static const x86::reg32 s_dmrGameShare = 8*1024*1024;
+#endif
 static const x86::reg32 s_maxMemoryLimit = s_maxMemory + s_dmrGameShare;
 // 64 MB before the vertex/index heap moved to phycont memory, 48 MB until v0.1.3 (10 MB went to the car pool).
+#ifdef NFSC_CENSUS
+// Census builds: the census maps take ~5.5 MB outside the arena, and the larger executable (every guest access hooked)
+// leaves less free memory: 8 MB more stay outside (census runs shrink the track and audio pools: work/census_run.sh).
+static const x86::reg32 s_reserveMemory = 46*1024*1024;
+#else
 static const x86::reg32 s_reserveMemory = 38*1024*1024;
+#endif
 // End of the highest image section (the generated layout), page-aligned.
 static const x86::reg32 s_sectionLimit = (game::layout::imageEnd + 4095) & ~4095u;
 // One byte per 4 KB block of the simulated memory, page-aligned.
@@ -51,6 +63,11 @@ Mutex*     MemMap::s_lock = nullptr;
 std::vector<MemMap*> MemMap::s_memMaps;
 
 static SceUID s_arenaBlock = -1;
+
+x86::reg32 MemMap::arenaSize()
+{
+    return s_arenaSize;
+}
 
 // The guest address space is one zeroed memblock; pages are always accessible.
 // Runs before main, so failure is reported by MemMap::init once logging is up.
@@ -455,7 +472,7 @@ int MemMap::dmrTrackBonusKb()
 {
     // 6 of the arena's 8 extra MB; 2 MB stay for the main heap (the career load after the intro race lacked 300 KB
     // with a 50 MB track pool and no DMR).
-    return s_simulatedMemory >= s_maxMemory + s_dmrGameShare ? 6000 : 0;
+    return s_dmrGameShare && s_simulatedMemory >= s_maxMemory + s_dmrGameShare ? 6000 : 0;
 }
 
 void MemMap::report(x86::reg32 requested)

@@ -12,6 +12,7 @@
 # instrumented build (build-<config>-pgogen; -PgoList: only the functions and sources a clang -fprofile-list file
 # selects). -Compiler gcc builds with VitaSDK's gcc into build-<config>; there -PgoGenerate builds into
 # build-<config>-gcov and -PgoUse takes one or more nfsu.gcov files from instrumented runs (build-<config>-pgo).
+# -Census: the memory census build (NFSC_CENSUS, include/census.h) into build-<config>-<compiler>-census.
 param(
     [string]$Game,
     [string]$Config = 'Release',
@@ -25,6 +26,7 @@ param(
     [switch]$NoLto,
     [switch]$PgoGenerate,
     [switch]$CsPgoGenerate,
+    [switch]$Census,
     [string]$PgoList,
     [string[]]$PgoUse,
     [switch]$NoPgo,
@@ -61,6 +63,7 @@ if ($Compiler -eq 'clang') {
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($Compiler -eq 'clang') { $suffix = if ($PgoGenerate) { '-pgogen' } elseif ($CsPgoGenerate) { '-cspgogen' } elseif ($PgoUse) { '-clangpgo' } else { '-clang' } }
 else { $suffix = if ($PgoGenerate) { '-gcov' } elseif ($PgoUse) { '-pgo' } else { '' } }
+if ($Census) { $suffix += '-census' }
 $build = Join-Path $repo "build-$($Config.ToLower())$suffix"
 $generated = Join-Path $repo 'src/nfsc/generated'
 $exeName = 'NFSC.exe'
@@ -169,7 +172,8 @@ if ($Clean -and (Test-Path $build)) { Remove-Item $build -Recurse -Force -ErrorA
 
 # Reconfigures when the compiler options (and the profiles' contents) differ from build-options.txt in the build folder.
 $compilerOptions = @("-DNFSU_COMPILER=$Compiler", "-DNFSU_PGO_GENERATE=$(if ($PgoGenerate) { 'ON' } else { 'OFF' })",
-                     "-DNFSU_PGO_USE=$($PgoUse -join ';')", "-DNFSU_CSPGO_GENERATE=$(if ($CsPgoGenerate) { 'ON' } else { 'OFF' })")
+                     "-DNFSU_PGO_USE=$($PgoUse -join ';')", "-DNFSU_CSPGO_GENERATE=$(if ($CsPgoGenerate) { 'ON' } else { 'OFF' })",
+                     "-DNFSC_CENSUS=$(if ($Census) { 'ON' } else { 'OFF' })")
 if ($Compiler -eq 'clang') {
     $compilerOptions += "-DNFSU_LTO=$(if ($NoLto) { 'OFF' } else { 'ON' })", "-DNFSU_PGO_LIST=$PgoList",
                         "-DNFSU_HOT_CALLSITE=$HotCallsite", "-DNFSU_SYMBOL_ORDER=$SymbolOrder"
