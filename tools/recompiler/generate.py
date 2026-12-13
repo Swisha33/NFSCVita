@@ -29,7 +29,7 @@ import bootstrap  # noqa: E402
 bootstrap.ensure_capstone()
 import capstone  # noqa: E402
 from capstone import x86 as CX  # noqa: E402
-from disasm import analysis, codegen, discover, fpustack, frames, image as pe_image, writer  # noqa: E402
+from disasm import analysis, codegen, discover, emit, fpustack, frames, image as pe_image, writer  # noqa: E402
 import bankcode  # noqa: E402
 
 EXE_NAME = 'NFSC.exe'
@@ -557,6 +557,9 @@ def main():
                              'absolute ones, or also those of other base registers (assumed aligned)')
     parser.add_argument('--float-align-check', action='store_true',
                         help='with --float-align: check those addresses at run time and log misaligned sites')
+    parser.add_argument('--x87-float', action='store_true',
+                        help='x87 locals as float where every value is a float on the PC (single precision control '
+                             'after CreateDevice; disasm/emit.py X87_FLOAT)')
     parser.add_argument('--inline-ftol2', action='store_true',
                         help='emit calls to _ftol2 (INLINE_HELPERS) inline instead of calling the native')
     parser.add_argument('--pure-natives', action='store_true',
@@ -567,6 +570,7 @@ def main():
     args = parser.parse_args()
     codegen.fpu.FLOAT_ALIGN = args.float_align
     codegen.fpu.FLOAT_ALIGN_CHECK = args.float_align_check
+    emit.X87_FLOAT = args.x87_float
     started = time.time()
     image = check_binary(args.binaries)
     apply_patches(image)

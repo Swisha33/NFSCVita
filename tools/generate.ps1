@@ -47,7 +47,9 @@ if ($FlagAudit) { $arguments += '--flag-audit' }
 # .rdata loads as constants. v0.1.6: ~+6 % fps (runs 334 / 335). --separate-stack is left out: with it the game wrote
 # through a null pointer and crashed (run 331). $env:NFSC_CODEGEN replaces the list ('none' = no optimizations), e.g.
 # '--promote-stack-slots --fold-rdata --check-assumptions' to log where the facts behind them fail. The generator
-# stamp does not include these options: run with -Regenerate after changing them.
+# stamp does not include these options: run with -Regenerate after changing them. --x87-float (2026-12-12): x87
+# locals as float where the PC holds floats (disasm/emit.py X87_FLOAT): off, no gain (runs x87ab_*: AI race 20.4 vs
+# 20.2 fps, canyon 27.8 vs 27.2; one function 200 -> 180 instructions, but x87 math is a small share of the time).
 $codegen = if ($env:NFSC_CODEGEN) { $env:NFSC_CODEGEN } else { '--promote-stack-slots --fold-rdata --float-align all --inline-ftol2 --pure-natives --native-writes' }
 if ($codegen -ne 'none') { $arguments += ($codegen -split '\s+' | Where-Object { $_ }) }
 if ((Invoke-Python @arguments) -ne 0) { throw 'generation failed' }

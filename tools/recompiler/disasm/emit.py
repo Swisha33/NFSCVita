@@ -2,8 +2,41 @@
 
 import re
 
+from capstone import x86 as X
+
 from . import codegen
 from .codegen import ctx as C
+
+# --x87-float: x87 registers held in a function's locals (fp1, fp2, ...) are float instead of double where every
+# value they can hold is a float on the PC. Direct3D 9's CreateDevice without D3DCREATE_FPU_PRESERVE sets the x87
+# precision control to single (src/lib/fpucontrol.cpp), so the PC rounds every FADD/FSUB/FMUL/FDIV/FSQRT result to 24
+# bits; loads stay exact. A function keeps double when a load or operand can exceed a float: 64/80-bit memory
+# operands of loads and arithmetic, fild / integer arithmetic of 32/64-bit integers, the transcendental constants
+# and functions (not rounded by the precision control), or the caller's registers (read below the entry stack).
+# Compares and stores are exact either way. Clang then emits single-precision VFP code (sub_7e83e0: 44 f64 ops and
+# 22 conversions -> 44 f32 ops, 200 -> 180 instructions).
+X87_FLOAT = False
+_X87_WIDE = {'fldpi', 'fldl2e', 'fldl2t', 'fldlg2', 'fldln2', 'fbld', 'fsin', 'fcos', 'fsincos', 'fptan', 'fpatan',
+             'f2xm1', 'fyl2x', 'fyl2xp1', 'fscale', 'fprem', 'fprem1', 'fxtract'}
+_X87_INT = {'fild': 4, 'fiadd': 4, 'fisub': 4, 'fisubr': 4, 'fimul': 4, 'fidiv': 4, 'fidivr': 4}
+_X87_LOAD = {'fld', 'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr'}
+_CALLER_REGISTER = re.compile(r'cpu\.fpu\.regs\[(\(fpu_count - |fpu_count & 7\])')
+
+
+def x87_float(fn, text):
+    """Whether the function's x87 locals can be float (X87_FLOAT)."""
+    if not X87_FLOAT or _CALLER_REGISTER.search(text):
+        return False
+    for ins in fn.instructions:
+        m = getattr(ins, 'mnemonic', '')
+        if not m.startswith('f'):
+            continue
+        if m in _X87_WIDE:
+            return False
+        limit = _X87_INT.get(m, 8 if m in _X87_LOAD else 0)
+        if limit and any(op.type == X.X86_OP_MEM and op.size >= limit for op in getattr(ins, 'operands', ())):
+            return False
+    return True
 
 
 def raw(module, fn, ins):
@@ -82,8 +115,9 @@ def declarations(fn, body):
                 lines.append('  [[maybe_unused]] x86::reg32 %s = cpu.%s;' % (r, r))
     if re.search(r'\bfpu_count\b', text):
         lines.append('  const x86::reg32 fpu_count = cpu.fpu.count;')
+    fp_type = 'float' if x87_float(fn, text) else 'x86::Float'
     for n in sorted(set(int(x) for x in re.findall(r'\bfp(\d+)\b', text))):
-        lines.append('  [[maybe_unused]] x86::Float fp%d = 0;' % n)
+        lines.append('  [[maybe_unused]] %s fp%d = 0;' % (fp_type, n))
     entry = fn.entry_loads()
     lines += fn.audit_reload_lines(sum(C.FLAG_BIT[f] for f in entry if 'f_' + f in used), fn.entry_address)
     for f in C.CPU_FLAGS:
