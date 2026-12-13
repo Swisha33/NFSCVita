@@ -211,6 +211,8 @@ public:
     // True when the calling thread holds the execution lock (false only for the unlocked thread outside its locked
     // calls). Functions that block release the lock only when they hold it.
     bool holdsContext(const x86::CPU& cpu);
+    // How often the owner of the execution lock holds it (0: nobody); meaningful on the owner's thread.
+    int contextDepth() const { return m_contextDepth; }
     // A runtime method the unlocked thread runs without taking the execution lock (Carbon's audio-bank routines:
     // native translations working on the audio thread's own data, like the rest of that thread). It must take the
     // lock itself (takeContext) for anything else.

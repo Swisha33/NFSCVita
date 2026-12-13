@@ -42,6 +42,8 @@ namespace nfsc
 void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_5612c0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
+namespace display { bool call(win32::WinApplication* app, x86::CPU& cpu); }
+
 }
 
 #ifdef NFSC_CENSUS
@@ -385,7 +387,9 @@ void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
     --census::t_displayDepth;
     census::displayEnd();
 #else
-    sub_699230_guest(app, cpu);
+    // display_thread=on: on the display thread (display_thread.cpp), the game thread waits.
+    if (!display::call(app, cpu))
+        sub_699230_guest(app, cpu);
 #endif
 }
 

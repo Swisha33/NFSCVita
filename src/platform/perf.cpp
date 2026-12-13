@@ -1,5 +1,6 @@
 #include <platform/perf.h>
 #include <platform/log.h>
+#include <platform/config.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -183,7 +184,7 @@ struct Tracked
     SceUID thread;
     uint64_t lastClocks;    // updated by the log
 };
-const int TrackedCount = 6;
+const int TrackedCount = 32;
 Tracked s_tracked[TrackedCount];
 std::atomic<int> s_trackedCount{0};
 
@@ -365,6 +366,29 @@ uint32_t s_frameMax = 0;
 
 }
 
+// Setting core_probe=on (measurement only): a spinning thread at the lowest user priority on each core. It runs only
+// when nothing else on its core wants to, so its run time in the "cpu" list (idle0..idle3) is that core's free time.
+static int coreProbeEntry(SceSize, void* argument)
+{
+    trackThread(*static_cast<const char* const*>(argument));
+    volatile uint32_t spin = 0;
+    for (;;)
+        spin = spin + 1;
+    return 0;
+}
+
+static void startCoreProbes()
+{
+    static const char* const names[4] = { "idle0", "idle1", "idle2", "idle3" };
+    for (int core = 0; core < 4; ++core)
+    {
+        const SceUID thread = sceKernelCreateThread(names[core], coreProbeEntry, 191, 4096, 0, 0x10000 << core, nullptr);
+        if (thread < 0 || sceKernelStartThread(thread, sizeof(names[core]), const_cast<const char**>(&names[core])) < 0)
+            logInfo("perf: core_probe: no probe thread on core %d (0x%08x)", core, unsigned(thread));
+    }
+    logInfo("perf: core_probe: lowest-priority spinners on cores 0-3 (cpu idle0..idle3 = free time per frame)");
+}
+
 void init(bool enabled, bool hitchLog)
 {
     g_enabled = enabled;
@@ -379,6 +403,8 @@ void init(bool enabled, bool hitchLog)
     // A profiler maps sampled PCs to the ELF with this (load address minus the symbol's ELF address).
     if (enabled)
         logInfo("perf: pf::perf::init at %p", reinterpret_cast<void*>(&init));
+    if (enabled && Config::getBool("core_probe", false))
+        startCoreProbes();
 }
 
 uint32_t now()

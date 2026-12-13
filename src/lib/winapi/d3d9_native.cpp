@@ -21,6 +21,8 @@ namespace win32 { namespace d3d9 { namespace bridge
 
 bool g_deferPending = false;
 reg32 g_deferOwnerFs = 0;
+reg32 g_deferAliasFs[2] = {0, 0};
+int g_deferAliasThread[2] = {0, 0};
 GateHook g_gateHook = nullptr;
 
 namespace
@@ -405,9 +407,22 @@ struct Deferral
 Deferral s_defer;
 uint32_t g_runningOp = 0;     // the record the queue thread runs (diagnostics)
 
+// fs is the owner's thread block, or the other one of its alias pair.
+inline bool ownerBlock(reg32 fs)
+{
+    return s_defer.ownerFs == fs || (g_deferAliasFs[0] && s_defer.ownerFs == deferAliasOf(fs));
+}
+
+inline bool ownerHostThread(int thread)
+{
+    const int owner = s_defer.ownerThread;
+    return thread == owner || (g_deferAliasFs[0] && ((thread == g_deferAliasThread[0] && owner == g_deferAliasThread[1])
+                                                     || (thread == g_deferAliasThread[1] && owner == g_deferAliasThread[0])));
+}
+
 inline bool deferring(const x86::CPU& cpu)
 {
-    return s_defer.owned && s_defer.ownerFs == cpu.efs;
+    return s_defer.owned && ownerBlock(cpu.efs);
 }
 
 inline bool deferringDevice(const x86::CPU& cpu, reg32 guest)
@@ -489,7 +504,7 @@ void refreshBindings()
         return;
     // Another thread's direct call (a loader's, a loading screen's Present): the owner's queue may still hold a
     // Present, so the bindings stay as the owner left them and the frame is only ever marked closed from here.
-    if (d.owned && d.ownerThread && pf::Thread::currentId() != d.ownerThread)
+    if (d.owned && d.ownerThread && !ownerHostThread(pf::Thread::currentId()))
     {
         if (d.device->stream() == nullptr)
             d.frameOpen = false;
@@ -1270,7 +1285,7 @@ bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
 {
     Deferral& d = s_defer;
     if (d.mode == DeferOff || d.inWindow || (s_anyCapture && s_captureThreads.get().capture)
-        || (d.owned && d.ownerFs != cpu.efs))
+        || (d.owned && !ownerBlock(cpu.efs)))
         return false;
     if (!d.device)
     {
@@ -1306,6 +1321,14 @@ bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
     d.inWindow = true;
     ++d.stats.windows;
     return true;
+}
+
+void setDeferAlias(reg32 fsA, int threadA, reg32 fsB, int threadB)
+{
+    g_deferAliasThread[0] = threadA;
+    g_deferAliasThread[1] = threadB;
+    g_deferAliasFs[1] = fsB;
+    g_deferAliasFs[0] = fsA;
 }
 
 void deferEnd()

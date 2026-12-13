@@ -369,11 +369,21 @@ inline void gate(x86::CPU& cpu)
 }
 // The thread block (fs) whose calls are queued, 0: none.
 extern reg32 g_deferOwnerFs;
+// Two thread blocks that are one owner (the game thread and its display thread, src/nfsc/display_thread.cpp, which
+// never run guest code at the same time); 0: none.
+extern reg32 g_deferAliasFs[2];
+// The other thread block of the alias pair for fs, else fs.
+inline reg32 deferAliasOf(reg32 fs)
+{
+    return fs == g_deferAliasFs[0] ? g_deferAliasFs[1] : fs == g_deferAliasFs[1] ? g_deferAliasFs[0] : fs;
+}
 // Carbon's effect calls (d3dx9_fx.cpp): true while the calls of the thread with this fs base are queued.
 inline bool deferringGuestCall(reg32 fs)
 {
-    return g_deferOwnerFs != 0 && g_deferOwnerFs == fs;
+    return g_deferOwnerFs != 0 && (g_deferOwnerFs == fs || g_deferOwnerFs == deferAliasOf(fs));
 }
+// Makes the thread blocks fsA and fsB (host threads threadA, threadB) one owner of the queue; game thread.
+void setDeferAlias(reg32 fsA, int threadA, reg32 fsB, int threadB);
 // Queues a call of method, which reads self and count argument words from a guest stack as the guest pushed them;
 // blobBytes at blob are copied, and argument blobArg (>= count: none) points at the copy when it is not null. The
 // caller returns D3D_OK. Game thread, while deferringGuestCall.

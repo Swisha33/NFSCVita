@@ -122,6 +122,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/census.cpp
   src/nfsc/hud_natives.cpp
   src/nfsc/flush_offload.cpp
+  src/nfsc/display_thread.cpp
   src/nfsc/pad.cpp
   src/nfsc/texturepacks.cpp
   src/nfsc/widescreen.cpp

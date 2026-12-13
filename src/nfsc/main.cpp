@@ -157,6 +157,7 @@ void installTexturePackFix(win32::WinApplication& app);
 void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
+namespace display { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
 void installPad();
@@ -1702,6 +1703,8 @@ int main(int, char**)
         nfsc::installUnlockedAudio(app);
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
         nfsc::installFlushOffload(app);
+        // Main_DisplayFrame on a thread of its own (display_thread.cpp, setting display_thread).
+        nfsc::display::configure();
         installBotPower(app);
         installBotDriftWin(app);
         installAwardPointsGuard(app);

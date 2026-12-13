@@ -70,6 +70,56 @@ The census also showed that `thread_local` variables in census.cpp were shared b
 mixer counted as game-thread code); it now compares kernel thread ids. bankcode.cpp and d3d9_native.cpp also use
 thread_local: to be checked.
 
+## Step 2 result (2026-12-13)
+
+`display_thread=on` (src/nfsc/display_thread.cpp, default off): 0x699230 runs on a host thread of its own with its own
+thread block and stack, the game thread's guest thread id, TLS slots, last error, registers, x87 state and FPSCR; it
+takes the execution lock the game thread gives up meanwhile. The Direct3D queue treats both thread blocks as one owner
+(bridge::setDeferAlias). AI Quick Race and canyon challenge: 0 errors, no missing functions, pictures right.
+
+| Run (240 s) | off | on |
+|---|---|---|
+| AI Quick Race, race windows | 19.8 / 20.6 fps | 17.8 / 16.9 fps |
+| Canyon challenge, race windows | 27.9 fps | 26.2 fps |
+
+- **Core 2 is taken**: there the display thread shares the core with the EA audio thread at the same priority; a race
+  call took 120-146 ms (21 ms of it running) and the audio thread, preempted inside the sound lock 0x00bc9a50, held it
+  5.3 s per 10 s instead of ~0.5 (5 fps). In order it now runs on core 0 (display_core, the game thread's core).
+- **The handover gap costs 5-13 ms per frame**: while the display call holds the lock (15-20 ms) the timer service
+  (sound callbacks) and the other threads queue for it; when it ends their backlog runs before the game thread gets
+  the lock back. Inline, the game thread keeps it. Taking the lock at the above-normal level made it worse (relock
+  8-15 ms, ~75 yields a second of other threads).
+
+Consequences for step 4: the overlapped display call must run without the execution lock (the game thread keeps it,
+the display thread's shims go through a gate that takes it only for shims that need it), and on a core with time to
+spare: core 3 (CapUnlocker; today helpers, io and the Direct3D queue thread) or core 2 with the EA audio thread moved.
+Measure the free time of cores 2 and 3 in a race first.
+
+## Free time per core (2026-12-13)
+
+`core_probe=on` (with timing_log=on; src/platform/perf.cpp): a spinning thread at the lowest user priority (191) on
+each core; its run time ("cpu idle0..idle3", ms per frame) is the time nothing else on that core wanted. AI Quick
+Race, display_thread off, 25 race windows of 10 s (work/vita_probe_qr.log, 17-27 fps, frame 40-63 ms):
+
+| Core | Free ms per frame | Runs there |
+|---|---|---|
+| 0 | 3-18 (the game thread's own waits: sound lock 0x00bc9a50, handovers) | game thread |
+| 1 | 29-51 | render thread (8-13 ms), movie decoder |
+| 2 | 1-7 | EA audio thread, job worker |
+| 3 | 9-21 | Direct3D queue thread (14-35 ms), helpers, io |
+
+So the overlapped display call (9-11.5 ms on the game thread) goes on **core 1**, at a priority below the render
+thread so the GPU submission is never delayed by it. Core 2 has no room (as the step 2 run on core 2 showed), core 3
+has room for about one display call but already carries the Direct3D queue the display call feeds.
+
+Check run (work/vita_probe_core1.log, display_thread=on display_core=1, in order, priority 96 below the render
+thread's 64): 0 errors; the display thread used 14-19 ms of CPU per race frame on core 1, the same as on core 0
+(disp3: 15-18), so another core costs it nothing; render 7-11 ms and core 1 still 28-36 ms free. The call itself is
+~15 ms of CPU, more than the profile's 9-11.5 estimate. In both in-order runs the EA audio thread (unlocked, but taking
+the execution lock for its shim calls inside EA's sound lock 0x00bc9a50) waits for the display thread's execution
+lock while it holds the sound lock: sound lock holds 5-6 s per 10 s against ~0.35 off, and the game thread's relock
+6-15 ms per call is that backlog. The overlap design (display thread without the execution lock) removes it.
+
 ## Checks for every step
 
 AI Quick Race, canyon challenge and a 20-minute career soak (docs/MENU-PATHS.md), screenshots compared, 0 errors in
