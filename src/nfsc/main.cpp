@@ -13,6 +13,7 @@
 #include <platform/gxm.h>
 #include <platform/time.h>
 #include <platform/log.h>
+#include <platform/sync.h>
 #include <platform/perf.h>
 #include <platform/pgo.h>
 #include <platform/sha256.h>
@@ -1327,6 +1328,41 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
 
 }
 
+// Whether C++ thread_local is per thread on the threads pf::Thread creates (sceKernelCreateThread): VitaSDK's
+// clang uses emulated TLS (__emutls_get_address on pthread keys). The memory census (census.cpp) saw a thread_local
+// flag set by the game thread read back as set on the EA audio thread. Logged once at startup.
+namespace
+{
+thread_local int t_tlsProbe = 0;
+
+int tlsProbeWrite(void* seen)
+{
+    *static_cast<int*>(seen) = t_tlsProbe;
+    t_tlsProbe = 3;
+    return 0;
+}
+
+void tlsSelfTest()
+{
+    t_tlsProbe = 1;
+    int first = -1, second = -1;
+    {
+        pf::Thread a("tls_probe_a", &tlsProbeWrite, &first, pf::Thread::PriorityNormal, 16 * 1024);
+        a.start();
+        a.join();
+    }
+    {
+        pf::Thread b("tls_probe_b", &tlsProbeWrite, &second, pf::Thread::PriorityNormal, 16 * 1024);
+        b.start();
+        b.join();
+    }
+    const bool perThread = t_tlsProbe == 1 && first == 0 && second == 0;
+    pf::logInfo("tls: thread_local %s (main 1 -> %d after two threads wrote 3; new threads read %d and %d, want 0)",
+                perThread ? "is per thread" : "is SHARED between threads", t_tlsProbe, first, second);
+    t_tlsProbe = 0;
+}
+}
+
 int main(int, char**)
 {
     scePowerSetBusClockFrequency(222);
@@ -1351,6 +1387,7 @@ int main(int, char**)
                 scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
     x86::mmxSelfTest();
     x86::fpuSelfTest();
+    tlsSelfTest();
     pf::Config::load(dataPath("nfscvita.cfg").c_str());
     pf::logSetConsole(pf::Config::getBool("console_log", false));
     // Setting cpu_clock: 0 (default) leaves the ARM clock to the player (PSVshell); 333, 444 or 500 set it here, so a

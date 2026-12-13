@@ -17,6 +17,7 @@
 #include <lib/memmap.h>
 #include <platform/config.h>
 #include <platform/log.h>
+#include <platform/perthread.h>
 #include <platform/perf.h>
 #include <algorithm>
 #include <recomp.h>
@@ -586,7 +587,6 @@ private:
 };
 
 uint32_t s_runs = 0;
-thread_local int s_depth = 0;   // routines running on this thread; only the outermost one is timed
 const uint32_t ReportRuns = 50000;
 uint32_t s_reportTime = 0;
 
@@ -629,10 +629,17 @@ void report()
     s_reportTime = now;
 }
 
-// The range resolve found for the address dynamic_call is about to run.
-// Handed from resolve() to runRoutine() within one dynamic_call on the same thread.
-thread_local x86::reg32 s_resolvedAddress = 0;
-thread_local Range      s_resolvedRange = { 0, 0, 0 };
+// Per thread (pf::PerThread: thread_local is shared between threads here): the routines running on the thread (only
+// the outermost one is timed), and the range resolve found for the address dynamic_call is about to run, handed from
+// resolve() to runRoutine() within one dynamic_call on the same thread. The game thread and the unlocked EA audio
+// thread both run bank code: one shared hand-over could give a routine the other thread's range.
+struct ThreadState
+{
+    int depth;
+    x86::reg32 resolvedAddress;
+    Range resolvedRange;
+};
+pf::PerThread<ThreadState> s_threads;
 
 // ---- build-time translations (tools/recompiler/bankcode.py, nfsc_bank.cpp; as in NFSUG2_VITA) ----
 
@@ -748,19 +755,20 @@ bool s_unlocked = true; // setting bank_unlocked (default on)
 // Entered like a translated function: cpu.ip is the routine, [cpu.esp] the return address.
 void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
 {
+    ThreadState& thread = s_threads.get();
     Range range;
-    if (s_resolvedAddress == cpu.ip && cpu.ip)
-        range = s_resolvedRange;
+    if (thread.resolvedAddress == cpu.ip && cpu.ip)
+        range = thread.resolvedRange;
     else if (!findRoutine(cpu.ip, range))
         unsupported(cpu.ip, "no loaded bank routine");
-    s_resolvedAddress = 0;
+    thread.resolvedAddress = 0;
     std::unique_lock<std::mutex> cacheGuard(s_cacheLock);
     if (++s_runs == 1)
         pf::logInfo("bank code: first routine 0x%08x-0x%08x in the bank at 0x%08x (%u translations, bank_native %s)",
                     unsigned(range.begin), unsigned(range.end), unsigned(range.bank), unsigned(g_translationCount),
                     s_native ? "on" : "off");
     Routine* cached = routine(range);
-    const bool timed = pf::perf::enabled() && s_depth == 0;
+    const bool timed = pf::perf::enabled() && thread.depth == 0;
     const uint32_t start = timed ? pf::perf::now() : 0;
     if (cpu.ip != range.begin)
     {
@@ -777,9 +785,9 @@ void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
     {
         ++cached->running;
         cacheGuard.unlock();
-        ++s_depth;
+        ++thread.depth;
         runNative(app, cpu, *native, range);
-        --s_depth;
+        --thread.depth;
         cacheGuard.lock();
         --cached->running;
         ++cached->runs;
@@ -806,7 +814,7 @@ void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
     cacheGuard.unlock();
     // The interpreter's decode slots are shared per routine: interpreted runs keep the execution lock.
     const bool took = app->takeContext(cpu);
-    ++s_depth;
+    ++thread.depth;
     Interpreter interpreter(cpu, range, *cached);
     interpreter.begin(cpu.ip);
     while (interpreter.segment())
@@ -816,7 +824,7 @@ void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
             break;
         interpreter.resume();
     }
-    --s_depth;
+    --thread.depth;
     if (took)
         app->releaseContext(cpu);
     cacheGuard.lock();
@@ -844,8 +852,9 @@ win32::MethodPtr resolve(x86::reg32 address)
     Range range;
     if (!findRoutine(address, range))
         return nullptr;
-    s_resolvedAddress = address;
-    s_resolvedRange = range;
+    ThreadState& thread = s_threads.get();
+    thread.resolvedAddress = address;
+    thread.resolvedRange = range;
     return &runRoutine;
 }
 

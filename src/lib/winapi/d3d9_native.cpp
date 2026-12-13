@@ -4,6 +4,7 @@
 #include <winapi/d3d9_native.h>
 #include <winapi/d3d9_internal.h>
 #include <lib/memmap.h>
+#include <platform/perthread.h>
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
@@ -25,12 +26,17 @@ GateHook g_gateHook = nullptr;
 namespace
 {
 
-// Per thread: calls of other threads during a capture run and are not recorded.
-thread_local Capture* s_capture = nullptr;
+// Per thread: calls of other threads during a capture run and are not recorded. pf::PerThread, not thread_local
+// (shared between threads here, include/platform/perthread.h); read only behind s_anyCapture.
+struct CaptureThread
+{
+    Capture* capture;
+    uint32_t paused;
+};
+pf::PerThread<CaptureThread> s_captureThreads;
 // Set by the first begin(): until then no thread captures, and the checks skip the emulated TLS reads
 // (__emutls_get_address per access, on every bridge call).
 bool s_anyCapture = false;
-thread_local uint32_t s_paused = 0;
 WinApplication* s_app = nullptr;
 MemMap* s_calloutMemory = nullptr;
 reg32 s_calloutTargets[CalloutCount] = {};
@@ -67,7 +73,7 @@ inline float asFloat(uint32_t value)
 class Record
 {
 public:
-    explicit Record(uint8_t method) : m_capture(*s_capture), m_method(method)
+    explicit Record(uint8_t method) : m_capture(*s_captureThreads.get().capture), m_method(method)
     {
         if (m_capture.mode == Capture::Record)
         {
@@ -183,7 +189,7 @@ private:
 
 inline bool active()
 {
-    return s_anyCapture && s_capture && !s_paused;
+    return s_anyCapture && s_captureThreads.get().capture && !s_captureThreads.get().paused;
 }
 
 // Guest call: the registers it starts with.
@@ -209,17 +215,17 @@ void runGuest(WinApplication* app, x86::CPU& cpu, reg32 address)
     {
         const Capture::Call* call = r.replay();
         if (call)
-            cpu = s_capture->cpus[call->cpu];
+            cpu = s_captureThreads.get().capture->cpus[call->cpu];
         else
             cpu.esp += 4;
         return;
     }
-    ++s_paused;
+    ++s_captureThreads.get().paused;
     app->dynamic_call(address, cpu);
-    --s_paused;
+    --s_captureThreads.get().paused;
     Capture::Call& call = r.done(D3D_OK);
-    call.cpu = uint32_t(s_capture->cpus.size());
-    s_capture->cpus.push_back(cpu);
+    call.cpu = uint32_t(s_captureThreads.get().capture->cpus.size());
+    s_captureThreads.get().capture->cpus.push_back(cpu);
 }
 
 void callout(WinApplication* app, x86::CPU& cpu, uint32_t index)
@@ -1199,18 +1205,18 @@ void begin(Capture& capture, Capture::Mode mode)
     capture.next = 0;
     capture.replayed = 0;
     s_anyCapture = true;
-    s_capture = &capture;
-    s_paused = 0;
+    s_captureThreads.get().capture = &capture;
+    s_captureThreads.get().paused = 0;
 }
 
 void end()
 {
-    s_capture = nullptr;
+    s_captureThreads.get().capture = nullptr;
 }
 
 bool capturing()
 {
-    return s_anyCapture && s_capture != nullptr;
+    return s_anyCapture && s_captureThreads.get().capture != nullptr;
 }
 
 reg32 calloutAddress(uint32_t index)
@@ -1263,7 +1269,8 @@ void configureDeferral(DeferMode mode, bool frame, int core, int priority)
 bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
 {
     Deferral& d = s_defer;
-    if (d.mode == DeferOff || d.inWindow || (s_anyCapture && s_capture) || (d.owned && d.ownerFs != cpu.efs))
+    if (d.mode == DeferOff || d.inWindow || (s_anyCapture && s_captureThreads.get().capture)
+        || (d.owned && d.ownerFs != cpu.efs))
         return false;
     if (!d.device)
     {
@@ -2573,7 +2580,7 @@ HRESULT effectSetMatrixProductDirect(WinApplication* app, x86::CPU& cpu, reg32 g
     if (deferring(cpu))
         fallback();
     drain();
-    if (s_anyCapture && s_capture)
+    if (s_anyCapture && s_captureThreads.get().capture)
     {
         float m[16];
         multiply(a, b, m);
