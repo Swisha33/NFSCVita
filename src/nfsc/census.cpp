@@ -43,6 +43,17 @@ void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_5612c0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace display { bool call(win32::WinApplication* app, x86::CPU& cpu); }
+// sound_update.cpp: the frame part the game thread is in (1 flush, 2 display) for its SND lock statistics.
+namespace sound
+{
+void enterPart(int part, int& previous);
+void leavePart(int previous);
+// sound_thread.cpp: the stage barriers and MainLoop's update call (after the second flush).
+void flushReturned(const x86::CPU& cpu);
+void beforeFlush(win32::WinApplication* app, x86::CPU& cpu);
+void beforeDisplay(win32::WinApplication* app, x86::CPU& cpu);
+void afterDisplay(win32::WinApplication* app, x86::CPU& cpu);
+}
 
 }
 
@@ -388,8 +399,13 @@ void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
     census::displayEnd();
 #else
     // display_thread=on: on the display thread (display_thread.cpp), the game thread waits.
+    sound::beforeDisplay(app, cpu);
+    int previous;
+    sound::enterPart(2, previous);
     if (!display::call(app, cpu))
         sub_699230_guest(app, cpu);
+    sound::leavePart(previous);
+    sound::afterDisplay(app, cpu);
 #endif
 }
 
@@ -401,7 +417,12 @@ void sub_5612c0(win32::WinApplication* app, x86::CPU& cpu)
     sub_5612c0_guest(app, cpu);
     census::flushEnd();
 #else
+    sound::beforeFlush(app, cpu);
+    int previous;
+    sound::enterPart(1, previous);
     sub_5612c0_guest(app, cpu);
+    sound::leavePart(previous);
+    sound::flushReturned(cpu);
 #endif
 }
 

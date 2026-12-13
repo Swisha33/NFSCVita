@@ -158,6 +158,7 @@ void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
 namespace display { void configure(); }
+namespace sound { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
 void installPad();
@@ -1705,6 +1706,9 @@ int main(int, char**)
         nfsc::installFlushOffload(app);
         // Main_DisplayFrame on a thread of its own (display_thread.cpp, setting display_thread).
         nfsc::display::configure();
+        // EAXSound::Update on a thread of its own (sound_thread.cpp, setting sound_thread); before guest code runs, so
+        // every allocator call sees the same lock setting.
+        nfsc::sound::configure();
         installBotPower(app);
         installBotDriftWin(app);
         installAwardPointsGuard(app);

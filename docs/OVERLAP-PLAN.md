@@ -115,10 +115,35 @@ has room for about one display call but already carries the Direct3D queue the d
 Check run (work/vita_probe_core1.log, display_thread=on display_core=1, in order, priority 96 below the render
 thread's 64): 0 errors; the display thread used 14-19 ms of CPU per race frame on core 1, the same as on core 0
 (disp3: 15-18), so another core costs it nothing; render 7-11 ms and core 1 still 28-36 ms free. The call itself is
-~15 ms of CPU, more than the profile's 9-11.5 estimate. In both in-order runs the EA audio thread (unlocked, but taking
-the execution lock for its shim calls inside EA's sound lock 0x00bc9a50) waits for the display thread's execution
-lock while it holds the sound lock: sound lock holds 5-6 s per 10 s against ~0.35 off, and the game thread's relock
-6-15 ms per call is that backlog. The overlap design (display thread without the execution lock) removes it.
+~15 ms of CPU, more than the profile's 9-11.5 estimate. (Correction, review 2026-12-13: the sound lock 0x00bc9a50 is
+held 4-6 s per 10 s in race windows with the display thread off too (work/vita_probe2_qr.log), and the EA audio
+thread took the execution lock ~0 times in both runs; the earlier "~0.35 off" compared a menu window. The in-order
+slowdown is the handover gap alone.)
+
+Reading the timing line: "busy N ms (P%)" is the GPU time per frame and the share of frames that had a GPU timing,
+not the GPU's load. AI races (busy 27-34 ms of ~50 ms frames, frame = game) are CPU-bound with 15-20 ms of GPU
+headroom; the canyon challenge (busy 34-40 ms of ~36 ms frames) is GPU-bound.
+
+## The sound lock (2026-12-13)
+
+The EA audio thread (guest 0xa, core 2) uses 40-53 ms of CPU per 50 ms race frame (core_probe with every thread
+tracked, work/vita_probe2_qr.log): ~10 ms per 10.67 ms mixing tick at 24 kHz, so core 2 is full and ticks start
+late. Its long holds of the sound lock (one per tick, ~6.5 ms, 51-64 % of the time) make the game thread wait ~2.4
+times per frame, ~6 ms each: "cs" 6.8 ms per frame on average in race windows. The game's sound calls come from
+EAXSound::Update 0x521fe0 (MainLoop at 0x6b7b65, 2.85 ms CPU per frame in work/samples_prof_qr.bin) and from the sim;
+which part waits: src/nfsc/sound_update.cpp (overrides 0x521FE0, 0x8CF74B; "sound_lock:" line with timing_log).
+
+Run sndlock_off (AI Quick Race, 13 race windows, work/vita_sndlock_off.log): the game thread takes the lock
+~9,300-16,500 times per 10 s from EAXSound::Update (~60 takes per update call) and ~60-230 times from the event
+flushes (sim); nothing from the display call or elsewhere. Waits: update 0.4-1.3 s per 10 s (150-235 waits), flushes
+0.17-0.8 s (26-97 waits, longer each: up to 33 ms). Each update call takes 4-15 ms of wall time, 1.7-11 ms of it
+blocked (mostly the lock). So EAXSound::Update off the game thread hides ~4-10 ms per frame (its own ~3 ms of CPU
+plus its waits); the flushes' 1-4 ms of waits stay.
+
+audio_update_lock=on (the update takes the lock once for its whole run) hung the game in the main menu (run
+sndlock_on: the update blocks inside on work the audio thread does under the same lock). Holding it across the
+update needs it released while the update blocks, as the reference port does; not pursued: moving the update to its
+own thread is the larger and cleaner lever. The setting is removed.
 
 ## Checks for every step
 

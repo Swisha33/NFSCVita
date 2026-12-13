@@ -17,6 +17,7 @@ static const x86::reg32 ThreadId        = 0x024;
 static const x86::reg32 LastError       = 0x034;
 static const x86::reg32 TlsSlots        = 0xe10;    // TlsSlotCount dwords
 static const x86::reg32 TlsSlotCount    = 64;
+static const x86::reg32 Unlocked        = 0xfe8;    // nonzero: runs without the execution lock (WinApplication)
 // Host pointers get 8-byte slots, so they fit on 64-bit hosts too.
 static const x86::reg32 HostLock        = 0xff0;    // Mutex* of the execution context, or null
 static const x86::reg32 HostControl     = 0xff8;    // ThreadControl* of the host thread (lib/scheduler.h)

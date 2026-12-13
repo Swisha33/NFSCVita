@@ -39,6 +39,11 @@ namespace nfsc
 void sub_6997a0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_6b68d0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void flushFence();     // flush_offload.cpp
+namespace sound
+{
+bool handOver(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr function);
+void barrier(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 site);
+}
 void sub_7d7440_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e6e00_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7e4b30_guest(win32::WinApplication* app, x86::CPU& cpu);
@@ -305,11 +310,19 @@ void sub_6997a0(win32::WinApplication* app, x86::CPU& cpu)
 
 void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
 {
-    // The main loop's call before the render pass (006b7b6a): asynchronous flush jobs of the last frame end first.
-    if (rc::ld32(cpu.esp) == 0x006b7b6fu)
-        flushFence();
+    // sound_thread.cpp: the worker hands the service to the game thread; queued loading callbacks run after the
+    // update (they may load or free what it uses).
+    if (sound::handOver(app, cpu, &sub_6b68d0))
+        return;
+    if (rc::ld32(QueueCount) || rc::ld32(DeferredCount))
+        sound::barrier(app, cpu, 0x6b68d0);
+    // Asynchronous flush jobs of the last frame end first when loading callbacks are queued (they may free what
+    // the jobs draw). (This checked for the main loop's return address 0x006b7b6f before; translated calls store no
+    // return address on the guest stack, so it never fired: 0 render fences in every log.)
     const reg32 queued = rc::ld32(QueueCount), deferred = rc::ld32(DeferredCount);
     const bool work = queued || deferred;
+    if (work)
+        flushFence();
     if (work && tracing())
         pf::logInfo("load_trace: run depth %d | queue %u deferred %u, first %08x(%08x)", s_depth, unsigned(queued),
                     unsigned(deferred), unsigned(rc::ld32(0x00a99358)), unsigned(rc::ld32(0x00a9935c)));

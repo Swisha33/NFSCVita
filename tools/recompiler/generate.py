@@ -70,7 +70,16 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 
                     0x69C5D0,  # jdlz_native.cpp (JDLZ decompressor)
                     0x79B620,  # native_math.cpp (point in polygon of the track section lookups)
                     0x742DF0,  # hud_natives.cpp (HUD map line mesh draw)
-                    0x699230, 0x5612C0]  # census.cpp (frame part markers: display call, event flush)
+                    0x699230, 0x5612C0,  # census.cpp (frame part markers: display call, event flush)
+                    0x521FE0, 0x8CF74B,
+                    # sound_thread.cpp: the bank loader, barrier sites, slot pool changes, allocators
+                    0x521860,
+                    0x732840, 0x55BF70, 0x7E3580, 0x7E4700, 0x7DA310, 0x7E3B40, 0x7E3BE0, 0x7BF630, 0x55BB60,
+                    0x45D830, 0x79F150, 0x759510, 0x750E30, 0x7A2A20, 0x6AD8F0, 0x699D20, 0x6A8AD0, 0x7A2ED0,
+                    0x6B7BE0, 0x7D9320, 0x7A7060,
+                    0x46F470, 0x4770C0, 0x477210, 0x4778B0,
+                    0x60BA70, 0x609E80, 0x60A020, 0x60A150, 0x60D520, 0x46F400, 0x46F420, 0x477740, 0x4777A0,
+                    0x477540, 0x4775B0, 0x477860, 0x477B80, 0x477C10, 0x476D70, 0x476B20, 0x477230]  # sound_update.cpp (EAXSound::Update, SNDlock: the game thread's waits)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

@@ -6,7 +6,7 @@
 // own locks (0x8D8640: EnterCriticalSection / WaitForSingleObject imports; the thread library's lock xadd /
 // lock cmpxchg / xchg, now atomic in the generated code), and the game's allocator locks too (bMalloc -> 0x88C858).
 // So the whole thread runs unlocked here; WinApplication::dynamic_call takes the lock for its calls to anything
-// but recompiled code (imports, COM methods, bank routines), see WinApplication::setUnlockedThread.
+// but recompiled code (imports, COM methods, bank routines), see WinApplication::setUnlocked.
 // (NFSUG2_VITA runs only Underground 2's render loop unlocked, behind audits of every module; Carbon's synthesis is
 // in the tick, so the narrower design would leave most of the cost under the lock.)
 //
@@ -82,9 +82,9 @@ void audioThread(win32::WinApplication* app, x86::CPU& cpu)
                 unsigned(AudioThreadEntry));
     app->unlockContext(cpu);
     app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock) = nullptr;
-    app->setUnlockedThread(cpu.efs);
+    app->setUnlocked(cpu.efs, true);
     s_entry(app, cpu);
-    app->setUnlockedThread(0);
+    app->setUnlocked(cpu.efs, false);
     app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock) = lock;
     app->lockContext(cpu);
     pf::logInfo("audio: the EA audio thread returned");

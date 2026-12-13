@@ -203,10 +203,17 @@ public:
     // COM / Direct3D methods, foreign code such as audio-bank routines) take the lock for their duration.
     // threadBlock: the thread's fs block, 0 to end the mode; set by that thread, which then drops the lock itself.
     void setGuestText(x86::reg32 begin, x86::reg32 end) { m_textBegin = begin; m_textEnd = end; }
-    void setUnlockedThread(x86::reg32 threadBlock) { m_unlockedThread.store(threadBlock, std::memory_order_release); }
-    bool isUnlockedThread(const x86::CPU& cpu) const
+    // Unlocked threads (the EA audio thread, the overlap's helper threads): a word in each guest thread block
+    // (teb::Unlocked) marks them, so any number of threads may run guest code without the execution lock.
+    static constexpr x86::reg32 UnlockedFlagOffset = 0xfe8;    // teb::Unlocked
+    void setUnlocked(x86::reg32 threadBlock, bool unlocked)
     {
-        return m_unlockedThread.load(std::memory_order_relaxed) == cpu.efs;
+        getMemory<x86::reg32>(threadBlock + UnlockedFlagOffset) = unlocked ? 1 : 0;
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+    bool isUnlockedThread(const x86::CPU& cpu)
+    {
+        return getMemory<x86::reg32>(cpu.efs + UnlockedFlagOffset) != 0;
     }
     // True when the calling thread holds the execution lock (false only for the unlocked thread outside its locked
     // calls). Functions that block release the lock only when they hold it.
@@ -225,7 +232,7 @@ public:
 public:
     inline void dynamic_call(uint32_t address, x86::CPU& cpu)
     {
-        if (__builtin_expect(m_unlockedThread.load(std::memory_order_relaxed) == cpu.efs, 0)
+        if (__builtin_expect(getMemory<x86::reg32>(cpu.efs + UnlockedFlagOffset) != 0, 0)
             && (address < m_textBegin || address >= m_textEnd))
         {
             lockedCall(address, cpu);
@@ -260,9 +267,8 @@ private:
     void lockedCall(x86::reg32 address, x86::CPU& cpu) __attribute__((noinline));
 
 private:
-    std::atomic<x86::reg32>                 m_unlockedThread{0};
-    // The unlocked thread's runtime targets and whether they run without the execution lock (lockFreeName);
-    // written and read by that thread only.
+    // The unlocked threads' runtime targets and whether they run without the execution lock (lockFreeName); new
+    // entries are added under a lock in winapp.cpp, read without one (an entry is complete before the count grows).
     struct LockFreeEntry { x86::reg32 address; bool lockFree; };
     LockFreeEntry                           m_lockFree[128];
     unsigned                                m_lockFreeCount = 0;

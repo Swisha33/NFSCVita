@@ -1814,6 +1814,24 @@ up to ~4 ms, a large exact port; (3) small natives (79afa0, 7a4ba0, 7a03e0), ~0.
   is now 39-49 ms per frame in many windows (perf lines), close to the frame time. A d3d_frame_ahead option (the
   queue thread opens frames itself) was written and removed untested: the BeginScene drain is ~0.1 ms.
 
+## Other ports again, half-precision shaders, sound lock (2026-12-13)
+
+- Other Vita ports checked (GitHub, newest): NFSUG2_VITA 0.9.7 and UG1VITA 1.0.2 ship half-precision fragment
+  programs by default (UG2 0.9.2 "UG1VITA renderer port"); NFSCVITA (NDRWhun) has nothing new since 12-05; the Most
+  Wanted Vita ports (germanalvarez15/nfsmw-vita and its performance patch) are PS2 recompilations without source,
+  valentinorzusa/NFSCVita-PS2 only boots to the logo. NFSCVITA's audio_parallel (EAXSound::Update on a thread of its
+  own, holding the sound lock once per update) is the one idea that bears on the sound lock (default off there).
+- **shader_precision=half** (default full): _half variants of cworld_f, cparticle_f, ccar_f, cworldhl_f, cworldrf_f
+  (colour maths in half, texture coordinates and positions float; macros inline in each .cg because the Vita
+  compiler gets no include files). Runs half_chal_* / half_qr_* (same build, 240 s, work/half_ab.sh): canyon
+  challenge 27.8 vs 27.2 fps, GPU busy 36.7 (7 timed windows) vs 33.0 ms (17); AI Quick Race 20.9 vs 19.4 fps, GPU
+  31.6 vs 31.0 ms. No measurable gain (the AI race is CPU-bound; the canyon GPU time hardly moves): reverted (patch and binaries
+  kept in work/half_shaders.diff, work/half_gxp/). csky_f
+  (12-14 ms of GPU in canyon races) cannot go half (positions up to ~6e4).
+- The sound lock: see docs/OVERLAP-PLAN.md "The sound lock". src/nfsc/sound_update.cpp (overrides 0x521FE0
+  EAXSound::Update, 0x8CF74B SNDlock) measures the game thread's waits by frame part ("sound_lock:" line with
+  timing_log); its audio_update_lock experiment (the SND lock held across the update) hung the game and is gone.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:

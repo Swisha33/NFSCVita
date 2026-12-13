@@ -2,6 +2,7 @@
 #include <lib/event.h>
 #include <lib/scheduler.h>
 #include <lib/window.h>
+#include <platform/config.h>
 #include <platform/log.h>
 #include <platform/sync.h>
 #include <platform/time.h>
@@ -366,7 +367,15 @@ int Thread::run(void* data)
         pf::LwLockGuard guard(s_tableMutex);
         ThreadControl* control = findGuestControl(shared->m_threadId);
         registerEntry(shared->m_threadId, control);
-        if (pf::perf::enabled() && control && control->holder != pf::perf::HolderHelper)
+        static const bool s_allThreads = pf::Config::getBool("core_probe", false);
+        if (pf::perf::enabled() && s_allThreads)
+        {
+            // core_probe=on: every guest thread's run time, named by its guest id (kept for the run).
+            char* name = new char[12];
+            snprintf(name, 12, "g%x", unsigned(shared->m_threadId));
+            pf::perf::trackThread(name);
+        }
+        else if (pf::perf::enabled() && control && control->holder != pf::perf::HolderHelper)
             pf::perf::trackThread(control->holder == pf::perf::HolderGame ? "game" : "io");
     }
     shared->m_semaphore->wait();

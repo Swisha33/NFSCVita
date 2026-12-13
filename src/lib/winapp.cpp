@@ -40,6 +40,7 @@ static std::atomic<int> s_resourceCount{0};
 
 // Words of the guest thread block (fs) used by the host; guest code only uses fs:[0].
 static const x86::reg32 ThreadLockOffset     = teb::HostLock;
+static_assert(WinApplication::UnlockedFlagOffset == teb::Unlocked, "unlocked flag offset");
 static const x86::reg32 ThreadControlOffset  = teb::HostControl;
 
 // How long a thread of a raised level waits awake for the execution lock before it blocks, and how long a thread
@@ -956,6 +957,15 @@ static bool lockFreeName(const char* name)
         "<kernel32>QueryPerformanceCounter", "<kernel32>GetTickCount", "<kernel32>Sleep",
         "<winmm>timeGetTime",
         "<msvcr71>floor", "<msvcr71>ceil", "<msvcr71>memmove", "<msvcr71>memcpy",
+        // Pure runtime functions (guest memory and host libm only), for the sound update thread (sound_thread.cpp).
+        "<msvcr71>memset", "<msvcr71>memcmp", "<msvcr71>sqrt", "<msvcr71>cos", "<msvcr71>abs", "<msvcr71>_CIacos",
+        "<msvcr71>_CIasin", "<msvcr71>_CIcosh", "<msvcr71>_CIfmod", "<msvcr71>_CIpow", "<msvcr71>_CIsinh",
+        "<msvcr71>_CItanh", "<msvcr71>_isnan", "<msvcr71>strlen", "<msvcr71>strcmp", "<msvcr71>strncmp",
+        "<msvcr71>strchr", "<msvcr71>strrchr", "<msvcr71>strstr", "<msvcr71>strncpy", "<msvcr71>strncat",
+        "<msvcr71>strcspn", "<msvcr71>_strcmpi", "<msvcr71>_strnicmp", "<msvcr71>tolower", "<msvcr71>toupper",
+        "<msvcr71>isdigit", "<msvcr71>isspace", "<msvcr71>isprint", "<msvcr71>atoi", "<msvcr71>wcslen",
+        // The host heap has its own lock (heap.cpp).
+        "<msvcr71>malloc", "<msvcr71>calloc", "<msvcr71>free", "<kernel32>IsBadReadPtr",
         // AudioBuffer takes the audio device mutex; the COM object is in guest memory (no shared lookup). The Mac
         // port's free-running mixer calls the same three ~200/s (docs/REFERENCE-CLUES.md).
         "IDirectSoundBuffer::GetCurrentPosition", "IDirectSoundBuffer::Lock", "IDirectSoundBuffer::Unlock",
@@ -985,6 +995,9 @@ void WinApplication::releaseContext(x86::CPU& cpu)
     getMemory<Mutex*>(cpu.efs + ThreadLockOffset) = nullptr;
 }
 
+// The unlocked threads' shared tables in lockedCall (learnt targets, named targets).
+static pf::LwMutex s_unlockedTables("unlocked_tables");
+
 void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
 {
     if (!holdsContext(cpu) && m_lockFreeMethod)
@@ -1003,24 +1016,36 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
         bool lockFree = false;
         // audprof: the linear search was 2.5 % of the audio thread's time under EA's sound lock (every import
         // call of its mixing tick): a direct-mapped cache of the entry index first.
+        // Several unlocked threads: entries are appended under s_lockFreeTable and published by the count (release);
+        // readers take the count with acquire and see complete entries below it. The cache is a hint (checked).
         const unsigned slot = (address ^ (address >> 6)) & 63;
+        unsigned count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
         unsigned i = m_lockFreeCache[slot];
-        if (i >= m_lockFreeCount || m_lockFree[i].address != address)
+        if (i >= count || m_lockFree[i].address != address)
         {
             i = 0;
-            while (i < m_lockFreeCount && m_lockFree[i].address != address)
+            while (i < count && m_lockFree[i].address != address)
                 ++i;
-            if (i < m_lockFreeCount)
+            if (i < count)
                 m_lockFreeCache[slot] = uint8_t(i);
         }
-        if (i < m_lockFreeCount)
+        if (i < count)
             lockFree = m_lockFree[i].lockFree;
         else
         {
             lockFree = pf::Config::getBool("audio_lock_free", true) && lockFreeName(getMethodName(address));
-            if (m_lockFreeCount < sizeof(m_lockFree) / sizeof(m_lockFree[0]))
-                m_lockFree[m_lockFreeCount++] = {address, lockFree};
-            if (lockFree)
+            pf::LwLockGuard guard(s_unlockedTables);
+            count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
+            i = 0;
+            while (i < count && m_lockFree[i].address != address)
+                ++i;
+            const bool added = i == count && count < sizeof(m_lockFree) / sizeof(m_lockFree[0]);
+            if (added)
+            {
+                m_lockFree[count] = {address, lockFree};
+                __atomic_store_n(&m_lockFreeCount, count + 1, __ATOMIC_RELEASE);
+            }
+            if (lockFree && added)
                 pf::logInfo("perf: the unlocked thread calls 0x%08x %s without the lock", unsigned(address),
                             getMethodName(address));
         }
@@ -1066,14 +1091,16 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
         if (timed)
         {
             pf::perf::lockedTarget(address, locked - start, pf::perf::now() - locked);
-            // Names each runtime target once (the unlocked thread is the only caller).
+            // Names each runtime target once.
+            pf::LwLockGuard guard(s_unlockedTables);
             static x86::reg32 s_named[256];
             static unsigned s_namedCount = 0;
             if (s_namedCount < 256 && std::find(s_named, s_named + s_namedCount, address) == s_named + s_namedCount)
             {
                 s_named[s_namedCount++] = address;
                 if (const char* name = getMethodName(address))
-                    pf::logInfo("perf: unlocked thread's locked call target 0x%08x = %s", unsigned(address), name);
+                    pf::logInfo("perf: unlocked thread's locked call target 0x%08x = %s (thread block 0x%08x)",
+                                unsigned(address), name, unsigned(cpu.efs));
             }
         }
     }

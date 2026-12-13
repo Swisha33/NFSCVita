@@ -1,6 +1,7 @@
 #include <platform/jobs.h>
 #include <platform/cores.h>
 #include <platform/log.h>
+#include <platform/perf.h>
 #include <platform/sync.h>
 #include <psp2/kernel/processmgr.h>
 #include <algorithm>
@@ -107,6 +108,8 @@ void runTasks()
 
 int taskWorkerEntry(void*)
 {
+    if (perf::enabled())
+        perf::trackThread("jobs_tasks3");
     for (;;)
     {
         s_taskWake->wait();
@@ -118,6 +121,8 @@ int taskWorkerEntry(void*)
 int workerEntry(void* argument)
 {
     const int thread = int(reinterpret_cast<intptr_t>(argument));
+    if (perf::enabled())
+        perf::trackThread(thread == 1 ? "jobs2" : "jobs3");
     for (;;)
     {
         s_wake->wait();

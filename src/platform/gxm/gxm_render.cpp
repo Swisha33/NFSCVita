@@ -2530,6 +2530,8 @@ int FrameRenderer::workerEntry(void* worker)
 {
     Worker& w = *static_cast<Worker*>(worker);
     FrameRenderer& r = *w.owner;
+    if (perf::enabled())
+        perf::trackThread("gxm_list");
     while (true)
     {
         r.m_wake->wait();
