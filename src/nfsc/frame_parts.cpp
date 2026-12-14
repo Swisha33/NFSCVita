@@ -1,0 +1,191 @@
+// Wall time of each call MainLoop 0x6b7930 makes, on the game thread (setting frame_parts=on, default off; with
+// timing_log the "frame_parts:" line every 10 s, in MainLoop's order). The sampler's stacks miss most of the frame
+// (translated calls keep no return addresses), and the overlap plan (docs/OVERLAP-PLAN.md) needs to know how long
+// each stretch of the frame around the display call 0x699230 is.
+//
+// The calls below are timing-only natives (generate.py NATIVE_OVERRIDES); the frame's other calls that already have
+// natives (0x46cec0, the event flush 0x5612c0, EAXSound::Update 0x521fe0, the loading service 0x6b68d0, the display
+// call 0x699230) report through frameparts::begin / end. Only calls at depth 0 count (made by MainLoop itself, not
+// from inside another timed call); the game thread is the one that runs the event flush.
+
+#include <lib/winapp.h>
+#include <platform/config.h>
+#include <platform/log.h>
+#include <platform/time.h>
+#include <recomp.h>
+#include <x86.h>
+
+#include <cstdio>
+
+// MainLoop's calls in its order (0x006b7957-0x006b7bcc).
+#define FRAME_PART_NATIVES(X) \
+    X(6bf290) X(6b4cb0) X(88cc37) X(680510) X(696b60) X(7aa4d0) X(75cf60) X(75cdf0) X(761150) X(561590) \
+    X(66b8a0) X(671b00) X(66c280) X(75ce00) X(7aa370) X(818670) X(46b3c0) X(7145b0) X(732a80) X(6b43b0) \
+    X(6a8b30) X(7a4ec0) X(837210) X(7dcd20) X(5bb510) X(725b40) X(714bd0) X(740600) X(7a7e10) X(69a030) \
+    X(7f09d0) X(761440) X(6b56b0) X(6a2610) X(55a590) X(69a160) X(6ab7a0) X(726310)
+
+namespace nfsc
+{
+
+#define DECLARE_GUEST(a) void sub_##a##_guest(win32::WinApplication* app, x86::CPU& cpu);
+FRAME_PART_NATIVES(DECLARE_GUEST)
+#undef DECLARE_GUEST
+
+namespace frameparts
+{
+
+namespace
+{
+
+// Display order: MainLoop's, with the calls that have natives elsewhere in their places.
+const uint32_t s_order[] =
+{
+    0x46cec0, 0x6bf290, 0x6b4cb0, 0x88cc37, 0x680510, 0x696b60, 0x7aa4d0, 0x75cf60, 0x75cdf0, 0x761150, 0x561590,
+    0x66b8a0, 0x671b00, 0x66c280, 0x5612c0, 0x75ce00, 0x7aa370, 0x818670, 0x46b3c0, 0x7145b0, 0x732a80, 0x6b43b0,
+    0x6a8b30, 0x7a4ec0, 0x837210, 0x7dcd20, 0x5bb510, 0x521fe0, 0x6b68d0, 0x725b40, 0x714bd0, 0x740600, 0x7a7e10,
+    0x69a030, 0x7f09d0, 0x699230, 0x761440, 0x6b56b0, 0x6a2610, 0x55a590, 0x69a160, 0x6ab7a0, 0x726310,
+};
+const int PartCount = int(sizeof(s_order) / sizeof(s_order[0]));
+
+int s_on = -1;
+x86::reg32 s_game = 0;      // the game thread's thread block
+int s_depth = 0;            // game thread only
+uint32_t s_us[PartCount] = {};
+uint32_t s_calls[PartCount] = {};
+uint32_t s_frames = 0, s_sinceUs = 0;
+
+int slot(uint32_t address)
+{
+    for (int i = 0; i < PartCount; ++i)
+    {
+        if (s_order[i] == address)
+            return i;
+    }
+    return -1;
+}
+
+void line(uint32_t now)
+{
+    if (!s_sinceUs)
+    {
+        s_sinceUs = now;
+        return;
+    }
+    if (now - s_sinceUs < 10000000u)
+        return;
+    const double frames = s_frames ? double(s_frames) : 1.0;
+    const double frameMs = double(now - s_sinceUs) / 1000.0 / frames;
+    char text[1400];
+    int n = snprintf(text, sizeof(text), "frame_parts: %u frames, %.2f ms each; ms per frame (calls):",
+                     unsigned(s_frames), frameMs);
+    double sum = 0.0;
+    for (int i = 0; i < PartCount && n > 0 && n < int(sizeof(text)) - 40; ++i)
+    {
+        const double ms = double(s_us[i]) / 1000.0 / frames;
+        sum += ms;
+        if (ms < 0.05)
+            continue;
+        if (s_calls[i] > s_frames + s_frames / 2)
+            n += snprintf(text + n, sizeof(text) - n, " %x %.2f (%.1f)", unsigned(s_order[i]), ms,
+                          double(s_calls[i]) / frames);
+        else
+            n += snprintf(text + n, sizeof(text) - n, " %x %.2f", unsigned(s_order[i]), ms);
+    }
+    if (n > 0 && n < int(sizeof(text)) - 40)
+        snprintf(text + n, sizeof(text) - n, " | rest %.2f", frameMs - sum);
+    pf::logInfo("%s", text);
+    for (int i = 0; i < PartCount; ++i)
+        s_us[i] = s_calls[i] = 0;
+    s_frames = 0;
+    s_sinceUs = now;
+}
+
+}
+
+bool on()
+{
+    if (s_on < 0)
+        s_on = pf::Config::getBool("frame_parts", false) ? 1 : 0;
+    return s_on == 1;
+}
+
+// The event flush's native: marks the game thread.
+void noteGame(const x86::CPU& cpu)
+{
+    if (!s_game)
+        s_game = cpu.efs;
+}
+
+bool isGame(const x86::CPU& cpu)
+{
+    return s_game && cpu.efs == s_game;
+}
+
+// Game thread: how many of the timed calls it is inside (0: in MainLoop itself, between its calls).
+int depth()
+{
+    return s_depth;
+}
+
+// 0: not the game thread; 2: nested or timing off (depth only); else the start time (odd).
+uint32_t begin(const x86::CPU& cpu)
+{
+    if (!s_game || cpu.efs != s_game)
+        return 0;
+    if (s_depth++ != 0 || !on())
+        return 2;
+    return pf::ticksUsLow() | 1u;
+}
+
+void end(const x86::CPU& cpu, uint32_t address, uint32_t t0)
+{
+    (void)cpu;
+    if (!t0)
+        return;
+    --s_depth;
+    if (t0 == 2)
+        return;
+    const uint32_t now = pf::ticksUsLow();
+    const int i = slot(address);
+    if (i >= 0)
+    {
+        // t0 has its low bit set (begin), so it can be 1 us after the real start: an empty call would wrap.
+        const int32_t us = int32_t(now - t0);
+        s_us[i] += us > 0 ? uint32_t(us) : 0u;
+        ++s_calls[i];
+    }
+    if (address == 0x699230)
+    {
+        ++s_frames;
+        line(now);
+    }
+}
+
+}
+
+namespace display
+{
+// display_thread.cpp (overlap): MainLoop's calls.
+bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 address);
+void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 address);
+}
+
+namespace native
+{
+
+#define DEFINE_NATIVE(a)                                                        \
+    void sub_##a(win32::WinApplication* app, x86::CPU& cpu)                     \
+    {                                                                           \
+        if (display::beforeMainLoopCall(app, cpu, 0x##a))                       \
+            return;                                                             \
+        const uint32_t t0 = frameparts::begin(cpu);                             \
+        sub_##a##_guest(app, cpu);                                              \
+        frameparts::end(cpu, 0x##a, t0);                                        \
+        display::afterMainLoopCall(app, cpu, 0x##a);                            \
+    }
+FRAME_PART_NATIVES(DEFINE_NATIVE)
+#undef DEFINE_NATIVE
+
+}
+
+}

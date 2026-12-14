@@ -14,6 +14,8 @@
 #include <lib/mutex.h>
 #include <lib/timer.h>
 #include <platform/log.h>
+#include <platform/perf.h>
+#include <platform/time.h>
 #include <platform/sync.h>
 #include <psp2/kernel/processmgr.h>
 #include <cstdio>
@@ -129,10 +131,56 @@ LONG InterlockedExchangeAdd(WinApplication* app, x86::CPU& cpu, LONG* Addend, LO
     return old;
 }
 
+// Failed TryEnterCriticalSection calls by section and caller (timing_log: every 10 s). EA's lock 0x8d8640 spins on
+// it with Sleep(1), which the contention lines (blocking waits only) do not show.
+static void tryEnterFailed(const x86::CPU& cpu, LPCRITICAL_SECTION section)
+{
+    struct Entry
+    {
+        x86::reg32 section, caller;
+        uint32_t count;
+    };
+    static pf::LwMutex s_mutex("tryenter_stats");
+    static Entry s_entries[32];
+    static unsigned s_count = 0;
+    static uint32_t s_since = 0;
+    const x86::reg32 guest = x86::reg32(reinterpret_cast<uintptr_t>(section) - uintptr_t(g_guestBase));
+    // The shim's return address (in EA's wrapper or the caller) and the section identify the site.
+    x86::reg32 caller = *reinterpret_cast<const x86::reg32*>(g_guestBase + cpu.esp);
+    // Called from EA's lock 0x8d8640 (after its pushes of ebx, ebp, esi, edi and the argument): its caller instead.
+    if (caller == 0x008d8674 || caller == 0x008d8691)
+        caller = *reinterpret_cast<const x86::reg32*>(g_guestBase + cpu.esp + 24);
+    pf::LwLockGuard guard(s_mutex);
+    unsigned i = 0;
+    while (i < s_count && (s_entries[i].section != guest || s_entries[i].caller != caller))
+        ++i;
+    if (i == s_count && s_count < 32)
+        s_entries[s_count++] = Entry{guest, caller, 0};
+    if (i < s_count)
+        ++s_entries[i].count;
+    const uint32_t now = pf::ticksUsLow();
+    if (!s_since)
+        s_since = now;
+    if (now - s_since < 10000000u)
+        return;
+    s_since = now;
+    char line[900];
+    int n = snprintf(line, sizeof(line), "critsec: failed TryEnter (10 s), section/caller count:");
+    for (unsigned k = 0; k < s_count && n > 0 && n < int(sizeof(line)) - 40; ++k)
+        n += snprintf(line + n, sizeof(line) - n, " %08x/%06x %u", unsigned(s_entries[k].section),
+                      unsigned(s_entries[k].caller), unsigned(s_entries[k].count));
+    pf::logInfo("%s", line);
+    s_count = 0;
+}
+
 BOOL TryEnterCriticalSection(WinApplication* app, x86::CPU& cpu, LPCRITICAL_SECTION lpCriticalSection)
 {
     if (!(*lpCriticalSection)->tryLock())
+    {
+        if (pf::perf::timed())
+            tryEnterFailed(cpu, lpCriticalSection);
         return 0;
+    }
     kernel32::critSecEntered(app, cpu, lpCriticalSection);
     return 1;
 }

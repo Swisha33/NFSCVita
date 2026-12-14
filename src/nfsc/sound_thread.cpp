@@ -66,6 +66,11 @@ SOUND_ALLOCATORS(SOUND_DECLARE)
 void sub_732840_guest(win32::WinApplication* app, x86::CPU& cpu);
 void flushFence();     // flush_offload.cpp
 
+namespace display
+{
+void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 site);
+}
+
 namespace native
 {
 #define SOUND_DECLARE(a) void sub_##a(win32::WinApplication* app, x86::CPU& cpu);
@@ -360,6 +365,49 @@ void retakeAll(win32::WinApplication* app, const x86::CPU& cpu, int depth)
         app->lockContext(cpu);
 }
 
+// Waits for the allocator lock by thread block (display_overlap line): written with the lock held.
+struct AllocWaits
+{
+    reg32 block[8] = {};
+    uint32_t count[8] = {}, us[8] = {};
+};
+AllocWaits s_allocWaits;
+
+void noteAllocWait(const x86::CPU& cpu, uint32_t us)
+{
+    for (int i = 0; i < 8; ++i)
+        if (s_allocWaits.block[i] == cpu.efs || s_allocWaits.block[i] == 0)
+        {
+            s_allocWaits.block[i] = cpu.efs;
+            ++s_allocWaits.count[i];
+            s_allocWaits.us[i] += us;
+            return;
+        }
+}
+
+}
+
+// Text for the display_overlap line: "block count/ms" per waiting thread since the last call.
+int allocWaitText(char* text, int size)
+{
+    if (!s_allocLock)
+        return 0;
+    s_allocLock->lock();
+    const AllocWaits w = s_allocWaits;
+    s_allocWaits = AllocWaits();
+    s_allocLock->unlock();
+    int n = 0;
+    for (int i = 0; i < 8 && w.block[i] && n >= 0 && n < size - 32; ++i)
+        n += snprintf(text + n, size - n, " %08x %u/%.1f", unsigned(w.block[i]), unsigned(w.count[i]),
+                      double(w.us[i]) / 1000.0);
+    return n;
+}
+
+// The guest small-block allocators under one host lock (sound update thread, display overlap).
+void enableAllocLock()
+{
+    if (!s_allocLock)
+        s_allocLock = new pf::LwMutex("guest_alloc", true);
 }
 
 void configure()
@@ -375,7 +423,7 @@ void configure()
     if (s_core < 0 || s_core > 3)
         s_core = 1;
     if (s_stage != StageOff)
-        s_allocLock = new pf::LwMutex("guest_alloc", true);
+        enableAllocLock();
 }
 
 bool onWorker(const x86::CPU& cpu)
@@ -538,10 +586,12 @@ struct AllocGuard
             releaseAll(app, cpu, depth);
             s_allocLock->lock();
             retakeAll(app, cpu, depth);
+            const uint32_t waited = pf::ticksUsLow() - t0;
+            noteAllocWait(cpu, waited);
             if (cpu.efs == s_gameBlock)
             {
                 ++s_stats.allocWaits;
-                s_stats.allocWaitUs += pf::ticksUsLow() - t0;
+                s_stats.allocWaitUs += waited;
             }
         }
         if (s_allocDepth++ == 0)
@@ -579,6 +629,7 @@ void sub_521860(win32::WinApplication* app, x86::CPU& cpu)
     {                                                                                   \
         if (sound::handOver(app, cpu, &native::sub_##a))                                \
             return;                                                                     \
+        display::siteBarrier(app, cpu, 0x##a);                                          \
         sound::barrier(app, cpu, 0x##a);                                                \
         sub_##a##_guest(app, cpu);                                                      \
     }
@@ -594,6 +645,7 @@ void sub_732840(win32::WinApplication* app, x86::CPU& cpu)
 {
     if (sound::handOver(app, cpu, &native::sub_732840))
         return;
+    display::siteBarrier(app, cpu, 0x732840);
     sound::barrier(app, cpu, 0x732840);
     flushFence();
     sub_732840_guest(app, cpu);
@@ -604,6 +656,7 @@ void sub_732840(win32::WinApplication* app, x86::CPU& cpu)
     {                                                                                   \
         if (sound::handOver(app, cpu, &native::sub_##a))                                \
             return;                                                                     \
+        display::siteBarrier(app, cpu, 0x##a);                                          \
         sound::barrier(app, cpu, 0x##a);                                                \
         sound::AllocGuard guard(app, cpu);                                              \
         sub_##a##_guest(app, cpu);                                                      \

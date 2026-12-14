@@ -145,6 +145,81 @@ sndlock_on: the update blocks inside on work the audio thread does under the sam
 update needs it released while the update blocks, as the reference port does; not pursued: moving the update to its
 own thread is the larger and cleaner lever. The setting is removed.
 
+## MainLoop's calls and the window (2026-12-14)
+
+MainLoop 0x6b7930 runs the sim step loop itself (0x6b79c0-0x6b7ae9: 0x75cf60, 0x75cdf0, 0x761150, three event queue
+drains 0x561590, 0x66b8a0, 0x671b00, 0x66c280, the event flush 0x5612c0, 0x75ce00, 0x7aa370, 0x818670), then the view
+and render setup (0x7145b0 at 0x6b7afa, 0x732a80, 0x6b43b0, 0x6a8b30, 0x7a4ec0, 0x837210, 0x7dcd20), FEManager::Update
+0x5bb510, the second event flush, EAXSound::Update 0x521fe0, ServiceResourceLoading 0x6b68d0, the deferred Direct3D
+release pass 0x725b40 (Release of up to three objects), 0x714bd0 (clears 0xab0bf8), 0x740600 (0x7e6410), 0x7a7e10,
+0x69a030, the display call 0x699230 at 0x6b7ba9 (no arguments; skipped while byte 0xa995d4 is set), and the frame
+end 0x761440 / 0x55a590 / 0x69a160 (empty), 0x6b56b0, 0x6a2610 and 0x6ab7a0 (game time), 0x726310 (0x726090:
+Direct3D releases and the frame's render end). After the display call there is almost nothing left, so a window
+that starts there or after the loading service hides nothing: it has to start before the second flush and the sound
+update (~8 ms with its sound lock waits) to pay.
+
+`frame_parts=on` (src/nfsc/frame_parts.cpp; timing natives for every call above, a regeneration) logs each call's
+wall time per frame in MainLoop's order ("frame_parts:" every 10 s, "rest" is MainLoop's own code and anything not
+listed).
+
+Census notes for the window: EAXSound::Update's 0x52aec0 writes the view globals 0xb1d560.. that the display call
+reads (all 60 entries "Rw-then-Dr", 32-byte granules, so possibly a neighbouring field); the second flush shares
+nothing with the display call; the frame-end calls share game time 0xa996e8.. and 0xa62f00.. (written by the game,
+read by the display call for animation).
+
+## Step 4: overlap A (2026-12-14, untested on the device)
+
+`display_thread=overlap` (src/nfsc/display_thread.cpp; display_core default 1, display_priority default 96, below the
+render thread): in a race frame (GameFlowState 0xa99bbc = 6, display not skipped, the game thread holding the
+execution lock once) the display call starts on the display thread right after MainLoop's FEManager::Update
+(`overlap_start=fe`) or after EAXSound::Update (`overlap_start=sound`), and MainLoop's own display call returns at
+once. The display thread runs without the execution lock (its thread block is marked unlocked):
+WinApplication::lockedCall runs the lock-free runtime functions directly (the list in winapp.cpp, extended with the
+display call's formatting, string and window functions from a static crawl of 0x699230's imports,
+work/display_imports.py), Direct3D methods (IDirect3D*, ID3DX*, d3d9 / d3dx9 imports) through a gate without the lock,
+and everything else with the lock. While a call runs, the game thread is marked unlocked too, so its runtime calls
+also pass lockedCall: its first Direct3D call waits for the display call (the barrier).
+
+Barriers (the game thread gives the execution lock up while it waits, unless the call has ended): MainLoop's frame end
+0x726310, the game thread's Direct3D calls, the sound sites of sound_thread.cpp (chunk loads and unloads, stream and
+section unloads, loading callbacks, effect and render connection lifetimes, 0x732840, slot pool changes), the loading
+service with queued callbacks, a display call the game thread makes itself, and FEManager::Update of a frame whose
+started call was not collected. MainLoop's 0x725b40 call beside a running call is skipped and run at the barrier. The
+game's small-block allocators run under one host lock (sound_thread.cpp AllocGuard) while the setting is on.
+
+Mutex ownership (kernel32.cpp): Windows mutexes are owned by guest thread block now, not by thread id; the display
+thread and the sound update worker carry the game thread's id, and a mutex the game thread held would have let them
+in as if recursive. EA's lock 0x8d8640 uses a critical section (host mutex) or such a mutex.
+
+Log: "display_overlap: 10 s, N calls overlapped (M not), display thread X ms per call, window Y ms, game waited Z ms
+per call (max, already done, for Direct3D); waits by site: address count/ms". The display thread's calls that take
+the execution lock are named once each ("perf: unlocked thread's locked call target ... (thread block ...)") with
+timing_log: each is a candidate for the lock-free list or for a fix.
+
+Open risks for the first runs: (1) the gate only sees threads that run unlocked; a guest thread that holds the
+execution lock (job workers 0x88c86e / 0x8d6b40, 0x94c740, 0x9763e0, 0x87150a) and calls Direct3D during the window
+would run beside the display thread (the device shim relies on the execution lock). No evidence either way: the
+sampler only samples the game thread. Symptoms would be d3d9 errors or crashes only with the overlap on. (2) A
+critical section the game thread holds at a barrier while the display thread waits for it deadlocks; the barrier's
+"waits N s at 0x..." line names the site.
+
+## Step 4 result (2026-12-14 evening)
+
+Fixes needed on the device: Device::frame released the execution lock the display thread does not hold (assertion
+in winapp.cpp unlockContext; now only when held); the display thread waited ~22 ms per frame for the lock to call
+GetCursorPos (now lock-free, with ClientToScreen). The sound lock and the allocator lock were ruled out (failed
+TryEnter and allocator wait counters, both small).
+
+The real race frame (frame_parts, ~45-50 ms): 0x5612c0 is where the simulation runs (17-21 ms; 13 ms under
+0x67e3c0 -> 0x672de0 -> 0x767870 -> 0x760d30, which dispatches to the physics, vehicle and AI systems), the display
+call 15-20 ms, EAXSound::Update 4-10 ms (3-7 ms of sound lock waits). Profile work/samples_flushprof.bin.
+
+AI Quick Race, 3D fps: plain build 22.2 without, 23.3 with the overlap (overlap_start=fe; =sound 21.3). PGO build
+(ovpgo2): 23.5 without, 21.8 with; sim_hz=30 25.8, sim_hz=30 with the overlap 25.3. Canyon 27.7 and a 600 s career
+soak 27.1 with both, no crashes. So the overlap stays off: it gains nothing over PGO (the profile was recorded with
+the display call on the game thread; a profile recorded with the overlap on is the next thing to try), and the
+display call (~16 ms on its own thread) stays longer than the window the game thread has beside it.
+
 ## Checks for every step
 
 AI Quick Race, canyon challenge and a 20-minute career soak (docs/MENU-PATHS.md), screenshots compared, 0 errors in

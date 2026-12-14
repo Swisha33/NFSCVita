@@ -140,7 +140,10 @@ inline void storeState(x86::CPU& cpu, LazyFlags& flags, reg32 eax, reg32 ecx, re
     cpu.ebp = ebp;
     cpu.esi = esi;
     cpu.edi = edi;
-    flags.materialize(cpu);
+    // At calls and returns: nothing reads the flags a routine leaves (C code; a callee sets its own before any
+    // conditional jump, and after a call the routine compares again), so the pending compare is dropped instead of
+    // written out (materialize was 6 % of the EA audio thread's samples, run audprof2).
+    flags.kind = LazyFlags::None;
 }
 
 // Logs what the bank code at ip does that is not run and traps.

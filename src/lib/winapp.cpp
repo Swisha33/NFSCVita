@@ -965,7 +965,16 @@ static bool lockFreeName(const char* name)
         "<msvcr71>strcspn", "<msvcr71>_strcmpi", "<msvcr71>_strnicmp", "<msvcr71>tolower", "<msvcr71>toupper",
         "<msvcr71>isdigit", "<msvcr71>isspace", "<msvcr71>isprint", "<msvcr71>atoi", "<msvcr71>wcslen",
         // The host heap has its own lock (heap.cpp).
-        "<msvcr71>malloc", "<msvcr71>calloc", "<msvcr71>free", "<kernel32>IsBadReadPtr",
+        "<msvcr71>malloc", "<msvcr71>calloc", "<msvcr71>free", "<msvcr71>realloc", "<kernel32>IsBadReadPtr",
+        // For the overlapped display call (display_thread.cpp; static crawl of 0x699230's imports, work/
+        // display_imports.py): formatting into guest buffers (host snprintf is per thread: the log uses it from every
+        // thread), pure string functions, window rectangles (resource lookups under the resource lock).
+        "<msvcr71>sprintf", "<msvcr71>_snprintf", "<msvcr71>vsprintf", "<msvcr71>_vsnprintf", "<msvcr71>strcoll",
+        "<msvcr71>strncpy", "<msvcr71>strncat", "<msvcr71>strcspn", "<msvcr71>_CIpow", "<msvcr71>_CIacos",
+        "<kernel32>QueryPerformanceFrequency", "<kernel32>GetCurrentThreadId", "<user32>GetClientRect",
+        "<user32>GetWindowRect", "<user32>ClientToScreen",
+        // The pad's pointer (gamepad lock) in the focus window (resource lock); the display call reads it per frame.
+        "<user32>GetCursorPos",
         // AudioBuffer takes the audio device mutex; the COM object is in guest memory (no shared lookup). The Mac
         // port's free-running mixer calls the same three ~200/s (docs/REFERENCE-CLUES.md).
         "IDirectSoundBuffer::GetCurrentPosition", "IDirectSoundBuffer::Lock", "IDirectSoundBuffer::Unlock",
@@ -998,9 +1007,55 @@ void WinApplication::releaseContext(x86::CPU& cpu)
 // The unlocked threads' shared tables in lockedCall (learnt targets, named targets).
 static pf::LwMutex s_unlockedTables("unlocked_tables");
 
+static bool d3dName(const char* name)
+{
+    return name && (strncmp(name, "IDirect3D", 9) == 0 || strncmp(name, "ID3DX", 5) == 0
+                    || strncmp(name, "<d3d9>", 6) == 0 || strncmp(name, "<d3dx9", 6) == 0);
+}
+
+// The unlocked threads' runtime targets: whether they run without the execution lock and whether they are Direct3D.
+WinApplication::LockFreeEntry WinApplication::classifyTarget(x86::reg32 address)
+{
+    // audprof: the linear search was 2.5 % of the audio thread's time under EA's sound lock (every import
+    // call of its mixing tick): a direct-mapped cache of the entry index first.
+    // Several unlocked threads: entries are appended under s_lockFreeTable and published by the count (release);
+    // readers take the count with acquire and see complete entries below it. The cache is a hint (checked).
+    const unsigned slot = (address ^ (address >> 6)) & 255;
+    unsigned count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
+    unsigned i = m_lockFreeCache[slot];
+    if (i >= count || m_lockFree[i].address != address)
+    {
+        i = 0;
+        while (i < count && m_lockFree[i].address != address)
+            ++i;
+        if (i < count)
+            m_lockFreeCache[slot] = uint16_t(i);
+    }
+    if (i < count)
+        return m_lockFree[i];
+    const char* name = getMethodName(address);
+    const LockFreeEntry entry = {address, pf::Config::getBool("audio_lock_free", true) && lockFreeName(name),
+                                 d3dName(name)};
+    pf::LwLockGuard guard(s_unlockedTables);
+    count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
+    i = 0;
+    while (i < count && m_lockFree[i].address != address)
+        ++i;
+    const bool added = i == count && count < sizeof(m_lockFree) / sizeof(m_lockFree[0]);
+    if (added)
+    {
+        m_lockFree[count] = entry;
+        __atomic_store_n(&m_lockFreeCount, count + 1, __ATOMIC_RELEASE);
+    }
+    if (entry.lockFree && added)
+        pf::logInfo("perf: the unlocked thread calls 0x%08x %s without the lock", unsigned(address), name);
+    return entry;
+}
+
 void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
 {
-    if (!holdsContext(cpu) && m_lockFreeMethod)
+    const bool holds = holdsContext(cpu);
+    if (!holds && m_lockFreeMethod)
     {
         const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
         const MethodPtr method = entry[0].address == address ? entry[0].method
@@ -1011,49 +1066,16 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
             return;
         }
     }
-    if (!holdsContext(cpu))
+    const LockFreeEntry target = classifyTarget(address);
+    if ((target.d3d && m_d3dGate) || (!holds && target.lockFree))
     {
-        bool lockFree = false;
-        // audprof: the linear search was 2.5 % of the audio thread's time under EA's sound lock (every import
-        // call of its mixing tick): a direct-mapped cache of the entry index first.
-        // Several unlocked threads: entries are appended under s_lockFreeTable and published by the count (release);
-        // readers take the count with acquire and see complete entries below it. The cache is a hint (checked).
-        const unsigned slot = (address ^ (address >> 6)) & 63;
-        unsigned count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
-        unsigned i = m_lockFreeCache[slot];
-        if (i >= count || m_lockFree[i].address != address)
+        const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
+        const MethodPtr method = entry[0].address == address ? entry[0].method
+                               : entry[1].address == address ? entry[1].method : findMethod(address);
+        if (target.d3d && m_d3dGate && m_d3dGate(this, cpu, method))
+            return;
+        if (!holds && target.lockFree)
         {
-            i = 0;
-            while (i < count && m_lockFree[i].address != address)
-                ++i;
-            if (i < count)
-                m_lockFreeCache[slot] = uint8_t(i);
-        }
-        if (i < count)
-            lockFree = m_lockFree[i].lockFree;
-        else
-        {
-            lockFree = pf::Config::getBool("audio_lock_free", true) && lockFreeName(getMethodName(address));
-            pf::LwLockGuard guard(s_unlockedTables);
-            count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
-            i = 0;
-            while (i < count && m_lockFree[i].address != address)
-                ++i;
-            const bool added = i == count && count < sizeof(m_lockFree) / sizeof(m_lockFree[0]);
-            if (added)
-            {
-                m_lockFree[count] = {address, lockFree};
-                __atomic_store_n(&m_lockFreeCount, count + 1, __ATOMIC_RELEASE);
-            }
-            if (lockFree && added)
-                pf::logInfo("perf: the unlocked thread calls 0x%08x %s without the lock", unsigned(address),
-                            getMethodName(address));
-        }
-        if (lockFree)
-        {
-            const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
-            const MethodPtr method = entry[0].address == address ? entry[0].method
-                                   : entry[1].address == address ? entry[1].method : findMethod(address);
             method(this, cpu);
             return;
         }

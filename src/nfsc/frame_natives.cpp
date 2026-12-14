@@ -28,6 +28,13 @@
 #include <algorithm>
 #include <cstring>
 
+namespace nfsc { namespace frameparts {
+uint32_t begin(const x86::CPU& cpu);
+void end(const x86::CPU& cpu, uint32_t address, uint32_t t0);
+void noteGame(const x86::CPU& cpu);
+}}
+
+
 namespace nfsc
 {
 
@@ -146,7 +153,9 @@ void sub_72e460(win32::WinApplication* app, x86::CPU& cpu)
     sub_72e460_guest(app, cpu);
 }
 
-void sub_46cec0(win32::WinApplication* app, x86::CPU& cpu)
+void sub_46cec0(win32::WinApplication* app, x86::CPU& cpu);
+
+static void sub_46cec0_timed(win32::WinApplication* app, x86::CPU& cpu)
 {
     static pf::LazyBool s_native_setting;
     const bool s_native = s_native_setting.get("timer_native", true);
@@ -160,6 +169,14 @@ void sub_46cec0(win32::WinApplication* app, x86::CPU& cpu)
     cpu.edx = reg32(uint64_t(result) >> 32);
     cpu.ecx = cl >= 32 && cl < 64 ? ((shift & ~0xffu) | (cl & 0x1f)) : shift;
     cpu.esp += 4;
+}
+
+// frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
+void sub_46cec0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const uint32_t t0 = frameparts::begin(cpu);
+    sub_46cec0_timed(app, cpu);
+    frameparts::end(cpu, 0x46cec0, t0);
 }
 
 }

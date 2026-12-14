@@ -51,6 +51,19 @@ namespace nfsc
 {
 
 void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_725b40_guest(win32::WinApplication* app, x86::CPU& cpu);
+
+namespace frameparts
+{
+bool isGame(const x86::CPU& cpu);
+int depth();
+}
+
+namespace sound
+{
+void enableAllocLock();     // sound_thread.cpp
+int allocWaitText(char* text, int size);
+}
 
 namespace display
 {
@@ -95,6 +108,7 @@ struct DisplayThread
     pf::Semaphore* done = nullptr;
     x86::CPU cpu;
     uint32_t fpscr = 0;                 // in: the game thread's; out: the display thread's at the call's end
+    bool unlocked = false;              // overlap: the thread runs without the execution lock
     int hostThread = 0;
     uint32_t postUs = 0;                        // game thread: when it posted go
     std::atomic<uint32_t> runUs{0}, wakeUs{0}, lockUs{0};
@@ -107,6 +121,7 @@ struct DisplayThread
 
 DisplayThread* s_display = nullptr;
 bool s_on = false;
+bool s_overlapOn = false;   // display_thread=overlap (configure)
 int s_core = 0;
 
 int displayEntry(void* argument)
@@ -129,10 +144,12 @@ int displayEntry(void* argument)
         writeFpscr(d.fpscr);
         const uint32_t t0 = pf::ticksUsLow();
         d.wakeUs.fetch_add(t0 - d.postUs, std::memory_order_relaxed);
-        app.lockContext(d.cpu);
+        if (!d.unlocked)
+            app.lockContext(d.cpu);
         d.lockUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
         sub_699230_guest(&app, d.cpu);
-        app.unlockContext(d.cpu);
+        if (!d.unlocked)
+            app.unlockContext(d.cpu);
         d.runUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
         d.fpscr = readFpscr();
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -160,11 +177,18 @@ DisplayThread* create(win32::WinApplication* app, const x86::CPU& caller)
     // The game thread's guest id: code that checks for the main thread (and critical section owners) sees it.
     app->getMemory<reg32>(fs + teb::ThreadId) = app->getMemory<reg32>(caller.efs + teb::ThreadId);
     app->getMemory<win32::Mutex*>(fs + teb::HostLock) = app->getMemory<win32::Mutex*>(caller.efs + teb::HostLock);
+    if (s_overlapOn)
+    {
+        // Overlap: no execution lock; calls to runtime code go through lockedCall.
+        app->getMemory<win32::Mutex*>(fs + teb::HostLock) = nullptr;
+        app->setUnlocked(fs, true);
+        d->unlocked = true;
+    }
     d->go = new pf::Semaphore("display_go", 0);
     d->done = new pf::Semaphore("display_done", 0);
     const int mask = s_core == 0 ? pf::Thread::Cpu0 : s_core == 1 ? pf::Thread::Cpu1
                    : s_core == 3 ? pf::Thread::Cpu3 : pf::Thread::Cpu2;
-    const int priority = currentHostPriority();
+    const int priority = s_overlapOn ? pf::Config::getInt("display_priority", 96) : currentHostPriority();
     d->thread = new pf::Thread("display", &displayEntry, d, priority, HostStackBytes, mask);
     d->thread->start();
     d->done->wait();
@@ -195,18 +219,307 @@ void statsLine(DisplayThread& d, uint32_t now)
 
 }
 
+void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site);
+
+// ---- Overlap (display_thread=overlap; docs/OVERLAP-PLAN.md step 4) ----
+//
+// In a race frame the display call starts on the display thread right after MainLoop's FEManager::Update 0x5bb510
+// (overlap_start=fe, default) or after EAXSound::Update 0x521fe0 (overlap_start=sound; the sound update writes view
+// globals 0xb1d560.. that the display call reads, census "Rw-then-Dr", 32-byte granules), and runs beside the second
+// event flush, the sound update, the loading service and the frame's end until the barrier. The display thread has
+// no execution lock: its calls to runtime code go through WinApplication::lockedCall (lock-free functions as for the
+// EA audio thread, Direct3D methods through the gate below without the lock, the rest with the lock). MainLoop's
+// display call at 0x6b7ba9 then returns at once.
+// The game thread waits for the call (the barrier) before MainLoop's frame end 0x726310 (0x726090 releases
+// Direct3D objects, Present), before any Direct3D method of its own (the gate), at the sound sites (chunk loads and
+// unloads, section and stream unloads, loading callbacks: sound_thread.cpp SOUND_SITES, 0x732840 and the slot pool
+// changes), at loading callbacks (0x6b68d0) and before a display call it runs itself. MainLoop's deferred Direct3D
+// release pass 0x725b40 (called beside the running call) runs at the barrier instead. The guest small-block
+// allocators run under one host lock (sound_thread.cpp AllocGuard) while the setting is on.
+// Design reference (ideas only, GPL-3, no code taken): refs/NFSCVITA_ndr/src/nfsc/display.cpp, overlap.cpp.
+
+namespace
+{
+
+const reg32 GameFlowState = 0x00a99bbc;     // 6 while racing
+const reg32 SkipDisplay = 0x00a995d4;       // MainLoop skips the frame's display call when set
+
+bool& s_overlap = s_overlapOn;
+int s_start = 0;                            // 0: after 0x5bb510, 1: after 0x521fe0
+reg32 s_gameBlock = 0;
+std::atomic<bool> s_running{false};
+bool s_started = false;                     // game thread: this frame's display call was started early
+bool s_releaseDeferred = false;             // game thread: MainLoop's 0x725b40 call waits for the barrier
+uint32_t s_startUs = 0;
+
+struct OverlapStats
+{
+    uint32_t starts = 0, notStarted = 0, barriers = 0, barrierUs = 0, maxUs = 0, ready = 0, d3d = 0, runUs = 0;
+    uint32_t windowUs = 0, sinceUs = 0;
+    reg32 sites[16] = {};
+    uint32_t siteUs[16] = {}, siteN[16] = {};
+    unsigned siteCount = 0;
+};
+OverlapStats s_ov;
+
+void noteBarrierSite(reg32 site, uint32_t us)
+{
+    unsigned i = 0;
+    while (i < s_ov.siteCount && s_ov.sites[i] != site)
+        ++i;
+    if (i == s_ov.siteCount)
+    {
+        if (s_ov.siteCount == 16)
+            return;
+        s_ov.sites[s_ov.siteCount++] = site;
+    }
+    ++s_ov.siteN[i];
+    s_ov.siteUs[i] += us;
+}
+
+void overlapLine(uint32_t now)
+{
+    if (!s_ov.sinceUs)
+        s_ov.sinceUs = now;
+    if (now - s_ov.sinceUs < 10000000u)
+        return;
+    const double n = s_ov.starts ? double(s_ov.starts) : 1.0;
+    char text[900];
+    int c = snprintf(text, sizeof(text),
+                     "display_overlap: 10 s, %u calls overlapped (%u not), display thread %.2f ms per call, window "
+                     "%.2f ms, game waited %.2f ms per call (max %.1f, %u already done, %u for Direct3D); waits by "
+                     "site:", unsigned(s_ov.starts), unsigned(s_ov.notStarted), double(s_ov.runUs) / 1000.0 / n,
+                     double(s_ov.windowUs) / 1000.0 / n, double(s_ov.barrierUs) / 1000.0 / n,
+                     double(s_ov.maxUs) / 1000.0, unsigned(s_ov.ready), unsigned(s_ov.d3d));
+    for (unsigned i = 0; i < s_ov.siteCount && c > 0 && c < int(sizeof(text)) - 32; ++i)
+        c += snprintf(text + c, sizeof(text) - c, " %06x %u/%.1f", unsigned(s_ov.sites[i]), unsigned(s_ov.siteN[i]),
+                      double(s_ov.siteUs[i]) / 1000.0);
+    if (c > 0 && c < int(sizeof(text)) - 64)
+    {
+        c += snprintf(text + c, sizeof(text) - c, "; allocator lock waits (block count/ms):");
+        if (c > 0 && c < int(sizeof(text)))
+            c += sound::allocWaitText(text + c, int(sizeof(text)) - c);
+    }
+    pf::logInfo("%s", text);
+    s_ov = OverlapStats();
+    s_ov.sinceUs = now;
+}
+
+void releaseAll(win32::WinApplication* app, const x86::CPU& cpu, int& depth)
+{
+    depth = app->holdsContext(cpu) ? app->contextDepth() : 0;
+    for (int i = 0; i < depth; ++i)
+        app->unlockContext(cpu);
+}
+
+void retakeAll(win32::WinApplication* app, const x86::CPU& cpu, int depth)
+{
+    for (int i = 0; i < depth; ++i)
+        app->lockContext(cpu);
+}
+
+// Runs a guest function without arguments from native code on the caller's thread, registers kept.
+void guestCall(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr function)
+{
+    const x86::CPU saved = cpu;
+    cpu.esp -= 4;
+    rc::st32(cpu.esp, 0);
+    function(app, cpu);
+    const bool terminate = cpu.terminate;
+    cpu = saved;
+    cpu.terminate = terminate;
+}
+
+bool onDisplayThread(const x86::CPU& cpu)
+{
+    return s_display && cpu.efs == s_display->blockAt();
+}
+
+// lockedCall's gate for Direct3D methods (winapp.cpp): the display thread calls them without the execution lock
+// (nothing else calls Direct3D while it runs: the game thread waits for the barrier first); true when done.
+bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
+{
+    if (onDisplayThread(cpu) && s_display->unlocked)
+    {
+        method(app, cpu);
+        return true;
+    }
+    if (s_running.load(std::memory_order_acquire) && cpu.efs == s_gameBlock)
+    {
+        ++s_ov.d3d;
+        barrier(app, cpu, 0xd3d);
+    }
+    return false;
+}
+
+}
+
+void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
+{
+    if (!s_running.load(std::memory_order_acquire) || cpu.efs != s_gameBlock)
+        return;
+    DisplayThread& d = *s_display;
+    const uint32_t t0 = pf::ticksUsLow();
+    s_ov.windowUs += t0 - s_startUs;
+    if (d.done->tryWait())
+        ++s_ov.ready;
+    else
+    {
+        int depth;
+        pf::perf::blocking(pf::perf::BlockOther);
+        releaseAll(app, cpu, depth);
+        for (uint32_t slow = 1; !d.done->waitFor(2000000); ++slow)
+            if (slow <= 3)
+                pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
+                            unsigned(slow * 2), unsigned(site));
+        retakeAll(app, cpu, depth);
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    s_running.store(false, std::memory_order_release);
+    app->setUnlocked(cpu.efs, false);
+    if (d.cpu.terminate)
+        cpu.terminate = true;
+    const uint32_t us = pf::ticksUsLow() - t0;
+    ++s_ov.barriers;
+    s_ov.barrierUs += us;
+    if (us > s_ov.maxUs)
+        s_ov.maxUs = us;
+    s_ov.runUs += d.runUs.exchange(0, std::memory_order_relaxed);
+    noteBarrierSite(site, us);
+    if (s_releaseDeferred)
+    {
+        s_releaseDeferred = false;
+        guestCall(app, cpu, &sub_725b40_guest);
+    }
+}
+
+// Game thread, after a call MainLoop made (frame_parts.cpp natives; depth 0): starts the frame's display call.
+void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
+{
+    if (!s_overlap || address != (s_start == 0 ? 0x5bb510u : 0x521fe0u))
+        return;
+    if (s_started || s_running.load(std::memory_order_acquire) || !frameparts::isGame(cpu) || frameparts::depth() != 0)
+        return;
+    if (rc::ld32(GameFlowState) != 6 || rc::ld8(SkipDisplay) != 0 || !app->holdsContext(cpu)
+        || app->contextDepth() != 1 || cpu.terminate)
+    {
+        ++s_ov.notStarted;
+        return;
+    }
+    namespace teb = win32::teb;
+    if (!s_display)
+    {
+        s_display = create(app, cpu);
+        app->setD3dGate(&d3dGate);
+    }
+    DisplayThread& d = *s_display;
+    while (d.done->tryWait())
+    {
+    }
+    const reg32 fs = d.blockAt();
+    memcpy(&app->getMemory<x86::reg8>(fs + teb::TlsSlots), &app->getMemory<x86::reg8>(cpu.efs + teb::TlsSlots),
+           4 * teb::TlsSlotCount);
+    app->getMemory<reg32>(fs + teb::LastError) = app->getMemory<reg32>(cpu.efs + teb::LastError);
+    app->getMemory<reg32>(fs + teb::ExceptionList) = 0xffffffff;
+    d.cpu = cpu;
+    d.cpu.efs = fs;
+    d.cpu.terminate = false;
+    d.cpu.esp = d.stackTop() - 16;
+    rc::st32(d.cpu.esp, 0x006b7bae);    // MainLoop's return address from its display call
+    d.fpscr = readFpscr();
+    s_gameBlock = cpu.efs;
+    // The game thread's calls to runtime code go through lockedCall's gate while the call runs.
+    app->setUnlocked(cpu.efs, true);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    s_running.store(true, std::memory_order_release);
+    s_started = true;
+    s_startUs = d.postUs = pf::ticksUsLow();
+    d.go->post();
+    ++s_ov.starts;
+}
+
+// Game thread, before a call MainLoop makes: true when the call is skipped (done for the caller).
+bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
+{
+    if (!s_overlap || cpu.efs != s_gameBlock || frameparts::depth() != 0)
+        return false;
+    switch (address)
+    {
+    case 0x725b40:
+        if (!s_running.load(std::memory_order_acquire))
+            return false;
+        s_releaseDeferred = true;
+        cpu.esp += 4;
+        return true;
+    case 0x726310:
+        barrier(app, cpu, 0x726310);
+        s_started = false;
+        overlapLine(pf::ticksUsLow());
+        return false;
+    case 0x5bb510:
+        // A started call whose frame did not reach its end (another flow): wait for it.
+        if (s_started)
+        {
+            barrier(app, cpu, 0x5bb510);
+            s_started = false;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+// The sound sites and loading callbacks (sound_thread.cpp, load_trace.cpp): the game thread waits for a running call.
+void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
+{
+    if (!s_overlap)
+        return;
+    if (onDisplayThread(cpu))
+    {
+        static int s_logged = 0;
+        if (s_logged < 20)
+        {
+            ++s_logged;
+            pf::logInfo("display_overlap: the display thread calls site 0x%06x", unsigned(site));
+        }
+        return;
+    }
+    barrier(app, cpu, site);
+}
+
 void configure()
 {
-    s_on = std::string(pf::Config::getString("display_thread", "off")) == "on";
-    s_core = pf::Config::getInt("display_core", 0);
+    const std::string mode = pf::Config::getString("display_thread", "off");
+    s_on = mode == "on";
+    s_overlapOn = mode == "overlap";
+    s_core = pf::Config::getInt("display_core", s_overlapOn ? 1 : 0);
     if (s_core < 0 || s_core > 3)
         s_core = 0;
+    s_start = std::string(pf::Config::getString("overlap_start", "fe")) == "sound" ? 1 : 0;
+    if (s_overlapOn)
+    {
+        sound::enableAllocLock();
+        pf::logInfo("display_overlap: race frames' display calls start after %s on core %d",
+                    s_start == 0 ? "FEManager::Update 0x5bb510" : "EAXSound::Update 0x521fe0", s_core);
+    }
 }
 
 // Game thread: runs the display call on the display thread and waits for it; false when it has to run here (setting
 // off, the execution lock not held exactly once).
 bool call(win32::WinApplication* app, x86::CPU& cpu)
 {
+    if (s_overlapOn)
+    {
+        if (s_started && cpu.efs == s_gameBlock)
+        {
+            // Started early (afterMainLoopCall), running or done: done for the caller (its ret).
+            s_started = false;
+            cpu.esp += 4;
+            return true;
+        }
+        barrier(app, cpu, 0x699230);
+        return false;
+    }
     if (!s_on)
         return false;
     namespace teb = win32::teb;

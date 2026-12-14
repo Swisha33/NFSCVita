@@ -292,6 +292,14 @@ HANDLE CreateFileMappingA(WinApplication* app, x86::CPU& cpu,
     return app->allocateResource(file);
 }
 
+// Mutex ownership: by guest thread block, not thread id. The overlapped display thread (display_thread.cpp) and the
+// sound update worker carry the game thread's id; owned by id, a mutex the game thread holds (EA's locks 0x8d8640 are
+// mutexes) would let them in as if recursive.
+static x86::reg32 mutexOwner(const x86::CPU& cpu)
+{
+    return cpu.efs;
+}
+
 // A mutex handle is a waitable object owned by the guest thread that acquired it (Event of kind Mutex).
 HANDLE CreateMutexA(WinApplication* app, x86::CPU& cpu,
                     LPSECURITY_ATTRIBUTES lpMutexAttributes, BOOL bInitialOwner, LPCSTR lpName)
@@ -303,7 +311,7 @@ HANDLE CreateMutexA(WinApplication* app, x86::CPU& cpu,
     mutex->registerHandle(handle);
     // New, so this never blocks.
     if (bInitialOwner)
-        win32::Event::wait(cpu, &handle, 1, false, 0, threadField(app, cpu, teb::ThreadId));
+        win32::Event::wait(cpu, &handle, 1, false, 0, mutexOwner(cpu));
     return handle;
 }
 // Guest thread id -> entry point, for setting thread_normal.
@@ -1992,7 +2000,7 @@ DWORD WaitForMultipleObjectsEx(WinApplication* app, x86::CPU& cpu,
             return done ? 0 : WAIT_TIMEOUT;
         }
     }
-    const x86::reg32 thread = threadField(app, cpu, teb::ThreadId);
+    const x86::reg32 thread = mutexOwner(cpu);
     // A wait that is satisfied at once keeps the execution lock: no hand-off to another thread.
     DWORD result = DWORD(win32::Event::wait(cpu, lpHandles, nCount, bWaitAll != 0, 0, thread));
     if (result == 0xffffffffu)
@@ -2595,7 +2603,7 @@ HFILE _lopen(WinApplication* app, x86::CPU& cpu, LPCSTR lpPathName, int iReadWri
 BOOL ReleaseMutex(WinApplication* app, x86::CPU& cpu,
                   HANDLE hMutex)
 {
-    return win32::Event::releaseMutex(hMutex, threadField(app, cpu, teb::ThreadId)) ? 1 : 0;
+    return win32::Event::releaseMutex(hMutex, mutexOwner(cpu)) ? 1 : 0;
 }
 
 BOOL ReleaseSemaphore(WinApplication* app, x86::CPU& cpu,

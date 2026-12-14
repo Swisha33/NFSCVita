@@ -1832,6 +1832,21 @@ up to ~4 ms, a large exact port; (3) small natives (79afa0, 7a4ba0, 7a03e0), ~0.
   EAXSound::Update, 0x8CF74B SNDlock) measures the game thread's waits by frame part ("sound_lock:" line with
   timing_log); its audio_update_lock experiment (the SND lock held across the update) hung the game and is gone.
 
+## Performance pass (2026-12-14)
+
+- Guest heap block map without host allocations (heap.cpp BlockMap, 684a778): host malloc/free ~2 ms -> ~0.01 ms
+  per race frame.
+- sim_hz < 60 scales the EngineRacer RPM sync gain 0x00a63884 (684a778); sim_hz=30: AI Quick Race 22.7 vs 19.8 fps.
+  Driving feel test by the user pending.
+- Native XA ADPCM block decode 0x536c40 and its int16 reader 0x537310 (audio_xa.cpp, audio_xa_native): bit for bit
+  the translated bodies (audio_kernel_check: 300 + 50,000 blocks, every sample compared, 0 differences); EA audio
+  thread busy 54 -> 51 %, race fps unchanged (21.4-21.5 vs 21.8): the game thread's sound lock waits stay.
+- Bank code storeState no longer materializes lazy flags (banknative.h; materialize was 6 % of the audio thread).
+- frame_parts=on: per-call timing of MainLoop (docs/OVERLAP-PLAN.md).
+- display_thread=overlap: overlap step 4 (docs/OVERLAP-PLAN.md), with Windows mutexes owned by thread block.
+- Game thread profile (work/samples_prof2.bin): flat; ~8.7 % in system modules (addresses 0xdff8..., 0xe000...:
+  kernel and GXM calls), no single guest function above 1.5 %.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:

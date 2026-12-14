@@ -23,6 +23,16 @@
 #include <atomic>
 #include <cstdio>
 
+namespace nfsc { namespace frameparts {
+uint32_t begin(const x86::CPU& cpu);
+void end(const x86::CPU& cpu, uint32_t address, uint32_t t0);
+void noteGame(const x86::CPU& cpu);
+}
+namespace display {
+void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 address);
+}}
+
+
 namespace nfsc
 {
 
@@ -133,7 +143,9 @@ void sub_8cf74b(win32::WinApplication* app, x86::CPU& cpu)
 }
 
 // EAXSound::Update.
-void sub_521fe0(win32::WinApplication* app, x86::CPU& cpu)
+void sub_521fe0(win32::WinApplication* app, x86::CPU& cpu);
+
+static void sub_521fe0_timed(win32::WinApplication* app, x86::CPU& cpu)
 {
     using namespace sound;
     // A nested update on the worker runs there.
@@ -164,6 +176,15 @@ void sub_521fe0(win32::WinApplication* app, x86::CPU& cpu)
             s.updateMaxUs = now - t0;
         logLine(now);
     }
+}
+
+// frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
+void sub_521fe0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const uint32_t t0 = frameparts::begin(cpu);
+    sub_521fe0_timed(app, cpu);
+    frameparts::end(cpu, 0x521fe0, t0);
+    display::afterMainLoopCall(app, cpu, 0x521fe0);
 }
 
 }}

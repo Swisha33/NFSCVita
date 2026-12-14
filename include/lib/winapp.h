@@ -224,6 +224,10 @@ public:
     // native translations working on the audio thread's own data, like the rest of that thread). It must take the
     // lock itself (takeContext) for anything else.
     void setLockFreeMethod(MethodPtr method) { m_lockFreeMethod = method; }
+    // Direct3D methods (IDirect3D*, ID3DX*, d3d9 / d3dx9 imports) called through lockedCall go to the gate first
+    // (display_thread.cpp overlap): true when it ran the method.
+    using CallGate = bool (*)(WinApplication* app, x86::CPU& cpu, MethodPtr method);
+    void setD3dGate(CallGate gate) { m_d3dGate = gate; }
     // For runtime code on the unlocked thread: takes the execution lock unless the thread holds it; true if taken,
     // then releaseContext gives it back.
     bool takeContext(x86::CPU& cpu);
@@ -269,11 +273,13 @@ private:
 private:
     // The unlocked threads' runtime targets and whether they run without the execution lock (lockFreeName); new
     // entries are added under a lock in winapp.cpp, read without one (an entry is complete before the count grows).
-    struct LockFreeEntry { x86::reg32 address; bool lockFree; };
-    LockFreeEntry                           m_lockFree[128];
+    struct LockFreeEntry { x86::reg32 address; bool lockFree; bool d3d; };
+    LockFreeEntry                           m_lockFree[512];
     unsigned                                m_lockFreeCount = 0;
-    uint8_t                                 m_lockFreeCache[64] = {}; // direct-mapped index into m_lockFree
+    uint16_t                                m_lockFreeCache[256] = {}; // direct-mapped index into m_lockFree
     MethodPtr                               m_lockFreeMethod = nullptr;
+    CallGate                                m_d3dGate = nullptr;
+    LockFreeEntry classifyTarget(x86::reg32 address);
     x86::reg32                              m_textBegin = 0;
     x86::reg32                              m_textEnd = 0;
     MemMap*                                 m_appName;

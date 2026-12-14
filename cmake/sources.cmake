@@ -107,6 +107,9 @@ set(NFSU_WINAPI_SOURCES
 # Port code that works with guest addresses of NFSC.exe (UG1VITA's src/nfsu/ is Underground's).
 set(NFSU_GAME_PORT_SOURCES
   src/nfsc/audio_kernels.cpp
+  src/nfsc/audio_xa.cpp
+  src/nfsc/audio_xas.cpp
+  src/nfsc/frame_parts.cpp
   src/nfsc/audio_thread.cpp
   src/nfsc/bankcode.cpp
   src/nfsc/chunk_unload.cpp

@@ -345,9 +345,13 @@ render::Frame* Device::frame(WinApplication* app, x86::CPU& cpu)
             pf::fatal("d3d9: the queue thread would open a frame (%s)", bridge::runningOpName());
         const bool timed = pf::perf::hitch();
         const uint32_t start = timed ? pf::perf::now() : 0;
-        app->unlockContext(cpu);
+        // The overlapped display thread (display_thread=overlap) records without the execution lock.
+        const bool held = app->holdsContext(cpu);
+        if (held)
+            app->unlockContext(cpu);
         m_frame = gpu().beginFrame(m_params.BackBufferWidth, m_params.BackBufferHeight);
-        app->lockContext(cpu);
+        if (held)
+            app->lockContext(cpu);
         if (timed)
             pf::perf::event(pf::perf::EventSlotWaitUs, pf::perf::now() - start);
         m_sceneOpen = false;

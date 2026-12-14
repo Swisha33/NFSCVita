@@ -141,6 +141,7 @@ player's drift score to that value when the race finalizes it (test only).
 - Fastest: `boot_race=on` skips the front end into free roam (the "free-roam run" of the build test).
 - From the career: `...,FeMainMenu_Sub=cross,FeMainMenu=cross,WorldMapMain=circle,@roam=wait` (`circle` leaves the
   map into free roam).
+- Race restart (quick race): `start`, then `FePauseMain=cross down cross`, then `FeDialog/FePauseMain=down cross` (OK; Cancel is the default) (user 12-13; listed before `@6`, which also matches the pause menu). work/restart_loop.sh.
 - Pause menu in free roam: `start` opens FePauseMain (carousel); `left cross` returns to free roam.
 
 ### My Cars

@@ -36,6 +36,13 @@
 #include <cstdio>
 #include <cstring>
 
+namespace nfsc { namespace frameparts {
+uint32_t begin(const x86::CPU& cpu);
+void end(const x86::CPU& cpu, uint32_t address, uint32_t t0);
+void noteGame(const x86::CPU& cpu);
+}}
+
+
 namespace nfsc
 {
 
@@ -389,7 +396,9 @@ namespace nfsc { namespace native
 {
 
 // Main_DisplayFrame.
-void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
+void sub_699230(win32::WinApplication* app, x86::CPU& cpu);
+
+static void sub_699230_timed(win32::WinApplication* app, x86::CPU& cpu)
 {
 #ifdef NFSC_CENSUS
     census::displayStart(cpu);
@@ -409,8 +418,18 @@ void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
 #endif
 }
 
+// frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
+void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const uint32_t t0 = frameparts::begin(cpu);
+    sub_699230_timed(app, cpu);
+    frameparts::end(cpu, 0x699230, t0);
+}
+
 // The event flush (cdecl: one argument): the frame's sim steps, then the events they posted.
-void sub_5612c0(win32::WinApplication* app, x86::CPU& cpu)
+void sub_5612c0(win32::WinApplication* app, x86::CPU& cpu);
+
+static void sub_5612c0_timed(win32::WinApplication* app, x86::CPU& cpu)
 {
 #ifdef NFSC_CENSUS
     census::flushStart();
@@ -424,6 +443,15 @@ void sub_5612c0(win32::WinApplication* app, x86::CPU& cpu)
     sound::leavePart(previous);
     sound::flushReturned(cpu);
 #endif
+}
+
+// frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
+void sub_5612c0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    frameparts::noteGame(cpu);
+    const uint32_t t0 = frameparts::begin(cpu);
+    sub_5612c0_timed(app, cpu);
+    frameparts::end(cpu, 0x5612c0, t0);
 }
 
 }}

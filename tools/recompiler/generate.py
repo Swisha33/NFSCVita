@@ -52,12 +52,13 @@ LONGJMP_JUMPS = {}                      # jump address -> register holding the g
 NO_RETURN = []
 
 # Guest functions replaced by hand-written native code (namespace nfsc::native); the translated body stays as
-# sub_<address>_guest. EA audio kernels (src/nfsc/audio_kernels.cpp): mix 0x8AD305, scale 0x8AD12E, filter 0x89F363.
+# sub_<address>_guest. EA audio kernels (src/nfsc/audio_kernels.cpp): mix 0x8AD305, scale 0x8AD12E, filter 0x89F363;
+# XA block decode 0x536C40 and its int16 reader 0x537310 (src/nfsc/audio_xa.cpp); XAS decoder 0x8AB884 (audio_xas.cpp).
 # Hot x87 leaves (src/nfsc/native_math.cpp, after NFSUG2_VITA's native _ftol2): _ftol2 0x87EAC0, box transform
 # 0x70F0B0, frustum test 0x71B630, square overlap 0x46FCC0. Widescreen hooks (src/nfsc/widescreen.cpp): projection
 # 0x71B780, FEngHud::SetWideScreenMode 0x5D5280, mirror/PiP quad 0x750B30, FE quad renderer 0x71C770 (movies fill
 # the screen).
-NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
+NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x536C40, 0x537310, 0x8AB884, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
                     0x71B780, 0x5D5280, 0x750B30, 0x6A83A0, 0x71C770, 0x712AC0,
                     0x6997A0, 0x6B68D0, 0x7D7440, 0x7E6E00, 0x7E4B30,  # load_trace.cpp (diagnostic)
                     0x72E460, 0x46CEC0,  # frame_natives.cpp
@@ -79,7 +80,11 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x87EAC0, 0x70F0B0, 0x71B630, 
                     0x6B7BE0, 0x7D9320, 0x7A7060,
                     0x46F470, 0x4770C0, 0x477210, 0x4778B0,
                     0x60BA70, 0x609E80, 0x60A020, 0x60A150, 0x60D520, 0x46F400, 0x46F420, 0x477740, 0x4777A0,
-                    0x477540, 0x4775B0, 0x477860, 0x477B80, 0x477C10, 0x476D70, 0x476B20, 0x477230]  # sound_update.cpp (EAXSound::Update, SNDlock: the game thread's waits)
+                    0x477540, 0x4775B0, 0x477860, 0x477B80, 0x477C10, 0x476D70, 0x476B20, 0x477230,  # sound_update.cpp (EAXSound::Update, SNDlock: the game thread's waits)
+                    0x6BF290, 0x6B4CB0, 0x88CC37, 0x680510, 0x696B60, 0x7AA4D0, 0x75CF60, 0x75CDF0, 0x761150, 0x561590,
+                    0x66B8A0, 0x671B00, 0x66C280, 0x75CE00, 0x7AA370, 0x818670, 0x46B3C0, 0x7145B0, 0x732A80, 0x6B43B0,
+                    0x6A8B30, 0x7A4EC0, 0x837210, 0x7DCD20, 0x5BB510, 0x725B40, 0x714BD0, 0x740600, 0x7A7E10, 0x69A030,
+                    0x7F09D0, 0x761440, 0x6B56B0, 0x6A2610, 0x55A590, 0x69A160, 0x6AB7A0, 0x726310]  # frame_parts.cpp (MainLoop's calls, timing only)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

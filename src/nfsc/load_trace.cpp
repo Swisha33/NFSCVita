@@ -28,6 +28,16 @@
 #include <cstdio>
 #include <initializer_list>
 
+namespace nfsc { namespace frameparts {
+uint32_t begin(const x86::CPU& cpu);
+void end(const x86::CPU& cpu, uint32_t address, uint32_t t0);
+void noteGame(const x86::CPU& cpu);
+}
+namespace display {
+void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 site);
+}}
+
+
 namespace win32
 {
 uint64_t lastFrameUs();     // src/lib/winapp.cpp
@@ -308,14 +318,19 @@ void sub_6997a0(win32::WinApplication* app, x86::CPU& cpu)
     sub_6997a0_guest(app, cpu);
 }
 
-void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
+void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu);
+
+static void sub_6b68d0_timed(win32::WinApplication* app, x86::CPU& cpu)
 {
     // sound_thread.cpp: the worker hands the service to the game thread; queued loading callbacks run after the
     // update (they may load or free what it uses).
     if (sound::handOver(app, cpu, &sub_6b68d0))
         return;
     if (rc::ld32(QueueCount) || rc::ld32(DeferredCount))
+    {
         sound::barrier(app, cpu, 0x6b68d0);
+        display::siteBarrier(app, cpu, 0x6b68d0);
+    }
     // Asynchronous flush jobs of the last frame end first when loading callbacks are queued (they may free what
     // the jobs draw). (This checked for the main loop's return address 0x006b7b6f before; translated calls store no
     // return address on the guest stack, so it never fired: 0 render fences in every log.)
@@ -343,6 +358,14 @@ void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
     if (work && tracing())
         pf::logInfo("load_trace: run depth %d done | queue %u deferred %u flag %u", s_depth,
                     unsigned(rc::ld32(QueueCount)), unsigned(rc::ld32(DeferredCount)), unsigned(rc::ld32(LoaderFlag)));
+}
+
+// frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
+void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const uint32_t t0 = frameparts::begin(cpu);
+    sub_6b68d0_timed(app, cpu);
+    frameparts::end(cpu, 0x6b68d0, t0);
 }
 
 void sub_7d7440(win32::WinApplication* app, x86::CPU& cpu)
