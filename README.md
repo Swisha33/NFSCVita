@@ -186,10 +186,10 @@ In the front end and in menus or maps opened while playing (never while driving)
 | Finger at the screen's edge (or right stick against it) | Scroll the world map that way |
 | L / R | Zoom the world map |
 
-Text fields (profile name and others) open the Vita's keyboard by themselves; the typed text goes into the game.
-Select + Triangle opens the keyboard by hand. With `text_entry=console` they open the game's own on-screen keyboard
-from the console versions instead: D-pad or left stick to move, Cross types, Circle deletes (on an empty field it
-cancels), Start accepts.
+Text fields (profile name and others) open the game's own on-screen keyboard from the console versions: D-pad or
+left stick to move, Cross types, Circle deletes (on an empty field it cancels), Start accepts. With
+`text_entry=vita` they open the Vita's keyboard instead; the typed text goes into the game. Select + Triangle opens
+the keyboard by hand.
 
 ## Settings
 
@@ -222,7 +222,7 @@ in its Options menu and are kept between starts.
 | `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |
 | `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
 | `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |
-| `text_entry` | `vita` (default), `console` | Text fields open the Vita's keyboard, or the game's own on-screen keyboard from the console versions |
+| `text_entry` | `console` (default), `vita` | Text fields open the game's own on-screen keyboard from the console versions, or the Vita's keyboard |
 | `button_layout` | `settings` (default), `game` | Buttons from the `btn_*` settings, or from the game's Controls screen |
 | `btn_cross`, `btn_circle`, `btn_square`, `btn_triangle`, `btn_l`, `btn_r`, `btn_select`, `btn_start`, `btn_up`, `btn_down`, `btn_left`, `btn_right` | `none`, `gas`, `brake`, `steer_left`, `steer_right`, `handbrake`, `speedbreaker`, `nitrous`, `shift_down`, `shift_up`, `reset_car`, `crew`, `engage_event`, `camera`, `look_back`, `pause` (defaults: the Driving table above) | What each button does while driving (Select only taps) |
 | `btn_..._menu` (same buttons) | `none`, `move_left`, `move_right`, `move_up`, `move_down`, `accept`, `back`, `start`, `menu_l`, `menu_r`, `select`, `l2_r2`, `l3_r3`, `square`, `triangle` (defaults: the Menus table above) | What each button does in menus |

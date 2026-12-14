@@ -89,7 +89,7 @@ const Setting s_table[] =
     INT("right_stick_outer", Controls, 94, 51, 100, 1, "Right stick: from this deflection in percent on it counts as full.", 0),
     INT("stick_curve", Controls, 60, 0, 100, 5, "Stick response: 100 is linear, lower is finer near the centre.", 0),
     ENUM("button_prompts", Controls, 0, "console|pc", "Button prompts in the menus: console shows the console versions' prompts with PlayStation buttons when GLOBAL/XtendedInputButtons.tpk is there (the README's button icons; without it the PC's keys stay); pc keeps the PC's keys.", 0),
-    ENUM("text_entry", Controls, 0, "vita|console", "Typing names (profile, ghost): vita opens the Vita's keyboard; console the game's own on-screen keyboard from the console versions (d-pad or stick to move, Cross types, Circle deletes or, on an empty field, cancels, Start accepts).", 0),
+    ENUM("text_entry", Controls, 1, "vita|console", "Typing names (profile, ghost): vita opens the Vita's keyboard; console the game's own on-screen keyboard from the console versions (d-pad or stick to move, Cross types, Circle deletes or, on an empty field, cancels, Start accepts).", 0),
     BOOL("front_touch", Controls, 1, "Front touch screen inputs; off ignores it (the zones below).", 0),
     BOOL("rear_touch", Controls, 1, "Rear touch panel inputs; off ignores it (the zones below).", 0),
     INT("front_touch_dead_border", Controls, 5, 0, 40, 1, "Touch screen: a border this wide (percent of the screen) along its edges presses no touch zone, for fingers resting there. The menu cursor still reaches the edges.", 0),

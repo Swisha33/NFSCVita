@@ -1093,7 +1093,7 @@ void feLogPresent(win32::WinApplication* app)
     }
 }
 
-// Setting text_entry (default vita): console opens the console builds' on-screen keyboard (Keyboard.fng, in
+// Setting text_entry (default console since 2026-12-14; vita: the Vita keyboard): console opens the console builds' on-screen keyboard (Keyboard.fng, in
 // FRONTB2.BUN; dead code on the PC) where the Vita keyboard opened. 00849dc0 (never called on the PC: not translated,
 // so its stores are done here) keeps its arguments in 0xbbab44..58 and sets 0xbbab5c; the screen's constructor
 // 0085dd60 (factory 0xa5e448 "Keyboard.fng") makes a new edit object in the manager 0xa604b8 through 005c51b0 with
@@ -1110,7 +1110,7 @@ bool s_consoleKeyboard = false;       // the keyboard was pushed for the current
 
 bool consoleTextEntry()
 {
-    static const bool s_console = std::string(pf::Config::getString("text_entry", "vita")) == "console";
+    static const bool s_console = std::string(pf::Config::getString("text_entry", "console")) == "console";
     return s_console;
 }
 
