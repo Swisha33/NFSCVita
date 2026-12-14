@@ -4,6 +4,7 @@
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
+#include <cstddef>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -25,12 +26,110 @@ struct Block
     int         sizeClass;  // -1 for a large block
 };
 
+// Live blocks by address: open addressing with linear probing and backward-shift deletion, so a guest malloc or
+// free costs no host allocation (the node-based std::unordered_map spent ~1.6 ms per race frame in the host free of
+// its nodes, run prof1214: thousands of guest allocations and frees per frame, ~4,000 live blocks).
+class BlockMap
+{
+public:
+    BlockMap() { rehash(16384); }
+
+    template <typename F> void forEach(F f) const
+    {
+        for (const Slot& slot : m_slots)
+            if (slot.key)
+                f(slot.key, slot.block);
+    }
+
+    size_t size() const { return m_count; }
+
+    Block* find(x86::reg32 key)
+    {
+        for (size_t i = home(key);; i = (i + 1) & m_mask)
+        {
+            Slot& slot = m_slots[i];
+            if (slot.key == key)
+                return &slot.block;
+            if (!slot.key)
+                return nullptr;
+        }
+    }
+
+    void insert(x86::reg32 key, const Block& block)
+    {
+        if ((m_count + 1) * 2 > m_slots.size())
+            rehash(m_slots.size() * 2);
+        for (size_t i = home(key);; i = (i + 1) & m_mask)
+        {
+            Slot& slot = m_slots[i];
+            if (slot.key == key || !slot.key)
+            {
+                if (!slot.key)
+                    ++m_count;
+                slot.key = key;
+                slot.block = block;
+                return;
+            }
+        }
+    }
+
+    // Erases the entry that find returned (a pointer into the table).
+    void erase(Block* found)
+    {
+        size_t hole = size_t(reinterpret_cast<Slot*>(reinterpret_cast<char*>(found) - offsetof(Slot, block)) -
+                             m_slots.data());
+        m_slots[hole].key = 0;
+        --m_count;
+        // Moves later entries of the run back into the hole when their home position allows it.
+        for (size_t i = (hole + 1) & m_mask; m_slots[i].key; i = (i + 1) & m_mask)
+        {
+            const size_t want = home(m_slots[i].key);
+            // The entry may move to the hole when the hole lies cyclically in [want, i).
+            if (((i - want) & m_mask) >= ((i - hole) & m_mask))
+            {
+                m_slots[hole] = m_slots[i];
+                m_slots[i].key = 0;
+                hole = i;
+            }
+        }
+    }
+
+private:
+    struct Slot
+    {
+        x86::reg32  key = 0;    // block address; 0 = empty (no block lives at guest address 0)
+        Block       block{};
+    };
+
+    size_t home(x86::reg32 key) const { return size_t(((key >> 4) * 0x9e3779b1u) >> m_shift) & m_mask; }
+
+    void rehash(size_t capacity)
+    {
+        std::vector<Slot> old;
+        old.swap(m_slots);
+        m_slots.assign(capacity, Slot());
+        m_mask = capacity - 1;
+        m_shift = 32;
+        for (size_t c = capacity; c > 1; c >>= 1)
+            --m_shift;
+        m_count = 0;
+        for (const Slot& slot : old)
+            if (slot.key)
+                insert(slot.key, slot.block);
+    }
+
+    std::vector<Slot>   m_slots;
+    size_t              m_mask = 0;
+    unsigned            m_shift = 0;
+    size_t              m_count = 0;
+};
+
 struct State
 {
     pf::LwMutex                                 mutex{"heap", true};    // recursive for the report
     std::vector<x86::reg32>                     classSizes;     // ascending
     std::vector<std::vector<x86::reg32>>        freeLists;      // per class
-    std::unordered_map<x86::reg32, Block>       blocks;         // live blocks by address
+    BlockMap                                    blocks;         // live blocks by address
     std::unordered_map<x86::reg32, MemMap*>     large;
     std::vector<MemMap*>                        chunks;
     x86::reg32                                  chunkNext = 0;  // next free byte of the last chunk
@@ -178,7 +277,7 @@ x86::reg32 allocate(x86::reg32 size, bool zero)
             }
             s.large[address] = block;
         }
-        s.blocks[address] = Block{size, sizeClass};
+        s.blocks.insert(address, Block{size, sizeClass});
         s.used += size;
     }
     if (zero)
@@ -192,21 +291,21 @@ bool release(x86::reg32 address)
     MemMap* large = nullptr;
     {
         pf::LwLockGuard guard(s.mutex);
-        const auto it = s.blocks.find(address);
-        if (it == s.blocks.end())
+        Block* const it = s.blocks.find(address);
+        if (!it)
             return false;
-        s.used -= it->second.size;
-        if (it->second.sizeClass >= 0)
+        s.used -= it->size;
+        if (it->sizeClass >= 0)
         {
-            s.freeLists[it->second.sizeClass].push_back(address);
+            s.freeLists[it->sizeClass].push_back(address);
         }
         else
         {
             const auto block = s.large.find(address);
             large = block->second;
             s.large.erase(block);
-            if (it->second.size >= 8 * 1024 * 1024)
-                pf::logInfo("heap: large block of %u bytes at 0x%08x released", unsigned(it->second.size), unsigned(address));
+            if (it->size >= 8 * 1024 * 1024)
+                pf::logInfo("heap: large block of %u bytes at 0x%08x released", unsigned(it->size), unsigned(address));
         }
         s.blocks.erase(it);
     }
@@ -218,8 +317,8 @@ x86::reg32 size(x86::reg32 address)
 {
     State& s = state();
     pf::LwLockGuard guard(s.mutex);
-    const auto it = s.blocks.find(address);
-    return it == s.blocks.end() ? 0xffffffff : it->second.size;
+    const Block* const it = s.blocks.find(address);
+    return it ? it->size : 0xffffffff;
 }
 
 x86::reg32 used()

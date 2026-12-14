@@ -1770,6 +1770,11 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
     if (dwMilliseconds != Infinite)
         dwMilliseconds = winmm::pacedSleep(app, cpu, dwMilliseconds);
     pf::perf::blocking(pf::perf::BlockSleep);
+    // Setting sleep_log=on (diagnostics): the game thread's Sleep calls by requested time, every 10 s.
+    static const bool s_sleepLog = pf::Config::getBool("sleep_log", false);
+    const bool logged = s_sleepLog && pf::perf::gameHolder(scheduler::holder(
+                            app->getMemory<ThreadControl*>(cpu.efs + teb::HostControl)));
+    const uint32_t sleepStart = logged ? pf::ticksUsLow() : 0;
     const bool held = app->holdsContext(cpu);
     if (held)
         app->unlockContext(cpu);
@@ -1790,6 +1795,25 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
     if (held)
         app->lockContext(cpu);
     winmm::pacedWoke(app, cpu);
+    if (logged)
+    {
+        static uint32_t s_count[4], s_us[4], s_since;
+        const uint32_t now = pf::ticksUsLow();
+        const int b = dwMilliseconds == 0 ? 0 : dwMilliseconds == 1 ? 1 : dwMilliseconds <= 10 ? 2 : 3;
+        ++s_count[b];
+        s_us[b] += now - sleepStart;
+        if (!s_since)
+            s_since = now;
+        if (now - s_since >= 10000000u)
+        {
+            pf::logInfo("sleep_log: game thread Sleep in 10 s by request (count / ms slept): 0: %u/%.0f  1: %u/%.0f  "
+                        "2-10: %u/%.0f  >10: %u/%.0f", s_count[0], s_us[0] / 1000.0, s_count[1], s_us[1] / 1000.0,
+                        s_count[2], s_us[2] / 1000.0, s_count[3], s_us[3] / 1000.0);
+            memset(s_count, 0, sizeof(s_count));
+            memset(s_us, 0, sizeof(s_us));
+            s_since = now;
+        }
+    }
     return 0;
 }
 

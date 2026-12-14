@@ -804,6 +804,24 @@ void simRatePresent(win32::WinApplication* app)
     // PATCHES), the site run 328's slow jumps came from. The remaining 1/60 immediates FusionFix's SimRate also
     // changes are not needed: 00764a3f (constructor; 0076ad67 stores the step time every step) and the debug modes
     // 006b79df / fast forward ([0xa995d6]).
+    // The engine's clutch / engaged RPM sync (EngineRacer, gain [0x00a63884] = 20.0, read only at 00700367 and
+    // 00700594) pulls the RPM towards the wheels' by gain * step / engine inertia each step: at 30 Hz that factor
+    // passes 1 on light-flywheel cars and the RPM overshoots every step (the user's odd throttle at 30 Hz, run of
+    // 2026-12-09; site found in a fork's change list, own implementation). The gain is set so that one long step
+    // pulls as far as the 60 Hz steps it replaces would (1 - (1 - f)^n) for an engine of inertia sim_sync_inertia_pct / 100.
+    if (s_hz < 60)
+    {
+        const double inertia = pf::Config::getInt("sim_sync_inertia_pct", 50) / 100.0;
+        const double f60 = 20.0 / 60.0 / inertia;
+        const double steps = 60.0 / s_hz;
+        double gain = 20.0;
+        if (f60 < 1.0)
+            gain = (1.0 - std::pow(1.0 - f60, steps)) * inertia * s_hz;
+        app->getMemory<float>(0x00a63884) = float(gain);
+        pf::logInfo("sim_hz: simulation steps at %d Hz (game: 60), engine RPM sync gain %.2f (game: 20.00)", s_hz,
+                    gain);
+        return;
+    }
     pf::logInfo("sim_hz: simulation steps at %d Hz (game: 60)", s_hz);
 }
 
