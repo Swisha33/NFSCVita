@@ -52,13 +52,14 @@ LONGJMP_JUMPS = {}                      # jump address -> register holding the g
 NO_RETURN = []
 
 # Guest functions replaced by hand-written native code (namespace nfsc::native); the translated body stays as
-# sub_<address>_guest. EA audio kernels (src/nfsc/audio_kernels.cpp): mix 0x8AD305, scale 0x8AD12E, filter 0x89F363;
+# sub_<address>_guest. EA audio kernels (src/nfsc/audio_kernels.cpp): mix 0x8AD305, scale 0x8AD12E, filter 0x89F363,
+# flush filter 0x89F4F6, int16 to float 0x8AA340, ramp mix 0x8B6844;
 # XA block decode 0x536C40 and its int16 reader 0x537310 (src/nfsc/audio_xa.cpp); XAS decoder 0x8AB884 (audio_xas.cpp).
 # Hot x87 leaves (src/nfsc/native_math.cpp, after NFSUG2_VITA's native _ftol2): _ftol2 0x87EAC0, box transform
 # 0x70F0B0, frustum test 0x71B630, square overlap 0x46FCC0. Widescreen hooks (src/nfsc/widescreen.cpp): projection
 # 0x71B780, FEngHud::SetWideScreenMode 0x5D5280, mirror/PiP quad 0x750B30, FE quad renderer 0x71C770 (movies fill
 # the screen).
-NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x536C40, 0x537310, 0x8AB884, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
+NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x89F4F6, 0x8AA340, 0x8B6844, 0x536C40, 0x537310, 0x8AB884, 0x87EAC0, 0x70F0B0, 0x71B630, 0x46FCC0, 0x79F9C0,
                     0x71B780, 0x5D5280, 0x750B30, 0x6A83A0, 0x71C770, 0x712AC0,
                     0x6997A0, 0x6B68D0, 0x7D7440, 0x7E6E00, 0x7E4B30,  # load_trace.cpp (diagnostic)
                     0x72E460, 0x46CEC0,  # frame_natives.cpp
