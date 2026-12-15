@@ -781,14 +781,14 @@ void poolFillPresent(win32::WinApplication* app)
     }
 }
 
-// Setting sim_hz (default 60 = the game): the rate of the fixed simulation steps. The sim service 00761150 runs
+// Setting sim_hz (default 30 since 2026-12-15, user drive test; 60 = the game): the rate of the fixed simulation steps. The sim service 00761150 runs
 // floor(acc * [0x9ec0a8]) steps of [0x9ebb6c] seconds (max 8), and 0076ad60 makes each step's time from
 // [0x9ebb6c]; nothing else reads either constant. At ~19 fps a 60 Hz sim runs ~3 steps per drawn frame (~3.6 ms
 // each). Run 326 (30 Hz via debug_poke): 21.0 fps vs 18.1-19.5, normal game speed (user).
 void simRatePresent(win32::WinApplication* app)
 {
     static pf::LazyInt s_hz_setting;
-    const int s_hz = s_hz_setting.get("sim_hz", 60);
+    const int s_hz = s_hz_setting.get("sim_hz", 30);
     static bool s_done = false;
     if (s_done)
         return;

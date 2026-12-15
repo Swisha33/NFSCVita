@@ -1942,6 +1942,17 @@ void applyFamily(FxEffect& fx, Device& device)
         fx.floatsOf("cvSpecularRange", spec + 4, 4);
         fx.floatsOf("cmLocalDirectionMatrix", spec + 8, 12);
         fx.floatsOf("cmLocalColourMatrix", spec + 20, 12);
+        // car_t2p0_ps reads both matrices as constant registers: light i's direction is register c0+i, its colour
+        // (c3.i, c4.i, c5.i). Registers hold a matrix's columns (column_major), so direction i is column i and
+        // colour i is row i of the stored rows. ccar_v takes direction i = uSpec[2 + i] and colour i = column i of
+        // uSpec[5..7]: transpose both 3x3 blocks (untransposed, the lights pointed wrong and with the wrong colours:
+        // a yellow glare on the roof and boot on Medium, user 2026-12-15, runs y_norefl / y_sdvita).
+        static pf::LazyBool transpose_setting;
+        if (transpose_setting.get("car_light_transpose", true))
+            for (int base : { 8, 20 })
+                for (int r = 0; r < 3; ++r)
+                    for (int c = r + 1; c < 3; ++c)
+                        std::swap(spec[base + r * 4 + c], spec[base + c * 4 + r]);
         spec[32] = float(kind);
         spec[33] = kind == 1 ? 0.15f : kind == 2 ? 0.0f : -1.0f;
         spec[34] = kind == 1 ? 1.0f : 0.0f;

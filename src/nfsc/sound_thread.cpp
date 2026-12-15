@@ -3,7 +3,7 @@
 //
 // In a race frame the update costs the game thread 4-15 ms, 2-11 ms of it waiting for EA's sound lock, which the EA
 // audio thread holds ~6.5 ms of each 10.67 ms mixing tick (runs sndlock_off, 2026-12-13). Core 1 has 29-51 ms free per
-// frame (core_probe). Setting sound_thread (default off) moves MainLoop's update (the call at 0x6b7b65, right after the
+// frame (core_probe). Setting sound_thread (default off; runs sp_* 2026-12-15, AI race, 5 rounds: next_flush with sound_priority=64 24.6 vs 24.3 fps, noise) moves MainLoop's update (the call at 0x6b7b65, right after the
 // frame's second event flush) to a worker on core sound_core (default 1), without the execution lock; the game thread
 // waits for it at a later point of the frame (the barrier):
 //   inorder        at once (tests the thread, the unlocked calls and the hand-overs; no overlap)
@@ -24,6 +24,7 @@
 // The worker's thread block carries the game thread's guest thread id (code that checks for the main thread sees it;
 // critical sections are host mutexes and do not care), a copy of its TLS slots and last error.
 
+#include <algorithm>
 #include <lib/memmap.h>
 #include <lib/scheduler.h>
 #include <lib/teb.h>
@@ -277,7 +278,7 @@ Worker* create(win32::WinApplication* app, const x86::CPU& caller)
     w->handBack = new pf::Semaphore("sound_hand_back", 0);
     const int mask = s_core == 0 ? pf::Thread::Cpu0 : s_core == 2 ? pf::Thread::Cpu2
                    : s_core == 3 ? pf::Thread::Cpu3 : pf::Thread::Cpu1;
-    const int priority = currentHostPriority();
+    const int priority = std::min(191, std::max(64, pf::Config::getInt("sound_priority", currentHostPriority())));
     w->thread = new pf::Thread("sound_update", &workerEntry, w, priority, HostStackBytes, mask);
     w->thread->start();
     w->toGame->wait();

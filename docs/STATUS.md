@@ -1847,6 +1847,23 @@ up to ~4 ms, a large exact port; (3) small natives (79afa0, 7a4ba0, 7a03e0), ~0.
 - Game thread profile (work/samples_prof2.bin): flat; ~8.7 % in system modules (addresses 0xdff8..., 0xe000...:
   kernel and GXM calls), no single guest function above 1.5 %.
 
+## Opponents, Medium, car highlights (2026-12-15)
+
+- sim_hz default 30 (user's drive test: "feels right").
+- Medium car glare (user: yellow on the rear left): Medium/High draw the car body with IDI_CAR_FX technique 2 (three
+  highlights). Runs y_low / y_norefl (car_reflections=off) / y_sdvita (shader_detail=vita): only detail 2 shows it,
+  not the cube. car_t2p0_ps (work/sm_dis.py) takes direction i = register c0+i (a column of the stored matrix) and
+  colour i = (c3.i, c4.i, c5.i) (a row); ccar_v had both the other way round. d3dx9_fx.cpp transposes both 3x3 blocks
+  (setting car_light_transpose, default on). Run y_fix: no glare.
+- AI Quick Race at Medium (opp_med, sampler): the GPU is busy all frame (gpu 60-67 ms vs 47 ms frames); Low (opp_low)
+  23.2 fps, CPU-bound. EAXSound::Update waits 4-17 ms per frame for EA's SND lock with 7 opponents (their skid bank
+  routines in the mixer tick). Sim per step ~6.5 ms with opponents (spread over the physics, no hot spot).
+- sound_thread A/B (AI Quick Race, Low, 240 s, runs st_* / sp_*): in races the worker runs, but at the game's
+  priority on core 1 the render thread starves it (game waits ~20 ms at the next flush). Core 2 (beside the EA
+  mixer): 19 fps. Core 1, new setting sound_priority=64: 24.8 25.1 25.6 22.9 24.4 vs off 24.1 23.8 24.2 25.0 24.2:
+  noise. Priority 40 is illegal on the Vita (0x80028023 = illegal priority, fatal at the first race; those runs'
+  "26 fps" were menu windows). sound_priority is now clamped to 64-191. sound_thread stays off.
+
 ## Ideas from NFSUG2_VITA (danos-x5, v0.8.1, released 2026-11-16; MIT; read-only copy in refs/NFSUG2_VITA)
 Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fps. Same runtime layout as ours
 (src/lib, src/platform), so its pieces port with little change. Worth taking, in order of use to us now:
