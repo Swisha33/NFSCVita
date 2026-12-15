@@ -12,6 +12,7 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/time.h>
+#include <platform/perf.h>
 #include <recomp.h>
 #include <x86.h>
 
@@ -53,6 +54,52 @@ int s_depth = 0;            // game thread only
 uint32_t s_us[PartCount] = {};
 uint32_t s_calls[PartCount] = {};
 uint32_t s_frames = 0, s_sinceUs = 0;
+// Hitches (setting hitch_ms, default 70; 0 off): a frame (display call to display call) longer than that logs its
+// largest parts ("hitch:" lines, at most 20 per 10 s), to find the 80-1000 ms frames of AI races (runs sr_*).
+uint32_t s_frameUs[PartCount] = {};
+uint32_t s_lastFrameEnd = 0, s_hitchLogs = 0, s_hitchSince = 0;
+
+void hitchCheck(uint32_t now)
+{
+    static int s_limitMs = -1;
+    if (s_limitMs < 0)
+        s_limitMs = pf::Config::getInt("hitch_ms", 70);
+    const uint32_t frameUs = s_lastFrameEnd ? now - s_lastFrameEnd : 0;
+    s_lastFrameEnd = now;
+    if (now - s_hitchSince >= 10000000u)
+    {
+        s_hitchSince = now;
+        s_hitchLogs = 0;
+    }
+    if (s_limitMs > 0 && frameUs >= uint32_t(s_limitMs) * 1000u && frameUs < 5000000u && s_hitchLogs < 20)
+    {
+        ++s_hitchLogs;
+        int top[4] = { -1, -1, -1, -1 };
+        uint32_t listed = 0;
+        for (int i = 0; i < PartCount; ++i)
+        {
+            listed += s_frameUs[i];
+            for (int k = 0; k < 4; ++k)
+                if (top[k] < 0 || s_frameUs[i] > s_frameUs[top[k]])
+                {
+                    for (int m = 3; m > k; --m)
+                        top[m] = top[m - 1];
+                    top[k] = i;
+                    break;
+                }
+        }
+        char text[300];
+        int n = snprintf(text, sizeof(text), "hitch: frame %.1f ms:", frameUs / 1000.0);
+        for (int k = 0; k < 4 && top[k] >= 0 && n > 0 && n < int(sizeof(text)) - 30; ++k)
+            n += snprintf(text + n, sizeof(text) - n, " %x %.1f", unsigned(s_order[top[k]]), s_frameUs[top[k]] / 1000.0);
+        if (n > 0 && n < int(sizeof(text)) - 30)
+            snprintf(text + n, sizeof(text) - n, " | outside the calls %.1f",
+                     frameUs > listed ? (frameUs - listed) / 1000.0 : 0.0);
+        pf::logInfo("%s", text);
+    }
+    for (int i = 0; i < PartCount; ++i)
+        s_frameUs[i] = 0;
+}
 
 int slot(uint32_t address)
 {
@@ -152,11 +199,13 @@ void end(const x86::CPU& cpu, uint32_t address, uint32_t t0)
         // t0 has its low bit set (begin), so it can be 1 us after the real start: an empty call would wrap.
         const int32_t us = int32_t(now - t0);
         s_us[i] += us > 0 ? uint32_t(us) : 0u;
+        s_frameUs[i] += us > 0 ? uint32_t(us) : 0u;
         ++s_calls[i];
     }
     if (address == 0x699230)
     {
         ++s_frames;
+        hitchCheck(now);
         line(now);
     }
 }
@@ -173,13 +222,62 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 add
 namespace native
 {
 
+// Sim step rounding (setting sim_round, default off: runs sr_* 2026-12-15, frames already run 1 or 2 steps, 0-step
+// frames are rare; no fps or smoothness change). The sim service 0x761150 adds the frame time to its accumulator
+// [0xb4d7ec], runs no step while it is below one step [0x9ebb6c], else trunc(acc * rate [0x9ec0a8]) steps (at least 1,
+// at most 8, then acc = 0), carries the rest and clamps it at 0. Frames a little shorter than a step thus ran no sim at
+// all and the next one two steps: race frames alternated ~31 ms (0 steps, the picture repeats the world) and ~67 ms
+// (2 steps), runs opp_med / opp_low 2026-12-15. A bias of half a step kept in the accumulator turns the truncation
+// into rounding: one step per frame near the step rate, the rest carried in [-0.5, 0.5) step, the same game time on
+// average. The game writes exactly 0 when it resets the accumulator; the bias goes back on then.
+// timing_log: "sim_steps:" frames by steps run, every 10 s.
+namespace
+{
+const x86::reg32 SimAccumulator = 0x00b4d7ec, SimStep = 0x009ebb6c, SimEnabled = 0x00b4cfe0;
+uint32_t s_stepFrames[4] = {};
+uint32_t s_stepsSince = 0;
+
+void simServiceRounded(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static int s_round = -1;
+    if (s_round < 0)
+        s_round = pf::Config::getBool("sim_round", false) ? 1 : 0;
+    const float step = rc::ldf32(SimStep);
+    const bool on = rc::ld32(SimEnabled) != 0 && step > 0.0f;
+    if (s_round && on && rc::ldf32(SimAccumulator) == 0.0f)
+        rc::store<float>(SimAccumulator, 0.5f * step);
+    const float before = rc::ldf32(SimAccumulator) + rc::ldf32(cpu.esp + 4);
+    sub_761150_guest(app, cpu);
+    if (!on)
+        return;
+    const float after = rc::ldf32(SimAccumulator);
+    int steps = int((before - after) / step + 0.5f);
+    if (steps < 0)
+        steps = 0;
+    ++s_stepFrames[steps > 3 ? 3 : steps];
+    const uint32_t now = pf::ticksUsLow();
+    if (now - s_stepsSince >= 10000000u)
+    {
+        s_stepsSince = now;
+        if (pf::perf::enabled())
+            pf::logInfo("sim_steps: 10 s, frames with 0 / 1 / 2 / 3+ steps: %u / %u / %u / %u (sim_round %s)",
+                        unsigned(s_stepFrames[0]), unsigned(s_stepFrames[1]), unsigned(s_stepFrames[2]),
+                        unsigned(s_stepFrames[3]), s_round ? "on" : "off");
+        s_stepFrames[0] = s_stepFrames[1] = s_stepFrames[2] = s_stepFrames[3] = 0;
+    }
+}
+}
+
 #define DEFINE_NATIVE(a)                                                        \
     void sub_##a(win32::WinApplication* app, x86::CPU& cpu)                     \
     {                                                                           \
         if (display::beforeMainLoopCall(app, cpu, 0x##a))                       \
             return;                                                             \
         const uint32_t t0 = frameparts::begin(cpu);                             \
-        sub_##a##_guest(app, cpu);                                              \
+        if (0x##a == 0x761150)                                                  \
+            simServiceRounded(app, cpu);                                        \
+        else                                                                    \
+            sub_##a##_guest(app, cpu);                                          \
         frameparts::end(cpu, 0x##a, t0);                                        \
         display::afterMainLoopCall(app, cpu, 0x##a);                            \
     }

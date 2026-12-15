@@ -19,6 +19,9 @@
 // Run 418: inlined into the mixer 0x008a25b8 (PGO), its x87 emulation was the mixer's hot loop, 13 % of the audio
 // thread's time under EA's SND lock. Natively in float. Setting audio_resample_native (default on).
 
+#include <atomic>
+#include <platform/sync.h>
+#include <psp2/kernel/threadmgr.h>
 #include <lib/mutex.h>
 #include <lib/teb.h>
 #include <lib/winapp.h>
@@ -70,8 +73,11 @@ void resample(win32::WinApplication* app, x86::CPU& cpu)
     cpu.esp = sp + 4;   // pushad / popad: every register as it was
 }
 
+std::atomic<int> s_audioHostId{0};    // the EA audio thread's host thread (sound service priority sync)
+
 void audioThread(win32::WinApplication* app, x86::CPU& cpu)
 {
+    s_audioHostId.store(sceKernelGetThreadId());
     win32::Mutex* const lock = app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock);
     if (!lock)
     {
@@ -90,6 +96,60 @@ void audioThread(win32::WinApplication* app, x86::CPU& cpu)
     pf::logInfo("audio: the EA audio thread returned");
 }
 
+// EA's sound service thread (entry 0x008cb92a, helper core): every 50 ms (0x8d5cd0 sleep) 0x8cd625 tries the SND lock
+// (0x8c98e4), runs the module service 0x8cd5da(0x20) (the same work the unlocked audio thread runs under that lock)
+// and unlocks (0x8c95bd). Run hitch (2026-12-15): with the execution lock this thread held the SND lock while it
+// waited for the game to hand over the execution lock, and the audio thread waited 20-37 ms for the SND lock (owner
+// not the audio thread), the output ran dry (underruns: 17 in 5 s after the race start). Without the execution lock
+// like the audio thread. Setting sound_service_unlocked (default on).
+const x86::reg32 ServiceThreadEntry = 0x008cb92a;
+win32::MethodPtr s_serviceEntry = nullptr;
+
+// Runs ho_* (2026-12-15): unlocked, the service thread still held the SND lock 20-37 ms at a time, preempted on the
+// busy helper core 3 at normal priority while the time-critical audio thread waited for it (priority inversion; the
+// audio thread's long waits named the service thread as the last owner). It takes the audio thread's
+// priority (setting sound_service_audio_priority, default on); the game sets that priority before it creates this
+// thread.
+void serviceTakeAudioPriority()
+{
+    if (!pf::Config::getBool("sound_service_audio_priority", true))
+        return;
+    const int audio = s_audioHostId.load();
+    SceKernelThreadInfo info;
+    info.size = sizeof(info);
+    if (!audio || sceKernelGetThreadInfo(audio, &info) < 0)
+    {
+        pf::logInfo("audio: sound service thread: no audio thread to take the priority from");
+        return;
+    }
+    // Priority only: on the audio thread's core too (runs pr_*) it competed with the mixer (game waited ~30 % longer
+    // for the SND lock, -1 fps).
+    pf::Thread::setCurrentPriority(info.currentPriority);
+    pf::logInfo("audio: sound service thread takes the audio thread's priority %d (stays on its core)",
+                info.currentPriority);
+}
+
+void serviceThread(win32::WinApplication* app, x86::CPU& cpu)
+{
+    win32::Mutex* const lock = app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock);
+    if (!lock)
+    {
+        s_serviceEntry(app, cpu);
+        return;
+    }
+    pf::logInfo("audio: EA's sound service thread (0x%08x) runs without the execution lock (sound_service_unlocked)",
+                unsigned(ServiceThreadEntry));
+    app->unlockContext(cpu);
+    app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock) = nullptr;
+    app->setUnlocked(cpu.efs, true);
+    serviceTakeAudioPriority();
+    s_serviceEntry(app, cpu);
+    app->setUnlocked(cpu.efs, false);
+    app->getMemory<win32::Mutex*>(cpu.efs + win32::teb::HostLock) = lock;
+    app->lockContext(cpu);
+    pf::logInfo("audio: EA's sound service thread returned");
+}
+
 }
 
 void installUnlockedAudio(win32::WinApplication& app)
@@ -100,6 +160,12 @@ void installUnlockedAudio(win32::WinApplication& app)
         s_resample = app.replaceMethod(Resample, &resample);
         if (!s_resample)
             pf::logError("audio: resampler 0x%08x not registered", unsigned(Resample));
+    }
+    if (pf::Config::getBool("sound_service_unlocked", true))
+    {
+        s_serviceEntry = app.replaceMethod(ServiceThreadEntry, &serviceThread);
+        if (!s_serviceEntry)
+            pf::logError("audio: sound service thread entry 0x%08x not registered", unsigned(ServiceThreadEntry));
     }
     if (!pf::Config::getBool("audio_unlocked", true))
         return;

@@ -978,6 +978,9 @@ static bool lockFreeName(const char* name)
         // AudioBuffer takes the audio device mutex; the COM object is in guest memory (no shared lookup). The Mac
         // port's free-running mixer calls the same three ~200/s (docs/REFERENCE-CLUES.md).
         "IDirectSoundBuffer::GetCurrentPosition", "IDirectSoundBuffer::Lock", "IDirectSoundBuffer::Unlock",
+        // Event::releaseSemaphore / setHandle take the event table's own host lock. Run hitch (2026-12-15): the EA
+        // audio thread waited 20.9 ms for the execution lock to call ReleaseSemaphore while mixing.
+        "<kernel32>ReleaseSemaphore", "<kernel32>SetEvent",
     };
     if (!name)
         return false;

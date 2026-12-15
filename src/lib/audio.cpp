@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <platform/config.h>
+#include <atomic>
 #include <lib/audio.h>
 #include <platform/cores.h>
 #include <platform/log.h>
@@ -208,6 +211,22 @@ int AudioDevice::threadEntry(void* self)
 
 // sceAudioOutOutput returns once the port has room for the block, so the loop runs at the output rate and the
 // buffers' play cursors advance in real time.
+// Underrun counters (AudioBuffer::noteWrite / mixInto), logged by run().
+std::atomic<x86::reg32> g_underrunEvents{0}, g_underrunFrames{0}, g_minAheadFrames{~0u};
+// Per buffer (size and rate), to tell EA's mixer buffer from streams that run out at a cue's end.
+struct UnderrunSlot { std::atomic<x86::reg32> key{0}, events{0}, writes{0}; };
+UnderrunSlot g_underrunSlots[4];
+UnderrunSlot* underrunSlot(x86::reg32 key)
+{
+    for (UnderrunSlot& slot : g_underrunSlots)
+    {
+        x86::reg32 expected = 0;
+        if (slot.key.load() == key || slot.key.compare_exchange_strong(expected, key))
+            return &slot;
+    }
+    return nullptr;
+}
+
 void AudioDevice::run()
 {
     // timing_log: output level and playing buffers about every 5 s.
@@ -258,9 +277,21 @@ void AudioDevice::run()
             levelFrames += m_grain;
             if (levelFrames >= m_rate * 5)
             {
-                pf::logInfo("audio: peak %u rms %.0f full scale %u saturated %u over %u frames, %u buffers playing",
+                const x86::reg32 minAhead = g_minAheadFrames.exchange(~0u);
+                pf::logInfo("audio: peak %u rms %.0f full scale %u saturated %u over %u frames, %u buffers playing, "
+                            "underruns %u (%u frames), least data ahead %d frames",
                             peak, std::sqrt(squares / (double(levelFrames) * s_channelCount)), fullScale, saturated,
-                            levelFrames, unsigned(playing));
+                            levelFrames, unsigned(playing), unsigned(g_underrunEvents.exchange(0)),
+                            unsigned(g_underrunFrames.exchange(0)), minAhead == ~0u ? -1 : int(minAhead));
+                char slots[200];
+                int n = 0;
+                slots[0] = 0;
+                for (UnderrunSlot& slot : g_underrunSlots)
+                    if (slot.key.load() && n >= 0 && n < int(sizeof(slots)) - 48)
+                        n += snprintf(slots + n, sizeof(slots) - n, " [key 0x%x: %u underruns, %u writes]",
+                                      unsigned(slot.key.load()), unsigned(slot.events.exchange(0)),
+                                      unsigned(slot.writes.exchange(0)));
+                pf::logInfo("audio: underruns by buffer:%s", slots);
                 levelFrames = 0;
                 peak = 0;
                 squares = 0.0;
@@ -280,6 +311,7 @@ AudioBuffer::AudioBuffer(AudioDevice* device, WinApplication* app, x86::reg32 bu
     ,   m_format(format)
     ,   m_position(0)
     ,   m_staleFrames(0)
+    ,   m_aheadFrames(-1)
     ,   m_phase(0)
     ,   m_frequency(0)
     ,   m_volume(0)
@@ -325,6 +357,40 @@ void AudioBuffer::unlock()
 {
     pf::LockGuard guard(m_device->mutex());
     m_staleFrames = 0;
+}
+
+// Underruns (crackle with many cars, user 2026-12-15): EA's mixer writes its looping buffer ahead of the play cursor.
+// When the cursor passes the end of the newest data before the next write, the output replays an old lap. Counted for
+// the "audio: ... underruns" line (timing_log).
+
+void AudioBuffer::noteWrite(x86::reg32 endOffset, bool wholeBuffer)
+{
+    pf::LockGuard guard(m_device->mutex());
+    const x86::reg32 frameBytes = m_format.frameBytes();
+    if (!frameBytes || !m_bufferSize)
+        return;
+    const x86::reg32 ahead = wholeBuffer ? m_bufferSize : (endOffset + m_bufferSize - m_position) % m_bufferSize;
+    m_aheadFrames = x86::sreg32(ahead / frameBytes);
+    if (UnderrunSlot* slot = underrunSlot(m_bufferSize ^ (frequency() << 12)))
+        slot->writes.fetch_add(1);
+}
+
+// The output mixes a whole block (m_grain output frames, ~20 ms) at the start of each period, so the data up to one
+// block past the play cursor is already committed, as the region between DirectSound's play and write cursors is.
+// Reported as the write cursor, EA's mixer writes past it instead of aiming at the play cursor and being overtaken by
+// the next block (setting audio_write_lead, default off: runs wl_* 2026-12-15, no change in underruns or fps).
+x86::reg32 AudioBuffer::writeCursor() const
+{
+    static int s_lead = -1;
+    if (s_lead < 0)
+        s_lead = pf::Config::getBool("audio_write_lead", false) ? 1 : 0;
+    pf::LockGuard guard(m_device->mutex());
+    const x86::reg32 frameBytes = m_format.frameBytes();
+    const x86::reg32 rate = m_device->m_rate;
+    if (!s_lead || !frameBytes || !rate || !m_bufferSize || m_primary)
+        return m_position;
+    const x86::reg32 leadFrames = x86::reg32((x86::reg64(m_device->m_grain) * frequency() + rate - 1) / rate);
+    return (m_position + leadFrames * frameBytes) % m_bufferSize;
 }
 
 x86::reg32 AudioBuffer::position() const
@@ -411,6 +477,23 @@ bool AudioBuffer::mixInto(x86::sreg32* accumulator, x86::reg32 frames, x86::reg3
             consumed = mixFrames<x86::reg8, 1>(m_data, ringFrames, index, available, m_phase, step, left, right, accumulator, frames);
     }
     m_staleFrames = std::min(m_staleFrames + consumed, ringFrames);
+    if (!m_primary && m_looping && m_aheadFrames >= 0)
+    {
+        if (x86::sreg32(consumed) > m_aheadFrames)
+        {
+            if (UnderrunSlot* slot = underrunSlot(m_bufferSize ^ (frequency() << 12)))
+                slot->events.fetch_add(1);
+            g_underrunEvents.fetch_add(1);
+            g_underrunFrames.fetch_add(consumed - x86::reg32(m_aheadFrames));
+            m_aheadFrames = -1;     // until the next write: count each starvation once
+        }
+        else
+        {
+            m_aheadFrames -= x86::sreg32(consumed);
+            if (x86::reg32(m_aheadFrames) < g_minAheadFrames.load())
+                g_minAheadFrames.store(x86::reg32(m_aheadFrames));
+        }
+    }
     m_position = index * frameBytes;
     if (consumed < available)
         return true;

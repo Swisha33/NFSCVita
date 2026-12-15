@@ -24,6 +24,7 @@
 #include <platform/time.h>
 #include <algorithm>
 #include <atomic>
+#include <psp2/kernel/threadmgr.h>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -451,12 +452,24 @@ static bool isMarkedSection(LPCRITICAL_SECTION section)
     return marked && x86::reg32(reinterpret_cast<uintptr_t>(section) - uintptr_t(g_guestBase)) == marked;
 }
 
+
+// Handoff to a waiting unlocked thread (setting critsec_handoff, default off: runs ho_* made underruns no better). The game thread enters and leaves EA's
+// SND lock 0x00bc9a50 1,100-1,600 times a second (EAXSound::Update ~65 times per call); the EA audio thread, waiting
+// on another core, was woken at each leave but the game thread had taken the section again before it ran: waits of
+// 20-37 ms with the section free when sampled (owner 0), the mixer fell behind and the output ran dry (crackle with
+// many cars, user 2026-12-15; runs hitch, ss_*). While an unlocked thread waits for a section, a locked thread
+// entering that section yields until the waiter has it (at most HandoffMaxUs).
+static std::atomic<LPCRITICAL_SECTION> s_unlockedWaiting{nullptr};
+static const uint32_t HandoffMaxUs = 2000;
+std::atomic<uint32_t> s_handoffs{0}, s_handoffUs{0};
+
 void critSecEntered(WinApplication* app, const x86::CPU& cpu, LPCRITICAL_SECTION section)
 {
     uint32_t* fields = reinterpret_cast<uint32_t*>(section);
     if (fields[2]++ == 0)
     {
         fields[3] = threadField(app, cpu, teb::ThreadId);
+        fields[4] = uint32_t(sceKernelGetThreadId());   // host owner (LockSemaphore: unused by this implementation)
         if (isMarkedSection(section))
             pf::sampler::mark(fields[3]);
         fields[5] = pf::perf::timed() ? (pf::perf::now() | 1u) : 0;
@@ -549,7 +562,8 @@ static void critSecWaited(x86::reg32 section, uint32_t owner, uint32_t us)
         }
         line += ";";
     }
-    pf::logInfo("critsec: contended (10 s):%s", line.c_str());
+    pf::logInfo("critsec: contended (10 s):%s handoffs %u (%.1f ms)", line.c_str(), unsigned(s_handoffs.exchange(0)),
+                s_handoffUs.exchange(0) / 1000.0);
     s_waits.clear();
     s_owners.clear();
     s_critSecHolds.clear();
@@ -616,20 +630,36 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
         {
             const uint32_t owner = reinterpret_cast<const uint32_t*>(lpCriticalSection)[3];
             const uint32_t start = pf::ticksUsLow();
+            s_unlockedWaiting.store(lpCriticalSection);
             (*lpCriticalSection)->lock();
+            s_unlockedWaiting.store(nullptr);
             const uint32_t waited = pf::ticksUsLow() - start;
             static uint32_t s_logged = 0;
             if (waited >= 20000 && s_logged < 200)
             {
                 ++s_logged;
-                pf::logInfo("critsec: unlocked thread 0x%x waited %.1f ms for 0x%08x (owner 0x%x)",
+                SceKernelThreadInfo info;
+                info.size = sizeof(info);
+                const int hostOwner = int(reinterpret_cast<const uint32_t*>(lpCriticalSection)[4]);
+                const bool named = hostOwner && sceKernelGetThreadInfo(hostOwner, &info) >= 0;
+                pf::logInfo("critsec: unlocked thread 0x%x waited %.1f ms for 0x%08x (owner 0x%x, host thread %s)",
                             unsigned(GetCurrentThreadId(app, cpu)), waited / 1000.0,
                             unsigned(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)),
-                            unsigned(owner));
+                            unsigned(owner), named ? info.name : "?");
             }
         }
         critSecEntered(app, cpu, lpCriticalSection);
         return;
+    }
+    static const bool s_handoff = pf::Config::getBool("critsec_handoff", false);
+    if (s_handoff && s_unlockedWaiting.load(std::memory_order_relaxed) == lpCriticalSection)
+    {
+        const uint32_t start = pf::ticksUsLow();
+        while (s_unlockedWaiting.load(std::memory_order_relaxed) == lpCriticalSection
+               && pf::ticksUsLow() - start < HandoffMaxUs)
+            sceKernelDelayThread(30);
+        s_handoffs.fetch_add(1, std::memory_order_relaxed);
+        s_handoffUs.fetch_add(pf::ticksUsLow() - start, std::memory_order_relaxed);
     }
     if (!(*lpCriticalSection)->tryLock())
     {

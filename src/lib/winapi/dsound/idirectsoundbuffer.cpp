@@ -168,7 +168,7 @@ HRESULT IDirectSoundBuffer::GetCurrentPosition(WinApplication* app, x86::CPU& cp
     if (lpdwCurrentPlayCursor)
         *lpdwCurrentPlayCursor = position;
     if (lpdwCurrentWriteCursor)
-        *lpdwCurrentWriteCursor = position;
+        *lpdwCurrentWriteCursor = buffer()->writeCursor();
     return DS_OK;
 }
 
@@ -363,11 +363,16 @@ HRESULT IDirectSoundBuffer::Unlock(WinApplication* app, x86::CPU& cpu, Packed<vo
 {
     RC_USE(app);
     RC_USE(cpu);
-    RC_USE(pvAudioPtr1);
-    RC_USE(dwAudioBytes1);
-    RC_USE(pvAudioPtr2);
-    RC_USE(dwAudioBytes2);
-    buffer()->unlock();
+    AudioBuffer* audio = buffer();
+    // End of the written data: after the second part when there is one (it starts at the buffer's start).
+    const x86::reg32 memory = audio->lock();
+    const x86::reg32 size = audio->bufferSize();
+    const x86::reg32 first = x86::reg32(pvAudioPtr1) - memory;
+    const bool wrapped = x86::reg32(pvAudioPtr2) && dwAudioBytes2;
+    const x86::reg32 end = wrapped ? dwAudioBytes2 : first + dwAudioBytes1;
+    if (first < size && (dwAudioBytes1 || wrapped))
+        audio->noteWrite(end % size, dwAudioBytes1 + (wrapped ? dwAudioBytes2 : 0) >= size);
+    audio->unlock();
     return DS_OK;
 }
 

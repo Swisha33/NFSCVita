@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <mutex>
 #include <memory>
 #include <unordered_map>
@@ -781,6 +782,15 @@ void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
                         unsigned(range.begin - range.bank), unsigned(cpu.ip - range.begin), unsigned(rc::ld32(cpu.esp)));
     }
     const Translation* native = cached && s_native && cpu.ip == range.begin ? translation(*cached, range) : nullptr;
+    // Diagnostic: debug_bank_skip=<part of a translation's name> returns from that routine at once (a plain ret; its
+    // outputs stay as they were), to measure what the routine costs (the skid routine bank_a7eb6b92..., 2026-12-15).
+    static const std::string s_skip = pf::Config::getString("debug_bank_skip", "");
+    if (native && !s_skip.empty() && strstr(native->name, s_skip.c_str()))
+    {
+        cacheGuard.unlock();
+        cpu.esp += 4;
+        return;
+    }
     if (native)
     {
         ++cached->running;
