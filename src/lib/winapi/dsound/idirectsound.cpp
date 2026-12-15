@@ -144,9 +144,9 @@ HRESULT IDirectSound::GetCaps(WinApplication* app, x86::CPU& cpu,
                       | DSCAPS_CONTINUOUSRATE | DSCAPS_CERTIFIED;
     // A software-mixing device (not emulated: DSCAPS_EMULDRIVER clear) without hardware buffers. Underground clamps
     // the maximum rate to 44100 for its mixer; Carbon mixes at the maximum (run 71: 48000), and its whole audio
-    // thread (tick + render per 256 frames) scales with that rate. Setting audio_max_rate (default 24000: the user
+    // thread (tick + render per 256 frames) scales with that rate. Setting audio_max_rate (default 22050 since 2026-12-15: runs r22/r24, underruns 87 vs 274 in 3 races each; before 24000: the user
     // judged run 80, 24 kHz with the duty limit, better than 48 kHz and better than 24 kHz without the limit).
-    static const int s_maxRate = std::min(std::max(pf::Config::getInt("audio_max_rate", 24000), 8000), 48000);
+    static const int s_maxRate = std::min(std::max(pf::Config::getInt("audio_max_rate", 22050), 8000), 48000);
     static bool s_logged = false;
     if (!s_logged)
     {
