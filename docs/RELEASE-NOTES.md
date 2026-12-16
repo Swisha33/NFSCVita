@@ -1,5 +1,31 @@
 # Release notes
 
+## v0.8.0 — Full Grid (pre-release)
+
+**Races with AI cars are faster and the sound no longer crackles.** Install the new `NFSCVita.vpk` over the old
+one with VitaShell; your game files, saves and settings stay.
+
+**Required plugins:** [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) and
+[PSVshell](https://github.com/Electry/PSVshell) with the CPU at 500 MHz, as before, and **new:
+[DMR](https://github.com/GrapheneCt/DMR)** (firmware 3.65), which gives the game 16 MB more memory. Without DMR the
+game still starts, but with less memory for the city.
+
+### Faster
+- **Quick Races with a full field of AI cars: about 27 fps on Low** (v0.7.1: about 19-20). The drawing now runs on
+  its own CPU core alongside the next game frame, and many of the game's busiest routines run as native code.
+- High in races with AI cars: about 24 fps.
+
+### Fixed
+- **Sound crackle with many cars.** The sound mixer ran out of time in busy races; the mixer's routines are native
+  code now, the sound runs at 22050 Hz and its thread gets the priority it needs.
+- **High no longer crashes in races with AI cars.** The world detail ran the graphics memory out; High now uses the
+  world detail of Medium (the other High settings stay).
+- **Crash after restarting a race** many times.
+- **Car highlights on Medium/High** were in the wrong place.
+- The game's own on-screen keyboard is used for names and text.
+
+Icon and LiveArea artwork by u/Either-Version-9577.
+
 ## v0.7.1 — Clear Road (pre-release)
 
 A small fix-up for v0.7.0. Install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves

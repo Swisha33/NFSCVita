@@ -26,13 +26,13 @@
 
 </div>
 
-> **Version 0.7.1, pre-release: the game is no longer too dark.** Car reflections, distance fog, full-brightness
-> menus, the console lighting and gamma of the PC's FusionFix mod, road lighting on Medium/High, and (new in 0.7.1)
-> the road on Low as bright as on PC and a smooth Brightness slider. Online play
+> **Version 0.8.0, pre-release: races with AI cars are faster and the sound no longer crackles.** Quick Races
+> with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and about 24 on High, which no
+> longer crashes there. The sound no longer crackles in busy races. **DMR is now required** (see Requirements). Online play
 > works on the [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
 > free roam and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
-> Medium, 28 on High at 500 MHz); races with AI cars are slower (about 19-20 fps on Low in a Quick Race). There are
-> known issues. Expect bugs; save often. Next up: performance in races with AI cars.
+> Medium, 28 on High at 500 MHz). There are known issues. Expect bugs; save often. Next up: the short stutters while
+> new city sections load.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -204,7 +204,7 @@ in its Options menu and are kept between starts.
 | Setting | Values | Effect |
 |---------|--------|--------|
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
-| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps (races with AI cars are slower) |
+| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps; Quick Race with AI cars about 27 fps on Low, 24 on High (High uses Medium's world detail, which keeps it within memory) |
 | `motion_blur` | `off` (default), `game` | Motion blur (High preset) costs about a quarter of the speed in races; `game` keeps the Video options' choice |
 | `shader_detail` | `game` (default), `vita` | `game` keeps the Video options' choice (Medium and High draw per-pixel road lighting); `vita` keeps the Low preset's level |
 | `racing_resolution` | `640x480` (default), `960x544`, `manual` | Resolution races are drawn in. `640x480` and `960x544` (the Vita's screen) are fixed, the Video options cannot change them; `manual` takes the Video options' choice. `960x544` is sharper but runs at about 25 fps in free roam where `640x480` holds 30; High picks 800x600, which nearly halves the speed |
@@ -244,9 +244,9 @@ in its Options menu and are kept between starts.
 
 ## Known issues
 
-- Below 30 fps in busy places and while new city sections load (the CPU is the limit; see
+- Below 30 fps in races with AI cars (about 27 on Low) and short stutters while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
-- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and v0.7.1 fix the causes.
+- Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and later fix the causes.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
