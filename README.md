@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.0, pre-release: races with AI cars are faster and the sound no longer crackles.** Quick Races
+> **Version 0.8.1, pre-release: a `language` setting and a check for the required plugins.** Since 0.8.0: Quick Races
 > with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and about 24 on High, which no
 > longer crashes there. The sound no longer crackles in busy races. **DMR is now required** (see Requirements). Online play
 > works on the [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,

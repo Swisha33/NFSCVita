@@ -1,5 +1,20 @@
 # Release notes
 
+## v0.8.1 — Plugin Check (pre-release)
+
+**A language setting and a check for the required plugins.** Install the new `NFSCVita.vpk` over the old one with
+VitaShell; your game files, saves and settings stay. The game itself runs as in v0.8.0.
+
+### New
+- **`language` setting** (LiveArea Settings screen or `nfscvita.cfg`). `auto` (default) uses English text when
+  `LANGUAGES/English_*.bin` is in your game folder, otherwise the language your copy has; `german`, `french`,
+  `spanish` and the others pick a language whose files are in `LANGUAGES`. A copy installed in another language
+  plays in that language. The **voices** are part of `SOUND/SPEECH` and stay those of your copy: for English voices,
+  copy `SOUND/SPEECH` and `LANGUAGES` from an English install (README, "Languages").
+- **Plugin check.** Before the game starts, a message names any required plugin (CapUnlocker, PSVshell, DMR) that is
+  missing from the `*KERNEL` section of your tai `config.txt`, with a pointer to the README. Cross starts the game
+  anyway, Circle closes. `plugin_check=off` turns it off.
+
 ## v0.8.0 — Full Grid (pre-release)
 
 **Races with AI cars are faster and the sound no longer crackles.** Install the new `NFSCVita.vpk` over the old
