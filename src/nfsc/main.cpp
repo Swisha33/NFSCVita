@@ -1477,7 +1477,9 @@ int main(int, char**)
             static const x86::reg32 Values[3][15] = {
                 { 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1 },     // low
                 { 2, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 2 },     // medium
-                { 3, 1, 1, 1, 2, 1, 0, 1, 1, 1, 2, 0, 0, 1, 2 } };   // high
+                { 3, 1, 1, 1, 1, 1, 0, 1, 1, 1, 2, 0, 0, 1, 2 } };   // high: g_WorldLodLevel 1, not the PC's 2
+            // (world LOD 2 in AI races: CDRAM textures 73.7 MB, vertex buffer out of memory, then a call to 0;
+            // with 1: 46 MB, 0 errors, 21.8 fps, runs hi_lod1 / hi_env2 2026-12-15)
             const int level = detail == "low" ? 0 : detail == "medium" ? 1 : detail == "high" ? 2 : -1;
             if (level >= 0)
             {
@@ -1501,6 +1503,27 @@ int main(int, char**)
                 pf::logInfo("registry: detail preset %s applies on this start", detail.c_str());
             }
             setValue(key, "VitaDetail", REG_SZ, detail.c_str(), x86::reg32(detail.size() + 1));
+        }
+        // Setting debug_registry=Name:value,Name:value (diagnostics): DWORD values written on every start, after the
+        // preset (which video setting costs what).
+        {
+            const std::string list = pf::Config::getString("debug_registry", "");
+            size_t at = 0;
+            while (at < list.size())
+            {
+                size_t end = list.find(',', at);
+                if (end == std::string::npos)
+                    end = list.size();
+                const std::string item = list.substr(at, end - at);
+                const size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                {
+                    const x86::reg32 value = x86::reg32(strtoul(item.c_str() + colon + 1, nullptr, 0));
+                    setValue(key, item.substr(0, colon).c_str(), REG_DWORD, &value, 4);
+                    pf::logInfo("registry: %s = %u (debug_registry)", item.substr(0, colon).c_str(), unsigned(value));
+                }
+                at = end + 1;
+            }
         }
         // g_RacingResolution (0xa65388, 0 = 640x480, 1 = 800x600, ...): the High preset picks 800x600, which took a
         // High race from 21.5 to 12.8 fps (GPU 43 -> 79 ms per frame) on the Vita's 960x544 screen. Setting

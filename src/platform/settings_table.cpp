@@ -127,7 +127,7 @@ const Setting s_table[] =
     BOOL("file_log", Developer, 0, "Log file reads.", 0),
     INT("screenshot_every", Developer, 0, 0, 10000, 50, "Save a screenshot every N frames; 0 is off.", 0),
     ENUM("flush_offload", Developer, 0, "async|off|on", "Draw lists on the Direct3D queue thread (async), on the game thread (off) or a waited worker (on).", 0),
-    ENUM("display_thread", Developer, 0, "off|on", "The game's display call on a thread of its own (on); the game thread waits for it.", 0),
+    ENUM("display_thread", Developer, 2, "off|on|overlap", "The game's display call on a thread of its own: waited for (on) or overlapping the next game frame (overlap, default).", 0),
     ENUM("sound_thread", Developer, 0, "off|inorder|display|after_display|next_flush", "EAXSound::Update of race frames on a thread of its own; the game thread waits for it at once, before or after the display call, or at the next event flush.", 0),
     INT("sound_core", Developer, 0, 0, 3, 1, "Core of the sound update thread (sound_thread); 3 needs CapUnlocker.", 0),
     INT("display_core", Developer, 0, 0, 3, 1, "Core of the display thread (display_thread=on); 0 is the game thread's, 3 needs CapUnlocker.", 0),

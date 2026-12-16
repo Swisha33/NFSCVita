@@ -489,7 +489,7 @@ void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 
 void configure()
 {
-    const std::string mode = pf::Config::getString("display_thread", "off");
+    const std::string mode = pf::Config::getString("display_thread", "overlap");  // default overlap: 27.0 vs 26.4 fps with a profile recorded with it (runs ab_*_pgoov 2026-12-16)
     s_on = mode == "on";
     s_overlapOn = mode == "overlap";
     s_core = pf::Config::getInt("display_core", s_overlapOn ? 1 : 0);
