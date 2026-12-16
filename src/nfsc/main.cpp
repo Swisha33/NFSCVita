@@ -61,7 +61,8 @@ extern "C" {
 // Run 40: 19.4 MB in use at the career load; runs 253/254: 22976 KB taken at most. 36 -> 30 MB gives the guest
 // arena 6 MB more (it takes the free user memory at startup less a reserve) for the city section's reload.
 int          _newlib_heap_size_user      = 30 * 1024 * 1024;
-unsigned int sceUserMainThreadStackSize  = 4 * 1024 * 1024;
+// 4 MB for the game plus 1 MB carved out in main() for the streaming fiber (load_slice.cpp).
+unsigned int sceUserMainThreadStackSize  = 5 * 1024 * 1024;
 }
 
 // The data folder is the game folder and the guest's C:\ drive: NFSC.exe and the game's data folders lie in it beside
@@ -1383,8 +1384,14 @@ void tlsSelfTest()
 }
 }
 
+namespace nfsc { namespace loadslice { void setHostStack(uint8_t* base, size_t size); } }
+
 int main(int, char**)
 {
+    // The streaming fiber's host stack must lie inside this thread's stack: the kernel kills a thread that makes a
+    // system call with sp outside it (run slice1: heap stack, crash in the first syscall on the fiber).
+    alignas(16) uint8_t fiberStack[1024 * 1024];
+    nfsc::loadslice::setHostStack(fiberStack, sizeof(fiberStack));
     scePowerSetBusClockFrequency(222);
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);

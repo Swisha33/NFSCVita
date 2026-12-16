@@ -73,7 +73,9 @@ const char* const Game = "app0:game.bin";
 std::vector<std::string> missingPlugins()
 {
     static const struct { const char* file; const char* name; } Required[] = {
-        { "capunlocker.skprx", "CapUnlocker" }, { "psvshell.skprx", "PSVshell" }, { "dmr.skprx", "DMR" } };
+        { "capunlocker.skprx", "CapUnlocker" }, { "psvshell.skprx", "PSVshell" }, { "dmr.skprx", "DMR" },
+        // PSVshell variants AutoPlugin 2 installs (RaanGi's mod, GrapheneCt's PSVshellPlus) count as PSVshell.
+        { "psvshell_mod.skprx", "PSVshell" }, { "psvshellplus_kernel.skprx", "PSVshell" } };
     std::string text;
     if (pf::cfgfile::readText("ux0:tai/config.txt", &text) != pf::cfgfile::FileState::Readable &&
         pf::cfgfile::readText("ur0:tai/config.txt", &text) != pf::cfgfile::FileState::Readable)
@@ -81,7 +83,8 @@ std::vector<std::string> missingPlugins()
         pf::logInfo("launcher: no readable tai config.txt, plugin check skipped");
         return {};
     }
-    bool found[3] = {};
+    const int Count = int(sizeof(Required) / sizeof(Required[0]));
+    std::vector<std::string> present;
     bool kernel = false;
     size_t start = 0;
     while (start < text.size())
@@ -108,13 +111,22 @@ std::vector<std::string> missingPlugins()
             c = char(tolower(static_cast<unsigned char>(c)));
         const size_t slash = line.find_last_of("/:");
         const std::string file = slash == std::string::npos ? line : line.substr(slash + 1);
-        for (int i = 0; i < 3; ++i)
-            found[i] = found[i] || file == Required[i].file;
+        for (int i = 0; i < Count; ++i)
+            if (file == Required[i].file)
+                present.push_back(Required[i].name);
     }
     std::vector<std::string> missing;
-    for (int i = 0; i < 3; ++i)
-        if (!found[i])
-            missing.push_back(Required[i].name);
+    for (int i = 0; i < Count; ++i)
+    {
+        const std::string name = Required[i].name;
+        bool have = false, listed = false;
+        for (const std::string& p : present)
+            have = have || p == name;
+        for (const std::string& m : missing)
+            listed = listed || m == name;
+        if (!have && !listed)
+            missing.push_back(name);
+    }
     return missing;
 }
 

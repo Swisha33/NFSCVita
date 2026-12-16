@@ -92,6 +92,9 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
    Vita's fourth CPU core; in PSVshell set the CPU to 500 MHz; DMR gives the game 16 MB more memory. The speeds in this
    README were measured with all three. Without DMR the game still starts, but with less memory (the log says
    "budget not grown"). The game warns at start when one of the three is missing from the tai `config.txt`.
+   [AutoPlugin 2](https://github.com/ONElua/AutoPlugin2) can install CapUnlocker and PSVshell (its PSVshell mod and
+   PSVshellPlus variants are accepted too), but **not DMR**: copy `dmr.skprx` to `ur0:tai/` yourself and add the line
+   `ur0:tai/dmr.skprx` under `*KERNEL` in `ur0:tai/config.txt`, then reboot.
 4. Start the game from the home screen.
 
 If the game closes right away, `ux0:data/NFSCVITA/nfscvita.log` says why (most often: a missing file or a different
@@ -259,6 +262,7 @@ in its Options menu and are kept between starts.
 | `ug2_layout` | `on` (default), `off` | With `button_layout=game`: the Vita button layout above for a new profile, or the game's generic controller layout |
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
 | `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
+| `load_slice` | `on` (default), `off` | Loads streamed track sections over several frames while driving, so the game hitches less |
 | `online` | `on` (default), `off` | Online play on the Warehouse server (see [Online play](#online-play-optional)); `off` keeps the port offline |
 | `console_log` | `off` (default), `on` | Also print the log to a debug console |
 

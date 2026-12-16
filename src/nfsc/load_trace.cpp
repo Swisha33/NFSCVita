@@ -49,6 +49,13 @@ namespace nfsc
 void sub_6997a0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_6b68d0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void flushFence();     // flush_offload.cpp
+namespace loadslice
+{
+bool run(win32::WinApplication* app, x86::CPU& cpu, void (*function)(win32::WinApplication*, x86::CPU&));
+bool parked();
+bool insideFiber();
+}
+
 namespace sound
 {
 bool handOver(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr function);
@@ -342,7 +349,18 @@ static void sub_6b68d0_timed(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("load_trace: run depth %d | queue %u deferred %u, first %08x(%08x)", s_depth, unsigned(queued),
                     unsigned(deferred), unsigned(rc::ld32(0x00a99358)), unsigned(rc::ld32(0x00a9935c)));
     ++s_depth;
-    sub_6b68d0_guest(app, cpu);
+    // load_slice.cpp: the outermost call runs as a fiber that can park between chunks and resume next frame.
+    if (s_depth != 1 || !loadslice::run(app, cpu, &sub_6b68d0_guest))
+    {
+        if (loadslice::parked() && !loadslice::insideFiber())
+        {
+            static unsigned s_nested = 0;
+            if (s_nested++ < 20)
+                pf::logError("load_slice: service called at depth %d from %08x while a pass is parked", s_depth,
+                             unsigned(rc::ld32(cpu.esp)));
+        }
+        sub_6b68d0_guest(app, cpu);
+    }
     --s_depth;
     if (s_depth == 0)
     {

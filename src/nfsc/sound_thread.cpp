@@ -43,10 +43,11 @@
 #include <cstdio>
 #include <cstring>
 
-// Barrier sites: the game thread waits for a running update; the worker hands them to the game thread.
+// Barrier sites: the game thread waits for a running update; the worker hands them to the game thread. (006ad8f0 is
+// one too, written out in load_slice.cpp.)
 #define SOUND_SITES(X) \
     X(55bf70) X(7e3580) X(7e4700) X(7da310) X(7e3b40) X(7e3be0) X(7bf630) X(55bb60) X(45d830) X(79f150) \
-    X(759510) X(750e30) X(7a2a20) X(6ad8f0) X(699d20) X(6a8ad0) X(7a2ed0) X(6b7be0) X(7d9320) X(7a7060)
+    X(759510) X(750e30) X(7a2a20) X(699d20) X(6a8ad0) X(7a2ed0) X(6b7be0) X(7d9320) X(7a7060)
 // Slot pool changes (flush, cleanup, delete): as the sites, then under the allocator lock.
 #define SOUND_POOL_CHANGES(X) X(46f470) X(4770c0) X(477210) X(4778b0)
 // Allocator bodies: under the allocator lock.
@@ -66,6 +67,10 @@ SOUND_ALLOCATORS(SOUND_DECLARE)
 #undef SOUND_DECLARE
 void sub_732840_guest(win32::WinApplication* app, x86::CPU& cpu);
 void flushFence();     // flush_offload.cpp
+namespace loadslice
+{
+void finish(win32::WinApplication* app, x86::CPU& cpu);
+}
 
 namespace display
 {
@@ -649,6 +654,7 @@ void sub_732840(win32::WinApplication* app, x86::CPU& cpu)
     display::siteBarrier(app, cpu, 0x732840);
     sound::barrier(app, cpu, 0x732840);
     flushFence();
+    loadslice::finish(app, cpu);    // a parked streaming pass ends before data goes (load_slice.cpp)
     sub_732840_guest(app, cpu);
 }
 

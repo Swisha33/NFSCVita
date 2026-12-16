@@ -176,6 +176,9 @@ def main():
             continue
         pending = (pc, lr)
     flush_pending()
+    if frames and (cur or curwait):
+        # Samples after the last frame mark (a stall that never ended): one more frame, counted as 255 ms.
+        frames.append((255, cur, curwait))
     if not frames:
         # No frame marks (another thread sampled, sampler_thread): all samples as one chunk.
         frames.append((0, cur, curwait))
