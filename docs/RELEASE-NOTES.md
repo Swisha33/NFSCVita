@@ -24,6 +24,11 @@ game still starts, but with less memory for the city.
 - **Car highlights on Medium/High** were in the wrong place.
 - The game's own on-screen keyboard is used for names and text.
 
+**Updated 2026-12-16: new LiveArea art.** A new Need for Speed Carbon logo on the Start button and a red
+Carbon-style Settings button, made by **u/Either-Version-9577**, who also made the icon and LiveArea artwork
+since v0.1.2. Thank you! The VPK on this page was swapped for one with the new art; the game itself is unchanged.
+Already on v0.8.0? Install the new VPK over it to get the new LiveArea.
+
 Icon and LiveArea artwork by u/Either-Version-9577.
 
 ## v0.7.1 — Clear Road (pre-release)

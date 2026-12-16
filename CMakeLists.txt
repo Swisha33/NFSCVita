@@ -258,6 +258,10 @@ if(NOT NFSC_PLAIN_ART AND EXISTS "${NFSC_ART_DIR}/game/icon0.png" AND EXISTS "${
    AND EXISTS "${NFSC_ART_DIR}/game/livearea/contents/startup.png")
   set(NFSC_ART_DIR "${NFSC_ART_DIR}/game")
 endif()
+set(NFSC_CONFIG_PNG "${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/config.png")
+if(EXISTS "${NFSC_ART_DIR}/livearea/contents/config.png")   # the game-art Settings button, when there is one
+  set(NFSC_CONFIG_PNG "${NFSC_ART_DIR}/livearea/contents/config.png")
+endif()
 message(STATUS "Icon and LiveArea images: ${NFSC_ART_DIR}")
 configure_file(
   ${NFSC_TEMPLATE_IN}
@@ -272,7 +276,7 @@ vita_create_vpk(NFSCVita.vpk ${VITA_TITLEID} ${NFSC_VPK_EBOOT}
   FILE ${NFSC_ART_DIR}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${NFSC_ART_DIR}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE ${CMAKE_BINARY_DIR}/generated/livearea/template.xml sce_sys/livearea/contents/template.xml
-  FILE ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/config.png sce_sys/livearea/contents/config.png
+  FILE ${NFSC_CONFIG_PNG} sce_sys/livearea/contents/config.png
   FILE ${CMAKE_SOURCE_DIR}/assets/glyphs.bin glyphs.bin
 )
 if(NFSC_LAUNCHER)

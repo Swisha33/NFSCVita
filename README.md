@@ -318,6 +318,8 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [valentinorzusa](https://github.com/valentinorzusa): [their fork](https://github.com/valentinorzusa/NFSCVita)'s
   change list pointed us at several bugs and speed-ups; we checked each and wrote our own fixes (what helped, what
   did not, and what we already had: [release notes, v0.5.0](docs/RELEASE-NOTES.md))
+- u/Either-Version-9577: the icon and LiveArea artwork in the release VPK (since v0.1.2), and the new Start-button
+  logo and red Settings button in v0.8.0. Thank you!
 - [Warehouse](https://warehouse.games): the community server that keeps Carbon's online play alive (the port talks
   to it the way its PC client plugin sets the game up)
 - EA Black Box: *Need for Speed Carbon*
