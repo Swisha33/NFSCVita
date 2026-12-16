@@ -122,6 +122,7 @@ const Setting s_table[] =
     INT("race_traffic", Performance, 100, 0, 100, 10, "Traffic in races, in percent of the race's own traffic setting (free roam is not changed).", 0),
     INT("race_ai_skip", Performance, 1, 1, 4, 1, "Far race opponents think only every Nth frame (1 = every frame); their physics still runs every frame.", 0),
     INT("race_ai_near", Performance, 50, 0, 500, 10, "race_ai_skip leaves opponents closer than this many metres alone.", 0),
+    INT("race_car_lod", Performance, 0, 0, 2, 1, "Race opponents use car models this many detail levels lower (0 = off).", 0),
     INT("stream_subpool_kb", Performance, 46000, 30000, 60000, 1000, "Streaming sub-pool in KB (cars and the track); smaller can stop a race with top-tier cars from loading.", 0),
     INT("audio_pool_kb", Performance, 32768, 16384, 32768, 1024, "Audio pool in KB; smaller frees memory but sounds may drop.", 0),
     INT("texture_cache_mb", Performance, 12, 0, 64, 1, "Memory for kept texture levels in MB.", 0),

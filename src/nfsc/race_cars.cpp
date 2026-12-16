@@ -7,15 +7,17 @@
 //
 // 007da590 (thiscall RideInfo setup: car type, usage, 3 more args): sets the car's LOD range (+0x08 min = [0xa653e0]
 // - g_CarLodLevel, +0x0c max = 4; a higher index is less detail). Setting race_lod_trace=on logs every call with
-// its args, the caller and the resulting range, to find out which calls set up opponents (option 3).
+// its args, the caller and the resulting range. Run qrpos (2026-12-16): usage 2 = race opponents (six RideInfos set
+// up while the race loads), 0 = the player's car, 4 = traffic. Setting race_car_lod N (0-2, default 0) raises the
+// opponents' minimum LOD (+0x08, which CarRenderInfo copies to +0x30c8) by N, never above the maximum (+0x0c).
 //
 // 004366c0 (thiscall, ret 4: float dT): AIVehicleRacecar::Update, the race opponents' AI (vtable 0x9c4f58 at +0;
 // AIVehicleHuman, vtable 0x9c5260, calls it directly for the player's car, so the vtable tells them apart).
 // Setting race_ai_skip N (default 1 = every frame) runs an opponent's AI only every Nth frame during a race,
 // staggered by car, with the skipped time added to dT so timers keep their pace. Physics still runs every frame.
 // Cars closer to the player than race_ai_near metres (default 50) always run every frame. Positions: the AI's
-// owner [this + 0x40], virtual +0x20 returns its position vector (the AI itself reads it so at 0042fab8); the
-// player [[0xa9f1e4]] (count [0xa9f1ec]), virtual +0xc returns its position (as the GPS code in main.cpp).
+// owner [this + 0x40] is a vehicle (vtable 0x9e4a78) like the player [[0xa9f1e4]] (count [0xa9f1ec]); virtual
+// +0xc of both (006d8230 -> 006d7ea0) returns the rigid body's position (+0x4c, virtual +0x20), else a zero vector.
 
 #include <lib/winapp.h>
 #include <platform/config.h>
@@ -45,6 +47,13 @@ int raceTraffic()
     static pf::LazyInt setting;
     const int v = setting.get("race_traffic", 100);
     return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+int carLod()
+{
+    static pf::LazyInt setting;
+    const int v = setting.get("race_car_lod", 0);
+    return v < 0 ? 0 : v > 2 ? 2 : v;
 }
 
 bool lodTrace()
@@ -130,9 +139,23 @@ float distanceSq(win32::WinApplication* app, x86::CPU& cpu, reg32 self)
     if (!player)
         return -1.0f;
     const reg32 p = guestCall(app, cpu, rc::ld32(rc::ld32(player) + 0xc), player, {});
-    const reg32 o = guestCall(app, cpu, rc::ld32(rc::ld32(owner) + 0x20), owner, {});
+    const reg32 o = guestCall(app, cpu, rc::ld32(rc::ld32(owner) + 0xc), owner, {});
     if (!p || !o || cpu.terminate)
         return -1.0f;
+    static unsigned s_dumped;
+    if (s_dumped < 4)
+    {
+        ++s_dumped;
+        auto vec = [](reg32 v) { return v ? v : 0; };
+        pf::logInfo("race_ai_pos: AI %08x vt %08x owner %08x vt %08x (+0xc %08x -> %08x: %.1f %.1f %.1f) player %08x "
+                    "vt %08x (+0xc %08x -> %08x: %.1f %.1f %.1f) ai+0x34 %08x +0x38 %08x +0x3c %08x +0x48 %08x",
+                    unsigned(self), unsigned(rc::ld32(self)), unsigned(owner), unsigned(rc::ld32(owner)),
+                    unsigned(rc::ld32(rc::ld32(owner) + 0xc)), unsigned(o), double(rc::ldf32(vec(o))),
+                    double(rc::ldf32(o + 4)), double(rc::ldf32(o + 8)), unsigned(player), unsigned(rc::ld32(player)),
+                    unsigned(rc::ld32(rc::ld32(player) + 0xc)), unsigned(p), double(rc::ldf32(p)),
+                    double(rc::ldf32(p + 4)), double(rc::ldf32(p + 8)), unsigned(rc::ld32(self + 0x34)),
+                    unsigned(rc::ld32(self + 0x38)), unsigned(rc::ld32(self + 0x3c)), unsigned(rc::ld32(self + 0x48)));
+    }
     const float dx = rc::ldf32(o) - rc::ldf32(p), dy = rc::ldf32(o + 4) - rc::ldf32(p + 4),
                 dz = rc::ldf32(o + 8) - rc::ldf32(p + 8);
     return dx * dx + dy * dy + dz * dz;
@@ -214,6 +237,20 @@ void sub_4366c0(win32::WinApplication* app, x86::CPU& cpu)
 
 void sub_7da590(win32::WinApplication* app, x86::CPU& cpu)
 {
+    const int lower = carLod();
+    if (lower && rc::ld32(cpu.esp + 8) == 2)   // usage 2: a race opponent
+    {
+        const reg32 self = cpu.ecx;
+        sub_7da590_guest(app, cpu);
+        const int32_t lo = int32_t(rc::ld32(self + 8)), hi = int32_t(rc::ld32(self + 0xc));
+        const int32_t to = lo + lower > hi ? hi : lo + lower;
+        rc::st32(self + 8, reg32(to));
+        static unsigned s_logged;
+        if (s_logged++ < 8)
+            pf::logInfo("race_car_lod: opponent RideInfo %08x type %d: LOD %d..%d -> %d..%d", unsigned(self),
+                        int(rc::ld32(self)), int(lo), int(hi), int(to), int(hi));
+        return;
+    }
     if (!lodTrace())
     {
         sub_7da590_guest(app, cpu);
@@ -224,7 +261,7 @@ void sub_7da590(win32::WinApplication* app, x86::CPU& cpu)
                 a4 = rc::ld32(cpu.esp + 16), a5 = rc::ld32(cpu.esp + 20);
     sub_7da590_guest(app, cpu);
     static unsigned s_count;
-    if (++s_count > 400)
+    if (rc::ld32(GameFlow) <= 3 || ++s_count > 400)   // front end (flow <= 3): menu cars, not logged
         return;
     pf::logInfo("race_lod: RideInfo %08x setup from %08x: type %d usage %d args %08x %08x %08x, flow %u race %d -> "
                 "lod %d..%d fe %d..%d",

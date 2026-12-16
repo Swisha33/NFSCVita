@@ -50,3 +50,8 @@ function, plus the mean-frame difference per car. Results go to work/percar_diff
   logged ("race_ai_skip: AI ... m from the player") to confirm the positions on the device.
 - The lookup natives (solids_lookup.cpp) were compared with 00558360 / 0055c830 instruction by instruction
   (bounds, signed loop / unsigned keys, walk back over equal keys, MRU relink order): equivalent.
+
+## Results (2026-12-16, Quick Race, 6 opponents, 200 s each)
+- Opponent position: owner virtual +0xc (not +0x20); grid distances 4-8 m. Opponents = usage 2 in 007da590.
+- 3D fps: base 22.7, race_ai_skip=2 22.0, race_car_lod=1 21.6: no gain (noise). Races are GPU-bound (~24 s of
+  GPU waits per 200 s in all three); AI + physics total 2-3 ms per frame. Both settings stay off (experimental).
