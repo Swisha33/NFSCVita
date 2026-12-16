@@ -55,3 +55,11 @@ function, plus the mean-frame difference per car. Results go to work/percar_diff
 - Opponent position: owner virtual +0xc (not +0x20); grid distances 4-8 m. Opponents = usage 2 in 007da590.
 - 3D fps: base 22.7, race_ai_skip=2 22.0, race_car_lod=1 21.6: no gain (noise). Races are GPU-bound (~24 s of
   GPU waits per 200 s in all three); AI + physics total 2-3 ms per frame. Both settings stay off (experimental).
+
+## Correction: races are not GPU-bound (2026-12-16, run qrA perf lines)
+- Race windows: frame 40-50 ms = all game thread; GPU busy 27-35 ms per frame (below the frame). The gxm "frame
+  slot waits" are the display side, not the game thread.
+- The game thread waits on the sound lock in race windows ~1.75-2.1 s per 10 s (~8 ms a frame; EAXSound update
+  12 ms per call, ~8 ms of it blocked), free roam with no opponents ~0.25 s per 10 s. The per-car cost is on the
+  audio side: the audio thread holds the lock ~48 % (engine synthesis 005373b0, skid bank routine 2 per car per
+  tick; STATUS 12-12).
