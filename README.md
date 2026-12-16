@@ -263,6 +263,7 @@ in its Options menu and are kept between starts.
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
 | `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
 | `load_slice` | `on` (default), `off` | Loads streamed track sections over several frames while driving, so the game hitches less |
+| `race_traffic` | `0`-`100` (default `100`) | Traffic in races, in percent of the race's own traffic setting; free roam is not changed |
 | `online` | `on` (default), `off` | Online play on the Warehouse server (see [Online play](#online-play-optional)); `off` keeps the port offline |
 | `console_log` | `off` (default), `on` | Also print the log to a debug console |
 

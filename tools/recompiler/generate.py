@@ -71,6 +71,8 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x89F4F6, 0x8AA340, 0x8B6844, 
                     0x79FDB0, 0x79FA60,  # scenery_natives.cpp (scenery tree walk, one instance)
                     0x69C5D0,  # jdlz_native.cpp (JDLZ decompressor)
                     0x79B620,  # native_math.cpp (point in polygon of the track section lookups)
+                    0x55C830, 0x558360,  # solids_lookup.cpp (solid lookup by key over the loaded packs, sorted table search)
+                    0x422CC0, 0x7DA590, 0x4366C0,  # race_cars.cpp (race traffic density scale, RideInfo LOD setup trace, opponent AI skip)
                     0x742DF0,  # hud_natives.cpp (HUD map line mesh draw)
                     0x699230, 0x5612C0,  # census.cpp (frame part markers: display call, event flush)
                     0x521FE0, 0x8CF74B,
