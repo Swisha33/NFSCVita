@@ -63,6 +63,18 @@ The recompiler disassembles with Capstone (BSD 3-Clause License), version pinned
 `tools/recompiler/requirements.txt`. It is not part of the repository: pip or `tools/recompiler/bootstrap.py`
 installs it into `.pydeps/`.
 
+## Updater: package head template and install steps
+
+`src/launcher/head_template.h` holds the package-head template from [SKGleba/VitaDeploy](https://github.com/SKGleba/VitaDeploy)
+(MIT License, copyright 2021 skgleba), taken from vitacompanion's copy; `src/launcher/promote.cpp` follows the head.bin
+preparation of vitacompanion's `promote.c` (MIT License, copyright 2019 devnoname120). The SHA-1, SHA-256, inflate and
+ZIP code is our own.
+
+## GitHub root certificates
+
+`src/launcher/github_roots.h` embeds two public CA root certificates (USERTrust RSA Certification Authority, ISRG Root
+X1) so the Vita can check GitHub's HTTPS certificates for the update check.
+
 ## LLVM compiler-rt
 
 The optional profile-guided build links compiler-rt's profile runtime (Apache License 2.0 with LLVM Exceptions). It

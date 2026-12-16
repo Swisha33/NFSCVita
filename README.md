@@ -135,6 +135,15 @@ that stands in for them (not run by EA or by this project). You need Wi-Fi and t
 
 Login, the lobby with its chat, creating and joining games work. `online=off` keeps the port offline.
 
+### Updates
+
+From the next release on, the game looks for a newer release on GitHub when it starts (only with Wi-Fi on; without a
+connection it starts as usual). If there is one, it asks: Cross downloads it (about 16 MB) and Circle plays the
+current version. The download is checked against the SHA-256 GitHub lists for it. Because an app cannot replace its
+own files, a small second app, **NFSC Updater**, does the install: the game installs it the first time it is needed
+(it appears on the home screen), it installs the update like VitaShell would, deletes the download and starts the game
+again. Saves and settings stay. `update_check=off` turns the check off; installing a VPK by hand still works too.
+
 ### Languages
 
 The game runs in the language of your PC copy. A copy installed in another language (French, German, Spanish, ...)
@@ -227,6 +236,7 @@ in its Options menu and are kept between starts.
 | `carbon_particles` / `carbon_sky` | `on` (default), `off` | Smoke and flares / the moving cloud sky |
 | `car_reflections` | `on` (default), `off` | The car environment pass; off is faster but cars look flat in dark streets |
 | `frame_rate` | `30` (default), `60` | Frame cap |
+| `update_check` | `on` (default), `off` | At start (Wi-Fi only), look for a newer release on GitHub and offer to install it, see [Updates](#updates) |
 | `plugin_check` | `on` (default), `off` | Before the game starts, a message names any required plugin (CapUnlocker, PSVshell, DMR) missing from `*KERNEL` in the tai `config.txt` |
 | `language` | `auto` (default), `english`, `english_uk`, `french`, `german`, `italian`, `spanish`, `mexican`, `dutch`, `swedish`, `danish`, `finnish`, `polish`, `hungarian`, `czech` | Text language, see [Languages](#languages) |
 | `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |

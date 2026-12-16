@@ -5,6 +5,10 @@
 
 #include "cfgui.h"
 #include "save.h"
+#include "screen.h"
+#include "promote.h"
+#include "unzip.h"
+#include "update.h"
 #include <platform/cfgfile.h>
 #include <platform/log.h>
 #include <psp2/appmgr.h>
@@ -12,6 +16,8 @@
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/power.h>
@@ -25,6 +31,9 @@
 #include <vector>
 #include <string>
 
+// The update check holds the VPK (16 MB) and one unpacked file (game.bin, ~40 MB) at once.
+extern "C" { int _newlib_heap_size_user = 96 * 1024 * 1024; }
+
 namespace
 {
 
@@ -32,95 +41,6 @@ using namespace nfsc;
 
 const char* const GameFolder = "ux0:data/NFSCVITA";
 const char* const Game = "app0:game.bin";
-const uint32_t FrameBytes = 2 * 1024 * 1024;    // 960 x 544 x 4 rounded up to the 256 KB CDRAM granule
-
-uint32_t buttons(const SceCtrlData& pad)
-{
-    static const struct { uint32_t sce, ui; } Map[] = {
-        { SCE_CTRL_UP, cfgui::BtnUp }, { SCE_CTRL_DOWN, cfgui::BtnDown }, { SCE_CTRL_LEFT, cfgui::BtnLeft },
-        { SCE_CTRL_RIGHT, cfgui::BtnRight }, { SCE_CTRL_CROSS, cfgui::BtnCross }, { SCE_CTRL_CIRCLE, cfgui::BtnCircle },
-        { SCE_CTRL_SQUARE, cfgui::BtnSquare }, { SCE_CTRL_TRIANGLE, cfgui::BtnTriangle },
-        { SCE_CTRL_LTRIGGER, cfgui::BtnL }, { SCE_CTRL_RTRIGGER, cfgui::BtnR }, { SCE_CTRL_START, cfgui::BtnStart },
-        { SCE_CTRL_SELECT, cfgui::BtnSelect },
-    };
-    uint32_t result = 0;
-    for (const auto& m : Map)
-        result |= (pad.buttons & m.sce) ? m.ui : 0;
-    return result;
-}
-
-cfgui::Input readInput()
-{
-    SceCtrlData pad;
-    memset(&pad, 0, sizeof(pad));
-    sceCtrlPeekBufferPositive(0, &pad, 1);
-    cfgui::Input input;
-    input.buttons = buttons(pad);
-    input.stickX = pad.lx;
-    input.stickY = pad.ly;
-    SceTouchData touch;
-    memset(&touch, 0, sizeof(touch));
-    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 0 && touch.reportNum > 0)
-    {
-        input.touch = true;
-        input.touchX = touch.report[0].x / 2;
-        input.touchY = touch.report[0].y / 2;
-    }
-    return input;
-}
-
-// Two CDRAM framebuffers and a canvas drawn in main memory.
-class Screen
-{
-public:
-    bool open()
-    {
-        if (m_font)
-            return true;
-        m_block = sceKernelAllocMemBlock("launcher", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 2 * FrameBytes, nullptr);
-        void* base = nullptr;
-        m_pixels = static_cast<uint32_t*>(malloc(size_t(cfgui::Width) * cfgui::Height * 4));
-        if (m_block < 0 || sceKernelGetMemBlockBase(m_block, &base) < 0 || !m_pixels)
-            return false;
-        m_frames[0] = static_cast<uint32_t*>(base);
-        m_frames[1] = m_frames[0] + FrameBytes / 4;
-        const cfgui::Font* system = cfgui::openSystemFont();
-        m_font = system ? system : &cfgui::bundledFont();
-        sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
-        sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
-        return true;
-    }
-
-    cfgui::Canvas canvas() { return cfgui::Canvas{ m_pixels, cfgui::Width, cfgui::Height, cfgui::Width }; }
-    const cfgui::Font& font() const { return *m_font; }
-
-    void present()
-    {
-        uint32_t* target = m_frames[m_next];
-        m_next ^= 1;
-        memcpy(target, m_pixels, size_t(cfgui::Width) * cfgui::Height * 4);
-        SceDisplayFrameBuf frame;
-        memset(&frame, 0, sizeof(frame));
-        frame.size = sizeof(frame);
-        frame.base = target;
-        frame.pitch = cfgui::Width;
-        frame.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-        frame.width = cfgui::Width;
-        frame.height = cfgui::Height;
-        sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
-        sceDisplayWaitVblankStart();
-        if ((++m_count & 63) == 0)
-            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
-    }
-
-private:
-    SceUID m_block = -1;
-    uint32_t* m_pixels = nullptr;
-    uint32_t* m_frames[2] = {};
-    const cfgui::Font* m_font = nullptr;
-    int m_next = 0;
-    unsigned m_count = 0;
-};
 
 // Shown when the game cannot be started; any button closes the launcher.
 [[noreturn]] void fail(Screen& screen, const std::string& line)
@@ -227,6 +147,148 @@ void warnPlugins(Screen& screen, const std::vector<std::string>& missing)
             pf::logShutdown();
             sceKernelExitProcess(0);
         }
+    }
+}
+
+// True when ux0:app/NFSCUPDT0/eboot.bin is the same file as app0:updater/eboot.bin.
+bool updaterCurrent()
+{
+    auto read = [](const char* path, std::string& out) {
+        out.clear();
+        const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+        if (fd < 0)
+            return false;
+        char buffer[16384];
+        int n;
+        while ((n = sceIoRead(fd, buffer, sizeof(buffer))) > 0)
+            out.append(buffer, n);
+        sceIoClose(fd);
+        return true;
+    };
+    std::string mine, theirs;
+    return read("app0:updater/eboot.bin", mine) && read("ux0:app/NFSCUPDT0/eboot.bin", theirs) && mine == theirs;
+}
+
+// Update check (setting update_check, default on): the newest GitHub release; if it is newer than this build, ask,
+// download, install over the app's files and restart. Any network problem just starts the game.
+// update_force=on offers the newest release even when it is not newer, =install also installs it unasked (tests).
+void checkUpdate(Screen& screen, const std::string& cfgText)
+{
+    std::string value;
+    bool enabled = true, force = false;
+    if (pf::cfgfile::find(cfgText, "update_check", &value) && !pf::cfgfile::parseBool(value.c_str(), &enabled))
+        enabled = true;
+    // update_force=install also skips the question (unattended tests).
+    bool unattended = false;
+    if (pf::cfgfile::find(cfgText, "update_force", &value))
+    {
+        unattended = value == "install";
+        if (unattended)
+            force = true;
+        else if (!pf::cfgfile::parseBool(value.c_str(), &force))
+            force = false;
+    }
+    if (!enabled)
+    {
+        pf::logInfo("update: off (update_check=off)");
+        return;
+    }
+    if (!updater::netStart())
+        return;
+    updater::Release release;
+    if (!updater::latestRelease(release))
+        return;
+    const int newer = updater::compareVersions(release.tag, NFSU_VERSION);
+    pf::logInfo("update: this build %s, newest %s%s", NFSU_VERSION, release.tag.c_str(), force ? " (update_force)" : "");
+    if (newer <= 0 && !force)
+        return;
+    if (!screen.open())
+        return;
+    auto show = [&](const std::vector<std::string>& lines) {
+        cfgui::Canvas canvas = screen.canvas();
+        cfgui::drawMessage(canvas, screen.font(), lines);
+        screen.present();
+    };
+    uint32_t previous = ~0u;
+    for (; !unattended;)
+    {
+        show({ "Update available: " + release.tag, "You have v" + std::string(NFSU_VERSION) + ".",
+               "Download (about 16 MB) and install it now?", "Cross: update    Circle: play now" });
+        const uint32_t held = readInput().buttons;
+        const uint32_t pressed = held & ~previous;
+        previous = held;
+        if (pressed & cfgui::BtnCircle)
+        {
+            pf::logInfo("update: declined");
+            return;
+        }
+        if (pressed & cfgui::BtnCross)
+            break;
+    }
+    std::vector<uint8_t> vpk;
+    uint64_t shown = 0;
+    show({ "Downloading " + release.tag + "...", "" });
+    const bool got = updater::download(release.vpkUrl, vpk, [&](uint64_t done, uint64_t total) {
+            if (done - shown < 256 * 1024)
+                return;
+            shown = done;
+            char line[64];
+            if (total)
+                snprintf(line, sizeof(line), "%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
+            else
+                snprintf(line, sizeof(line), "%.1f MB", done / 1048576.0);
+            show({ "Downloading " + release.tag + "...", line });
+        }, true);
+    pf::logInfo("update: download %s, %u bytes", got ? "done" : "FAILED", unsigned(vpk.size()));
+    std::string error;
+    bool ok = false;
+    if (!got)
+        error = "The download failed (see launcher.log).";
+    else
+        ok = updater::unpack(vpk, release.vpkSha256, error,
+                             [&](const std::string& line) { show({ "Preparing " + release.tag, line }); });
+    vpk.clear();
+    vpk.shrink_to_fit();
+    // The updater app (app0:updater, title NFSCUPDT0) installs the unpacked folder: this app cannot replace itself.
+    // It is (re)installed whenever its eboot differs from the one in this VPK.
+    if (ok && !updaterCurrent())
+    {
+        show({ "Preparing " + release.tag, "Installing the updater..." });
+        const std::string folder = "ux0:temp/nfscupdt_pkg";
+        updater::removeTree(folder);
+        sceIoMkdir("ux0:temp", 0777);
+        ok = updater::copyFile("app0:updater/eboot.bin", folder + "/eboot.bin") &&
+             updater::copyFile("app0:updater/param.sfo", folder + "/sce_sys/param.sfo") &&
+             updater::copyFile("app0:updater/icon0.png", folder + "/sce_sys/icon0.png");
+        std::string detail;
+        const int r = ok ? promote::installFolder(folder, detail) : -1;
+        if (r < 0)
+        {
+            ok = false;
+            error = "The updater could not be installed (" + (detail.empty() ? std::string("copy") : detail) + ").";
+            updater::removeTree(folder);
+            updater::removeTree(updater::PackageFolder);
+        }
+    }
+    previous = ~0u;
+    for (;;)
+    {
+        if (ok)
+            show({ release.tag + " is downloaded.", "Press any button: the updater installs it and starts the game." });
+        else
+            show({ "The update did not work.", error, "Press any button to play the current version." });
+        const uint32_t held = readInput().buttons;
+        if (unattended || (held & ~previous))
+            break;
+        previous = held;
+    }
+    if (ok)
+    {
+        pf::logInfo("update: starting the updater");
+        const int r = sceAppMgrLaunchAppByUri(0xfffff, "psgm:play?titleid=NFSCUPDT0");
+        pf::logInfo("update: launch updater 0x%08x", unsigned(r));
+        pf::logShutdown();
+        sceKernelExitProcess(0);
     }
 }
 
@@ -338,6 +400,12 @@ int main()
             else
                 pf::logInfo("launcher: required plugins found in the tai config");
         }
+    }
+    {
+        std::string text3;
+        if (pf::cfgfile::readText(configPath.c_str(), &text3) != pf::cfgfile::FileState::Readable)
+            text3.clear();
+        checkUpdate(screen, text3);
     }
     pf::logInfo("launcher: starting %s at %llu us", Game, (unsigned long long)sceKernelGetProcessTimeWide());
     const int result = sceAppMgrLoadExec(Game, nullptr, nullptr);

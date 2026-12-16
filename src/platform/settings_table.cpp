@@ -29,6 +29,7 @@ const Setting s_table[] =
     // ---- General ----
     BOOL("show_configurator_on_boot", General, 0, "Show the start-up screen (press START to configure) before the game boots. The LiveArea's Settings button opens this screen either way.", 0),
     ENUM("cpu_clock", General, 0, "0|333|444|500", "CPU clock set at start in MHz; 0 leaves it to PSVshell. 500 is fastest and uses more battery.", 0),
+    BOOL("update_check", General, 1, "At start, look for a newer release on GitHub (Wi-Fi only) and offer to download and install it.", 0),
     BOOL("plugin_check", General, 1, "Before the game starts, warn when CapUnlocker, PSVshell or DMR is missing from the *KERNEL section of tai config.txt.", 0),
     ENUM("language", General, 0, "auto|english|english_uk|french|german|italian|spanish|mexican|dutch|swedish|danish|finnish|polish|hungarian|czech", "Text language of the menus and subtitles. auto takes English when its files are in LANGUAGES, else the language your copy has. Voices always come from your copy's SOUND/SPEECH files.", 0),
     ENUM("skip_movies", General, 0, "auto|on|off", "Skip the movies. auto plays them when MOVIES holds the .mp4 copies made by the PC movie converter (full speed) and skips them otherwise; off plays them anyway (about half speed without the .mp4 copies).", 0),

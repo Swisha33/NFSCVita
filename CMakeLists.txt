@@ -212,6 +212,7 @@ option(NFSC_LAUNCHER "VPK: the launcher as eboot.bin, the game as game.bin" ON)
 add_executable(NFSCLaunch.elf
   src/launcher/main.cpp src/launcher/cfgui.cpp src/launcher/cfgui_draw.cpp src/launcher/cfgui_assets.cpp
   src/launcher/cfgui_sysfont.cpp src/launcher/save.cpp src/launcher/log.cpp
+  src/launcher/unzip.cpp src/launcher/update.cpp src/launcher/promote.cpp
   src/platform/settings_table.cpp src/platform/cfgfile.cpp src/platform/textfile.cpp)
 target_compile_options(NFSCLaunch.elf PRIVATE ${NFSU_COMMON_FLAGS} -O2 -Wno-unused-variable)
 target_compile_definitions(NFSCLaunch.elf PRIVATE ${NFSU_RUNTIME_DEFINES})
@@ -225,6 +226,11 @@ target_link_libraries(NFSCLaunch.elf
   SceAppMgr_stub
   SceAppUtil_stub
   SceCtrl_stub
+  SceHttp_stub
+  SceNet_stub
+  SceNetCtl_stub
+  SceSsl_stub
+  ScePromoterUtil_stub
   SceDisplay_stub
   SceIofilemgr_stub
   SceKernelThreadMgr_stub
@@ -239,9 +245,36 @@ target_link_libraries(NFSCLaunch.elf
   m
 )
 vita_create_self(NFSCLaunch.self NFSCLaunch.elf UNSAFE)
+
+# The updater app (src/updater, title NFSCUPDT0): installs a downloaded update, because an app cannot replace its own
+# files. Shipped inside the VPK under updater/ (eboot, param.sfo, icon); the launcher installs it when needed.
+add_executable(NFSCUpdater.elf
+  src/updater/main.cpp src/launcher/promote.cpp src/launcher/cfgui.cpp src/launcher/cfgui_draw.cpp
+  src/launcher/cfgui_assets.cpp src/launcher/cfgui_sysfont.cpp src/launcher/log.cpp
+  src/platform/settings_table.cpp src/platform/cfgfile.cpp src/platform/textfile.cpp)
+target_compile_options(NFSCUpdater.elf PRIVATE ${NFSU_COMMON_FLAGS} -O2 -Wno-unused-variable)
+target_compile_definitions(NFSCUpdater.elf PRIVATE ${NFSU_RUNTIME_DEFINES})
+target_include_directories(NFSCUpdater.elf PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/launcher)
+target_link_options(NFSCUpdater.elf PRIVATE -Wl,--gc-sections)
+if(NFSU_CLANG)
+  target_link_options(NFSCUpdater.elf PRIVATE "-Wl,-T,${NFSU_LLD_SCRIPT}")
+endif()
+target_link_libraries(NFSCUpdater.elf stdc++ SceAppMgr_stub SceCtrl_stub SceDisplay_stub SceIofilemgr_stub
+  SceKernelThreadMgr_stub SceLibKernel_stub ScePgf_stub ScePower_stub SceProcessmgr_stub SceSysmem_stub
+  SceSysmodule_stub SceTouch_stub ScePromoterUtil_stub SceAppUtil_stub c m)
+vita_create_self(NFSCUpdater.self NFSCUpdater.elf UNSAFE)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/updater_param.sfo
+  COMMAND vita-mksfoex -s TITLE_ID=NFSCUPDT0 -s APP_VER=${VITA_VERSION} -d ATTRIBUTE2=0 "NFSC Updater"
+          ${CMAKE_BINARY_DIR}/updater_param.sfo
+  VERBATIM)
+add_custom_target(NFSCUpdater-sfo DEPENDS ${CMAKE_BINARY_DIR}/updater_param.sfo)
+
 if(NFSC_LAUNCHER)
   set(NFSC_VPK_EBOOT NFSCLaunch.self)
-  set(NFSC_VPK_GAME FILE ${CMAKE_BINARY_DIR}/NFSCVita.self game.bin)
+  set(NFSC_VPK_GAME FILE ${CMAKE_BINARY_DIR}/NFSCVita.self game.bin
+    FILE ${CMAKE_BINARY_DIR}/NFSCUpdater.self updater/eboot.bin
+    FILE ${CMAKE_BINARY_DIR}/updater_param.sfo updater/param.sfo
+    FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png updater/icon0.png)
 else()
   set(NFSC_VPK_EBOOT NFSCVita.self)
   set(NFSC_VPK_GAME "")
@@ -280,5 +313,5 @@ vita_create_vpk(NFSCVita.vpk ${VITA_TITLEID} ${NFSC_VPK_EBOOT}
   FILE ${CMAKE_SOURCE_DIR}/assets/glyphs.bin glyphs.bin
 )
 if(NFSC_LAUNCHER)
-  add_dependencies(NFSCVita.vpk-vpk NFSCVita.self-self)
+  add_dependencies(NFSCVita.vpk-vpk NFSCVita.self-self NFSCUpdater.self-self NFSCUpdater-sfo)
 endif()
