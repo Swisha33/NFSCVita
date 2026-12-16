@@ -20,6 +20,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
+#include <strings.h>
+#include <vector>
 #include <string>
 
 namespace
@@ -145,6 +148,88 @@ private:
     }
 }
 
+// The required kernel plugins (README "Requirements"), looked up by file name in the *KERNEL section of taiHEN's
+// config (ux0:tai/config.txt wins over ur0:tai/config.txt, as in taiHEN). A config that cannot be read skips the check.
+std::vector<std::string> missingPlugins()
+{
+    static const struct { const char* file; const char* name; } Required[] = {
+        { "capunlocker.skprx", "CapUnlocker" }, { "psvshell.skprx", "PSVshell" }, { "dmr.skprx", "DMR" } };
+    std::string text;
+    if (pf::cfgfile::readText("ux0:tai/config.txt", &text) != pf::cfgfile::FileState::Readable &&
+        pf::cfgfile::readText("ur0:tai/config.txt", &text) != pf::cfgfile::FileState::Readable)
+    {
+        pf::logInfo("launcher: no readable tai config.txt, plugin check skipped");
+        return {};
+    }
+    bool found[3] = {};
+    bool kernel = false;
+    size_t start = 0;
+    while (start < text.size())
+    {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string line = text.substr(start, end - start);
+        start = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+            line.pop_back();
+        size_t first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line[first] == '#')
+            continue;
+        line = line.substr(first);
+        if (line[0] == '*')
+        {
+            kernel = strcasecmp(line.c_str(), "*KERNEL") == 0;
+            continue;
+        }
+        if (!kernel)
+            continue;
+        for (char& c : line)
+            c = char(tolower(static_cast<unsigned char>(c)));
+        const size_t slash = line.find_last_of("/:");
+        const std::string file = slash == std::string::npos ? line : line.substr(slash + 1);
+        for (int i = 0; i < 3; ++i)
+            found[i] = found[i] || file == Required[i].file;
+    }
+    std::vector<std::string> missing;
+    for (int i = 0; i < 3; ++i)
+        if (!found[i])
+            missing.push_back(Required[i].name);
+    return missing;
+}
+
+// Shown before the game when a required plugin is not in the tai config: Cross starts anyway, Circle closes.
+void warnPlugins(Screen& screen, const std::vector<std::string>& missing)
+{
+    std::string names;
+    for (const std::string& name : missing)
+        names += (names.empty() ? "" : ", ") + name;
+    pf::logError("launcher: required plugins not in tai config.txt *KERNEL: %s", names.c_str());
+    if (!screen.open())
+        return;
+    uint32_t previous = ~0u;
+    for (;;)
+    {
+        cfgui::Canvas canvas = screen.canvas();
+        cfgui::drawMessage(canvas, screen.font(), { "Required plugins missing: " + names,
+            "Install them under *KERNEL in ur0:tai/config.txt and reboot",
+            "(see the README's Requirements on GitHub).",
+            "Without them the game is slower or may run out of memory.",
+            "Cross: start anyway    Circle: close" });
+        screen.present();
+        const uint32_t held = readInput().buttons;
+        const uint32_t pressed = held & ~previous;
+        previous = held;
+        if (pressed & cfgui::BtnCross)
+            return;
+        if (pressed & cfgui::BtnCircle)
+        {
+            pf::logShutdown();
+            sceKernelExitProcess(0);
+        }
+    }
+}
+
 std::string cfgUnreadable(const std::string& cfgPath)
 {
     return cfgPath + " is unable to be read, using default settings";
@@ -238,6 +323,22 @@ int main()
         configure(screen, configPath, text, state, !requested);
     else
         pf::logInfo("launcher: start-up screen off (show_configurator_on_boot=off)");
+    {
+        // plugin_check=off skips the required-plugin warning.
+        bool check = true;
+        std::string text2;
+        if (pf::cfgfile::readText(configPath.c_str(), &text2) == pf::cfgfile::FileState::Readable &&
+            pf::cfgfile::find(text2, "plugin_check", &value) && !pf::cfgfile::parseBool(value.c_str(), &check))
+            check = true;
+        if (check)
+        {
+            const std::vector<std::string> missing = missingPlugins();
+            if (!missing.empty())
+                warnPlugins(screen, missing);
+            else
+                pf::logInfo("launcher: required plugins found in the tai config");
+        }
+    }
     pf::logInfo("launcher: starting %s at %llu us", Game, (unsigned long long)sceKernelGetProcessTimeWide());
     const int result = sceAppMgrLoadExec(Game, nullptr, nullptr);
     while (result >= 0)

@@ -91,7 +91,7 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
    instructions; all three go under `*KERNEL` in `ur0:tai/config.txt`, then reboot). CapUnlocker lets the port use the
    Vita's fourth CPU core; in PSVshell set the CPU to 500 MHz; DMR gives the game 16 MB more memory. The speeds in this
    README were measured with all three. Without DMR the game still starts, but with less memory (the log says
-   "budget not grown").
+   "budget not grown"). The game warns at start when one of the three is missing from the tai `config.txt`.
 4. Start the game from the home screen.
 
 If the game closes right away, `ux0:data/NFSCVITA/nfscvita.log` says why (most often: a missing file or a different
@@ -134,6 +134,14 @@ that stands in for them (not run by EA or by this project). You need Wi-Fi and t
 4. Log in with your Warehouse in-game name and password; the game's "auto login" option remembers them.
 
 Login, the lobby with its chat, creating and joining games work. `online=off` keeps the port offline.
+
+### Languages
+
+The game runs in the language of your PC copy. A copy installed in another language (French, German, Spanish, ...)
+has that language in-game: menus, subtitles and the voices. `language=auto` (the default) uses English text when
+`LANGUAGES/English_*.bin` is there and otherwise the language your copy has; `language=german` etc. picks another
+language whose files are in `LANGUAGES`. The voices are part of `SOUND/SPEECH` and always stay those of your copy:
+for English voices, copy `SOUND/SPEECH` and `LANGUAGES` from an English install.
 
 ## Controls
 
@@ -219,6 +227,8 @@ in its Options menu and are kept between starts.
 | `carbon_particles` / `carbon_sky` | `on` (default), `off` | Smoke and flares / the moving cloud sky |
 | `car_reflections` | `on` (default), `off` | The car environment pass; off is faster but cars look flat in dark streets |
 | `frame_rate` | `30` (default), `60` | Frame cap |
+| `plugin_check` | `on` (default), `off` | Before the game starts, a message names any required plugin (CapUnlocker, PSVshell, DMR) missing from `*KERNEL` in the tai `config.txt` |
+| `language` | `auto` (default), `english`, `english_uk`, `french`, `german`, `italian`, `spanish`, `mexican`, `dutch`, `swedish`, `danish`, `finnish`, `polish`, `hungarian`, `czech` | Text language, see [Languages](#languages) |
 | `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |
 | `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
 | `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |

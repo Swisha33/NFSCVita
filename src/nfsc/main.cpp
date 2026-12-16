@@ -1455,6 +1455,70 @@ int main(int, char**)
     // 007346b0; registry.txt in the data folder supplies them.
     win32::registry::load(dataPath("registry.txt").c_str());
     {
+        // Text language: registry REG_SZ "Language" (names table 0x00a65588, read by 007346b0) picks
+        // LANGUAGES/<PREFIX>_*.bin (prefix table 0x00a5eac4). Voices come from the SOUND/SPEECH files themselves, so
+        // a localized copy speaks its own language whatever this says. Setting language: auto (default) takes
+        // English when its files are there, else the one language the folder holds; a name forces that language
+        // if its files exist.
+        struct Lang { const char* setting; const char* prefix; const char* registry; };
+        static const Lang Langs[] = {
+            { "english", "ENGLISH", "English US" }, { "english_uk", "ENGLISH", "English UK" },
+            { "french", "FRENCH", "French" }, { "german", "GERMAN", "German" }, { "italian", "ITALIAN", "Italian" },
+            { "spanish", "SPANISH", "Spanish" }, { "mexican", "MEXICAN", "Spanish (Mexican)" },
+            { "dutch", "DUTCH", "Dutch" }, { "swedish", "SWEDISH", "Swedish" }, { "danish", "DANISH", "Danish" },
+            { "finnish", "FINNISH", "Finnish" }, { "polish", "POLISH", "Polish" },
+            { "hungarian", "HUNGARIAN", "Hungarian" }, { "czech", "CZECH", "Czech" } };
+        const size_t count = sizeof(Langs) / sizeof(Langs[0]);
+        bool present[sizeof(Langs) / sizeof(Langs[0])] = {};
+        std::string found;
+        const SceUID dir = sceIoDopen((s_dataDirectory + "/LANGUAGES").c_str());
+        if (dir >= 0)
+        {
+            SceIoDirent entry;
+            while (sceIoDread(dir, &entry) > 0)
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const std::string want = std::string(Langs[i].prefix) + "_FRONTEND.BIN";
+                    if (strcasecmp(entry.d_name, want.c_str()) == 0)
+                        present[i] = true;
+                }
+            sceIoDclose(dir);
+        }
+        for (size_t i = 0; i < count; ++i)
+            if (present[i] && (i == 0 || Langs[i].prefix != Langs[i - 1].prefix))
+                found += std::string(found.empty() ? "" : " ") + Langs[i].prefix;
+        const std::string mode = pf::Config::getString("language", "auto");
+        int pick = -1;
+        for (size_t i = 0; i < count; ++i)
+            if (strcasecmp(mode.c_str(), Langs[i].setting) == 0)
+            {
+                if (present[i])
+                    pick = int(i);
+                else
+                    pf::logError("language: %s set, but LANGUAGES/%s_Frontend.bin is missing: auto instead",
+                                 mode.c_str(), Langs[i].prefix);
+            }
+        if (pick < 0)
+        {
+            if (present[0])
+                pick = 0;
+            else
+                for (size_t i = 0; i < count && pick < 0; ++i)
+                    if (present[i])
+                        pick = int(i);
+        }
+        if (pick >= 0)
+        {
+            using namespace win32::registry;
+            Key* key = find(root(win32::HKEY_LOCAL_MACHINE),
+                            "Software\\Electronic Arts\\Electronic Arts\\Need for Speed Carbon", true);
+            const char* name = Langs[pick].registry;
+            setValue(key, "Language", REG_SZ, name, x86::reg32(strlen(name) + 1));
+        }
+        pf::logInfo("language: %s (setting %s; LANGUAGES holds: %s)", pick >= 0 ? Langs[pick].registry : "game default",
+                    mode.c_str(), found.empty() ? "nothing" : found.c_str());
+    }
+    {
         // The game applies its detail preset (from the adapter id, setting gfx_detail) only on a first start: no
         // "FirstTime" value in HKLM\Software\Electronic Arts\Need for Speed Carbon (007346b0); later starts keep the
         // player's video settings. A changed gfx_detail writes that preset's values once (below).
