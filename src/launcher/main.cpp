@@ -282,6 +282,8 @@ void checkUpdate(Screen& screen, const std::string& cfgText)
             updater::removeTree(updater::PackageFolder);
         }
     }
+    if (!ok)
+        pf::logInfo("update: failed: %s", error.c_str());
     previous = ~0u;
     for (;;)
     {

@@ -16,6 +16,7 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include <cmath>
 #include <cstdio>
 
 // MainLoop's calls in its order (0x006b7957-0x006b7bcc).
@@ -237,13 +238,59 @@ const x86::reg32 SimAccumulator = 0x00b4d7ec, SimStep = 0x009ebb6c, SimEnabled =
 uint32_t s_stepFrames[4] = {};
 uint32_t s_stepsSince = 0;
 
+// Setting sim_adaptive_ms (default 0 = off; experiment 2026-12-17): one step per frame whose length follows the frame,
+// from the sim_hz step up to this many ms. With fixed 30 Hz steps 25-45 % of race frames ran two steps (~70 ms frames,
+// the in-race hitches of run hitchqr: 0x5612c0 30-45 ms). Each frame the step constants simRatePresent (main.cpp) sets
+// once are rewritten: [0x9ebb6c] step, [0x9ec0a8] rate, [0x9db360] the step loop's copy, and the engine's RPM sync
+// gain [0xa63884] for that step length (same formula). Frames shorter than the base step still carry, as before.
+const x86::reg32 SimRate = 0x009ec0a8, SimLoopStep = 0x009db360, RpmSyncGain = 0x00a63884;
+float s_stepMsSum = 0.0f;
+uint32_t s_stepCount = 0;
+
+void simAdaptiveStep(float pending, float base, float maxStep, double inertia)
+{
+    float step = pending < base ? base : pending > maxStep ? maxStep : pending;
+    if (step == pending)
+        step = pending * 0.9999f;   // trunc(pending * rate) must give 1, not 0.99999
+    if (step < base)
+        step = base;
+    rc::store<float>(SimStep, step);
+    rc::store<float>(SimRate, 1.0f / step);
+    rc::store<float>(SimLoopStep, step);
+    const double f60 = 20.0 / 60.0 / inertia;
+    double gain = 20.0;
+    if (f60 < 1.0 && step > 1.0f / 60.0f)
+        gain = (1.0 - std::pow(1.0 - f60, 60.0 * step)) * inertia / step;
+    rc::store<float>(RpmSyncGain, float(gain));
+}
+
 void simServiceRounded(win32::WinApplication* app, x86::CPU& cpu)
 {
     static int s_round = -1;
+    static float s_base = 0.0f, s_max = 0.0f;
+    static double s_inertia = 0.5;
     if (s_round < 0)
+    {
         s_round = pf::Config::getBool("sim_round", false) ? 1 : 0;
+        const int ms = pf::Config::getInt("sim_adaptive_ms", 0);
+        int hz = pf::Config::getInt("sim_hz", 30);
+        if (hz < 20 || hz > 120)
+            hz = 60;
+        if (ms > 0)
+        {
+            s_base = 1.0f / float(hz);
+            s_max = float(ms < 34 ? 34 : ms > 67 ? 67 : ms) / 1000.0f;
+            if (s_max < s_base)
+                s_max = s_base;
+            s_inertia = pf::Config::getInt("sim_sync_inertia_pct", 50) / 100.0;
+            s_round = 0;
+            pf::logInfo("sim_adaptive: one step per frame, %.1f..%.1f ms", s_base * 1000.0f, s_max * 1000.0f);
+        }
+    }
+    const bool on = rc::ld32(SimEnabled) != 0 && rc::ldf32(SimStep) > 0.0f;
+    if (s_max > 0.0f && on)
+        simAdaptiveStep(rc::ldf32(SimAccumulator) + rc::ldf32(cpu.esp + 4), s_base, s_max, s_inertia);
     const float step = rc::ldf32(SimStep);
-    const bool on = rc::ld32(SimEnabled) != 0 && step > 0.0f;
     if (s_round && on && rc::ldf32(SimAccumulator) == 0.0f)
         rc::store<float>(SimAccumulator, 0.5f * step);
     const float before = rc::ldf32(SimAccumulator) + rc::ldf32(cpu.esp + 4);
@@ -255,14 +302,19 @@ void simServiceRounded(win32::WinApplication* app, x86::CPU& cpu)
     if (steps < 0)
         steps = 0;
     ++s_stepFrames[steps > 3 ? 3 : steps];
+    s_stepMsSum += float(steps) * step * 1000.0f;
+    s_stepCount += uint32_t(steps);
     const uint32_t now = pf::ticksUsLow();
     if (now - s_stepsSince >= 10000000u)
     {
         s_stepsSince = now;
         if (pf::perf::enabled())
-            pf::logInfo("sim_steps: 10 s, frames with 0 / 1 / 2 / 3+ steps: %u / %u / %u / %u (sim_round %s)",
-                        unsigned(s_stepFrames[0]), unsigned(s_stepFrames[1]), unsigned(s_stepFrames[2]),
-                        unsigned(s_stepFrames[3]), s_round ? "on" : "off");
+            pf::logInfo("sim_steps: 10 s, frames with 0 / 1 / 2 / 3+ steps: %u / %u / %u / %u (sim_round %s), "
+                        "mean step %.1f ms", unsigned(s_stepFrames[0]), unsigned(s_stepFrames[1]),
+                        unsigned(s_stepFrames[2]), unsigned(s_stepFrames[3]), s_round ? "on" : "off",
+                        s_stepCount ? s_stepMsSum / float(s_stepCount) : 0.0f);
+        s_stepMsSum = 0.0f;
+        s_stepCount = 0;
         s_stepFrames[0] = s_stepFrames[1] = s_stepFrames[2] = s_stepFrames[3] = 0;
     }
 }
