@@ -24,6 +24,7 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/timeline.h>
 #include <platform/sampler.h>
 #include <platform/sync.h>
 #include <platform/time.h>
@@ -835,6 +836,7 @@ void WinApplication::lockContext(const x86::CPU& cpu)
         {
             s_gameReleased = false;
             pf::perf::gameBlocked(pf::perf::Block(s_gameBlock), acquired - s_gameReleasedAt, acquired - start);
+            pf::timeline::span(pf::timeline::KindLockWait, s_gameReleasedAt, acquired, uint32_t(s_gameBlock));
         }
     }
 }

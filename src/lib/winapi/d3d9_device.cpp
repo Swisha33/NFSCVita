@@ -7,6 +7,7 @@
 #include <platform/gxm.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/timeline.h>
 #include <platform/time.h>
 #include <algorithm>
 #include <atomic>
@@ -343,7 +344,7 @@ render::Frame* Device::frame(WinApplication* app, x86::CPU& cpu)
     {
         if (bridge::onQueueThread())
             pf::fatal("d3d9: the queue thread would open a frame (%s)", bridge::runningOpName());
-        const bool timed = pf::perf::hitch();
+        const bool timed = pf::perf::hitch() || pf::timeline::recording();
         const uint32_t start = timed ? pf::perf::now() : 0;
         // The overlapped display thread (display_thread=overlap) records without the execution lock.
         const bool held = app->holdsContext(cpu);
@@ -353,7 +354,11 @@ render::Frame* Device::frame(WinApplication* app, x86::CPU& cpu)
         if (held)
             app->lockContext(cpu);
         if (timed)
-            pf::perf::event(pf::perf::EventSlotWaitUs, pf::perf::now() - start);
+        {
+            const uint32_t end = pf::perf::now();
+            pf::perf::event(pf::perf::EventSlotWaitUs, end - start);
+            pf::timeline::span(pf::timeline::KindSlotWait, start, end);
+        }
         m_sceneOpen = false;
         m_frameFull = false;
         m_stream = &frameStream(m_frame->index);

@@ -35,6 +35,7 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/timeline.h>
 #include <platform/sampler.h>
 #include <platform/sync.h>
 #include <platform/time.h>
@@ -155,7 +156,9 @@ int displayEntry(void* argument)
         sub_699230_guest(&app, d.cpu);
         if (!d.unlocked)
             app.unlockContext(d.cpu);
-        d.runUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
+        const uint32_t t1 = pf::ticksUsLow();
+        d.runUs.fetch_add(t1 - t0, std::memory_order_relaxed);
+        pf::timeline::span(pf::timeline::KindDisplayCall, t0, t1);
         d.fpscr = readFpscr();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         d.done->post();
@@ -408,6 +411,7 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
     if (d.cpu.terminate)
         cpu.terminate = true;
     const uint32_t us = pf::ticksUsLow() - t0;
+    pf::timeline::span(pf::timeline::KindBarrier, t0, t0 + us, site);
     ++s_ov.barriers;
     s_ov.barrierUs += us;
     if (us > s_ov.maxUs)

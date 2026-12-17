@@ -72,6 +72,8 @@ def main():
     ap.add_argument('--guest', action='store_true', help='list only translated guest functions')
     ap.add_argument('--skip', type=int, default=0, help='ignore the first N frames (loading)')
     ap.add_argument('--raw', action='store_true', help='count every return address found (no chain check)')
+    ap.add_argument('--self', action='store_true',
+                    help='also list self time: rows "self NAME" count the samples whose pc is in NAME')
     ap.add_argument('--under', help='only samples with this function (name substring) on the stack')
     ap.add_argument('--mark', type=lambda s: int(s, 0), default=None,
                     help='only samples taken while the mark had this value (sampler::mark, e.g. a thread id with '
@@ -149,8 +151,11 @@ def main():
             st = words[i + 2:i + 2 + k]
             if pending is not None:
                 if a.mark is None or mark == a.mark:
-                    cur.append(chain(pending[0], pending[1], st) if not a.raw else
-                               {fn(pending[0])} | {fn(w) for w in st})
+                    sample = (chain(pending[0], pending[1], st) if not a.raw else
+                              {fn(pending[0])} | {fn(w) for w in st})
+                    if a.self:
+                        sample = set(sample) | {'self ' + fn(pending[0])}
+                    cur.append(sample)
                 pending = None
             elif waiting is not None:
                 # A waiting sample's stack (second word: the pc): counted as running time under "wait <id>".

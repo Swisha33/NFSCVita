@@ -8,6 +8,7 @@
 #include <lib/memmap.h>
 #include <lib/registry.h>
 #include <lib/scheduler.h>
+#include <platform/timeline.h>
 #include <platform/config.h>
 #include <platform/cores.h>
 #include <platform/gxm.h>
@@ -783,6 +784,32 @@ void poolFillPresent(win32::WinApplication* app)
     }
 }
 
+// Setting timeline (tools/timeline.py): recording starts timeline_delay seconds (default 20) into the first race
+// (game flow state 6) and is written once when full or after timeline_seconds. Needs timing_log=on for the GPU,
+// render thread and critical section hold spans.
+void timelinePresent(win32::WinApplication* app)
+{
+    if (!pf::timeline::enabled())
+        return;
+    static uint32_t s_racingSince = 0;
+    if (!pf::timeline::recording())
+    {
+        if (app->getMemory<uint32_t>(0x00a99bbc) == 6)
+        {
+            const uint32_t now = pf::ticksUsLow();
+            if (!s_racingSince)
+                s_racingSince = now | 1u;
+            static const uint32_t s_delayUs = uint32_t(pf::Config::getInt("timeline_delay", 20)) * 1000000u;
+            if (now - s_racingSince >= s_delayUs)
+                pf::timeline::start();
+        }
+        else
+            s_racingSince = 0;
+    }
+    pf::timeline::span(pf::timeline::KindPresent, pf::ticksUsLow(), pf::ticksUsLow(), nfsc::g_presentedFrames);
+    pf::timeline::poll();
+}
+
 // Setting sim_hz (default 30 since 2026-12-15, user drive test; 60 = the game): the rate of the fixed simulation steps. The sim service 00761150 runs
 // floor(acc * [0x9ec0a8]) steps of [0x9ebb6c] seconds (max 8), and 0076ad60 makes each step's time from
 // [0x9ebb6c]; nothing else reads either constant. At ~19 fps a 60 Hz sim runs ~3 steps per drawn frame (~3.6 ms
@@ -1339,6 +1366,7 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     racingResolutionPresent(app);
     poolFillPresent(app);
     simRatePresent(app);
+    timelinePresent(app);
     feLogPresent(app);
     consoleKeyboardPresent(app, cpu);
     pokePresent(app);
@@ -1439,6 +1467,7 @@ int main(int, char**)
                 scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency());
     pf::cores::init();
     pf::perf::init(pf::Config::getBool("timing_log", false), pf::Config::getBool("hitch_log", false));
+    pf::timeline::configure();
     // Setting sampler=on: the game thread's pc about every sampler_interval_us into samples.bin (NFSUG2_VITA's
     // profiler; needs CapUnlocker), read with tools/samples.py.
     pf::sampler::start(dataPath("samples.bin").c_str());

@@ -63,3 +63,8 @@ function, plus the mean-frame difference per car. Results go to work/percar_diff
   12 ms per call, ~8 ms of it blocked), free roam with no opponents ~0.25 s per 10 s. The per-car cost is on the
   audio side: the audio thread holds the lock ~48 % (engine synthesis 005373b0, skid bank routine 2 per car per
   tick; STATUS 12-12).
+
+## Repeat, alternating (2026-12-17, Quick Race, runs rc_on1/off1/on2/off2)
+- race_ai_skip=3 + race_car_lod=1 vs both off: 22.3 / 22.9 / 23.1 / 22.6 fps 3D (on/off/on/off), no errors. The sim
+  flush 0x5612c0 is ~0.8 ms shorter with them (12.8 vs 13.6 ms per frame), but fps does not move: the frame is not
+  bound by the sim alone (display call, sound lock and present waits absorb it). Both stay off.

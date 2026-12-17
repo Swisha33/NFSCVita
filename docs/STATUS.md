@@ -1896,3 +1896,13 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
 - Performance: UG1VITA already dips below 30 fps with Underground; Carbon is heavier.
 - Shaders: 30 effects by hand. The GXP compiler (psp2cgc) is not freely distributable; UG1VITA ships compiled GXP.
   Alternative: compile Cg on the device at first start with libshacccg.suprx (what vitaGL ports do).
+
+## Simulation step profile and float x87 test (2026-12-17)
+- Quick Race profile (run qrsim, sampler_stack, 1764 race frames, mean 52 ms): the sim flush 0x5612c0 is 14.7 ms per
+  frame on the game thread (two flushes, step dispatch 0x767870 10.8 ms, 0x561070 3.5 ms) and runs before the display
+  call starts, so it is on the critical path. It is flat: self time 13.6 ms over ~2000 functions, the top 20 3.6 ms,
+  the top 50 5.8 ms (largest self: collision 0x7e83e0 0.47, 0x605910 0.28, 0x8088e0 0.26, road nav 0x7f9570 0.25,
+  0x813290 0.22). tools/samples_stack.py --self lists self time ("self NAME" rows).
+- x87 values as float instead of double (include/fpu.h typedef, CreateDevice without FPU_PRESERVE = 24-bit on PC):
+  Quick Races float / double 23.3 / 23.6 / 23.7 / 22.6 fps, no errors: no gain, reverted.
+- Fewer steps per frame is the lever that worked: sim_adaptive_ms=50 +0.8 fps (opt-in, needs a drive test).

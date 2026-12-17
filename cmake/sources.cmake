@@ -31,6 +31,7 @@ set(NFSU_PLATFORM_SOURCES
   src/platform/log.cpp
   src/platform/memfuncs.cpp
   src/platform/perf.cpp
+  src/platform/timeline.cpp
   src/platform/time.cpp
   src/platform/sha256.cpp
   src/platform/sync.cpp

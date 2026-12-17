@@ -12,6 +12,7 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/time.h>
+#include <platform/timeline.h>
 #include <platform/perf.h>
 #include <recomp.h>
 #include <x86.h>
@@ -153,7 +154,7 @@ void line(uint32_t now)
 bool on()
 {
     if (s_on < 0)
-        s_on = pf::Config::getBool("frame_parts", false) ? 1 : 0;
+        s_on = pf::Config::getBool("frame_parts", false) || pf::timeline::enabled() ? 1 : 0;
     return s_on == 1;
 }
 
@@ -194,6 +195,7 @@ void end(const x86::CPU& cpu, uint32_t address, uint32_t t0)
     if (t0 == 2)
         return;
     const uint32_t now = pf::ticksUsLow();
+    pf::timeline::span(pf::timeline::KindPart, t0 & ~1u, now, address);
     const int i = slot(address);
     if (i >= 0)
     {

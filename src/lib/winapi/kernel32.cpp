@@ -20,6 +20,7 @@
 #include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/timeline.h>
 #include <platform/sampler.h>
 #include <platform/time.h>
 #include <algorithm>
@@ -481,7 +482,11 @@ static void critSecLeaving(LPCRITICAL_SECTION section)
     uint32_t* fields = reinterpret_cast<uint32_t*>(section);
     if (fields[2] && --fields[2] == 0)
     {
-        const int32_t held = int32_t(pf::perf::now() - fields[5]);
+        const uint32_t leftAt = pf::perf::now();
+        const int32_t held = int32_t(leftAt - fields[5]);
+        if (fields[5] && held >= int32_t(pf::timeline::HoldMinUs))
+            pf::timeline::span(pf::timeline::KindCritHold, fields[5] & ~1u, leftAt,
+                               x86::reg32(reinterpret_cast<uintptr_t>(section) - uintptr_t(g_guestBase)));
         if (fields[5] && pf::perf::timed() && held >= 0)
             critSecHeld(x86::reg32(reinterpret_cast<uintptr_t>(section) - uintptr_t(g_guestBase)), fields[3],
                         uint32_t(held));
@@ -634,6 +639,8 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
             (*lpCriticalSection)->lock();
             s_unlockedWaiting.store(nullptr);
             const uint32_t waited = pf::ticksUsLow() - start;
+            pf::timeline::span(pf::timeline::KindCritWait, start, start + waited,
+                               x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)));
             static uint32_t s_logged = 0;
             if (waited >= 20000 && s_logged < 200)
             {
@@ -694,8 +701,11 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
             (*lpCriticalSection)->lock();
             app->lockContext(cpu);
         }
+        const uint32_t traceEnd = pf::ticksUsLow();
         critSecTraced(x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)),
-                      pf::ticksUsLow() - traceStart);
+                      traceEnd - traceStart);
+        pf::timeline::span(pf::timeline::KindCritWait, traceStart, traceEnd,
+                           x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)));
         if (timed)
             critSecWaited(x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)),
                           owner, pf::perf::now() - start);

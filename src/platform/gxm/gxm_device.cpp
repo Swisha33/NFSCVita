@@ -4,6 +4,7 @@
 #include <platform/ime.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/timeline.h>
 #include <platform/sampler.h>
 #include <platform/sync.h>
 #include "gxm_render.h"
@@ -365,6 +366,7 @@ void displayCallback(const void* data)
         {
             const uint32_t gpuStart = later(later(display->endSceneTime, s_lastCallbackStart), s_secondLastCallbackEnd);
             perf::gpuBusy(start - gpuStart);
+            timeline::span(timeline::KindGpu, gpuStart, start, display->frameIndex);
         }
     }
     SceDisplayFrameBuf frameBuffer;
@@ -381,7 +383,10 @@ void displayCallback(const void* data)
     {
         const uint32_t end = perf::now();
         if (timed)
+        {
             perf::add(perf::FlipWait, end - start);
+            timeline::span(timeline::KindFlip, start, end, display->frameIndex);
+        }
         s_lastCallbackStart = start;
         s_secondLastCallbackEnd = s_lastCallbackEnd;
         s_lastCallbackEnd = end;
@@ -801,8 +806,10 @@ void Device::Impl::run()
             perf::renderPart(perf::RenderCpu, uint32_t(threadClocks() - cpuStart));
         if (timed)
         {
-            const uint32_t renderUs = perf::now() - start;
+            const uint32_t renderEnd = perf::now();
+            const uint32_t renderUs = renderEnd - start;
             perf::add(perf::Render, renderUs);
+            timeline::span(timeline::KindRender, start, renderEnd, index);
             perf::framePresented(index, renderUs, queueUs, calls, triangles);
         }
         else if (queued && perf::frameObserved())
@@ -1065,8 +1072,10 @@ void Device::Impl::queueDisplay(uint32_t vblanks, uint32_t frameIndex)
         fatal("sceGxmDisplayQueueAddEntry failed: 0x%08x", result);
     if (timed)
     {
-        queueUs = perf::now() - start;
+        const uint32_t queueEnd = perf::now();
+        queueUs = queueEnd - start;
         perf::add(perf::QueueWait, queueUs);
+        timeline::span(timeline::KindQueueWait, start, queueEnd, frameIndex);
     }
     frontBuffer = backBuffer;
     backBuffer = (backBuffer + 1) % DisplayBuffers;
