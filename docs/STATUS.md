@@ -1906,3 +1906,9 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
 - x87 values as float instead of double (include/fpu.h typedef, CreateDevice without FPU_PRESERVE = 24-bit on PC):
   Quick Races float / double 23.3 / 23.6 / 23.7 / 22.6 fps, no errors: no gain, reverted.
 - Fewer steps per frame is the lever that worked: sim_adaptive_ms=50 +0.8 fps (opt-in, needs a drive test).
+- Timeline (2026-12-17, tl1, Quick Race, 44 ms frames): critical path = sim 12 + FE 1.4 + display call 20 ms;
+  the game thread waits ~16.6 ms for the display call, SND lock waits 5.3 ms (11.9 in slow frames), GPU busy 29 ms.
+- Display thread profile (dprof, sampler_thread=display, --under displayEntry): main view 0x72eba0 61 % (0x72e5b0
+  52 %), HUD / FEng layer 0x730cb0 34 % (0x5f9e40 -> widget loop 0x571d80 27 %), so ~6.5 ms of the 20 ms call is
+  the HUD. Flat self time again (top: lockedCall 1.2 %, 0x729320 1.1 %). Lever: the HUD layer on a third thread
+  beside the main view (its own command stream, merged after the 3D), or a native FEng tree render.
