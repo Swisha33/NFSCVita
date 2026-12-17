@@ -45,6 +45,8 @@
 
 // Barrier sites: the game thread waits for a running update; the worker hands them to the game thread. (006ad8f0 is
 // one too, written out in load_slice.cpp.)
+// 007e55e0 (overlap audit 2026-12-17): the render object 007e6410 builds when a car appears; 007bee10 links it into
+// the list 00b4cf20 that the display call walks (00746230).
 #define SOUND_SITES(X) \
     X(55bf70) X(7e3580) X(7e4700) X(7da310) X(7e3b40) X(7e3be0) X(7bf630) X(55bb60) X(45d830) X(79f150) \
     X(759510) X(750e30) X(7a2a20) X(699d20) X(6a8ad0) X(7a2ed0) X(6b7be0) X(7d9320) X(7a7060)
@@ -60,6 +62,7 @@ namespace nfsc
 
 void sub_521fe0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_521860_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_7e55e0_guest(win32::WinApplication* app, x86::CPU& cpu);
 #define SOUND_DECLARE(a) void sub_##a##_guest(win32::WinApplication* app, x86::CPU& cpu);
 SOUND_SITES(SOUND_DECLARE)
 SOUND_POOL_CHANGES(SOUND_DECLARE)
@@ -75,6 +78,8 @@ void finish(win32::WinApplication* app, x86::CPU& cpu);
 namespace display
 {
 void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 site);
+bool auditOn();
+void auditCount(int which, uint32_t us);
 }
 
 namespace native
@@ -84,6 +89,7 @@ SOUND_SITES(SOUND_DECLARE)
 SOUND_POOL_CHANGES(SOUND_DECLARE)
 #undef SOUND_DECLARE
 void sub_732840(win32::WinApplication* app, x86::CPU& cpu);
+void sub_7e55e0(win32::WinApplication* app, x86::CPU& cpu);
 }
 
 namespace sound
@@ -641,6 +647,20 @@ void sub_521860(win32::WinApplication* app, x86::CPU& cpu)
     }
 SOUND_SITES(SOUND_SITE)
 #undef SOUND_SITE
+
+// 007e55e0 as a site only with overlap_audit (default on), timed for the display_overlap audit line.
+void sub_7e55e0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!display::auditOn())
+        return sub_7e55e0_guest(app, cpu);
+    if (sound::handOver(app, cpu, &native::sub_7e55e0))
+        return;
+    const uint32_t t0 = pf::ticksUsLow();
+    display::siteBarrier(app, cpu, 0x7e55e0);
+    sound::barrier(app, cpu, 0x7e55e0);
+    display::auditCount(1, pf::ticksUsLow() - t0);
+    sub_7e55e0_guest(app, cpu);
+}
 
 // The engine's wait for the end of rendering (empty on PC), called before chunks unload, streaming sections and
 // entries are freed, car skins are rewritten and the front end's cars go: a running sound update and the queued

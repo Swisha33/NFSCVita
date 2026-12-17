@@ -124,6 +124,9 @@ struct DisplayThread
 DisplayThread* s_display = nullptr;
 bool s_on = false;
 bool s_overlapOn = false;   // display_thread=overlap (configure)
+bool s_auditOn = true;      // overlap_audit: the 2026-12-17 audit's lock (007a0590) and barrier site (007e55e0)
+std::atomic<uint32_t> s_auditN[2];      // calls: 007a0590, 007e55e0 (game thread + display thread)
+std::atomic<uint32_t> s_auditUs[2];     // time in their lock / barriers
 int s_core = 0;
 
 int displayEntry(void* argument)
@@ -305,6 +308,9 @@ void overlapLine(win32::WinApplication* s_app, uint32_t now)
             c += sound::allocWaitText(text + c, int(sizeof(text)) - c);
     }
     pf::logInfo("%s", text);
+    pf::logInfo("display_overlap: audit %s, 007a0590 %u calls %.1f ms, 007e55e0 %u calls %.1f ms waited",
+                s_auditOn ? "on" : "off", unsigned(s_auditN[0].exchange(0)), double(s_auditUs[0].exchange(0)) / 1000.0,
+                unsigned(s_auditN[1].exchange(0)), double(s_auditUs[1].exchange(0)) / 1000.0);
     if (s_ov.d3dCalls[0])
     {
         c = snprintf(text, sizeof(text), "display_overlap: Direct3D calls that ended the window:");
@@ -509,6 +515,17 @@ void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
     barrier(app, cpu, site);
 }
 
+bool auditOn()
+{
+    return s_overlap && s_auditOn;
+}
+
+void auditCount(int which, uint32_t us)
+{
+    s_auditN[which].fetch_add(1, std::memory_order_relaxed);
+    s_auditUs[which].fetch_add(us, std::memory_order_relaxed);
+}
+
 void configure()
 {
     // Default overlap: 27.0 vs 26.4 fps (runs ab_*_pgoov 2026-12-16); with the track region lock (below) 23.9 vs 22.5
@@ -516,6 +533,7 @@ void configure()
     const std::string mode = pf::Config::getString("display_thread", "overlap");
     s_on = mode == "on";
     s_overlapOn = mode == "overlap";
+    s_auditOn = pf::Config::getBool("overlap_audit", true);
     s_core = pf::Config::getInt("display_core", s_overlapOn ? 1 : 0);
     if (s_core < 0 || s_core > 3)
         s_core = 0;
@@ -611,6 +629,7 @@ namespace nfsc
 
 void sub_7a03e0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_7a04a0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_7a0590_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace display
 {
@@ -645,6 +664,17 @@ void sub_7a03e0(win32::WinApplication* app, x86::CPU& cpu)
 void sub_7a04a0(win32::WinApplication* app, x86::CPU& cpu)
 {
     display::regionCall(app, cpu, &sub_7a04a0_guest);
+}
+
+// 007a0590 (thiscall, id): the same object's second list (this + 0x10), found by the node's id (word +0xc) and moved
+// to the front; 007a3290 calls it after 007a03e0, outside that call's lock (overlap audit 2026-12-17).
+void sub_7a0590(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!display::s_auditOn)
+        return sub_7a0590_guest(app, cpu);
+    const uint32_t t0 = pf::ticksUsLow();
+    display::regionCall(app, cpu, &sub_7a0590_guest);
+    display::auditCount(0, pf::ticksUsLow() - t0);
 }
 }
 

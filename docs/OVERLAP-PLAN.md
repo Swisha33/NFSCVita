@@ -220,6 +220,47 @@ soak 27.1 with both, no crashes. So the overlap stays off: it gains nothing over
 the display call on the game thread; a profile recorded with the overlap on is the next thing to try), and the
 display call (~16 ms on its own thread) stays longer than the window the game thread has beside it.
 
+## Hang fix and audit (2026-12-17)
+
+Boot races with 7 opponents hung in 3 of 6 runs (no frame for 8 s); run fzc2 sampled the game thread 100 % in
+0x7a3290. 0x7a03e0 / 0x7a04a0 walk the track region list of the object at this (head at this) and move the hit node
+to the front; the display call (0x7a3290 via 0x7a4924..) and the game thread's sound update (0x52f294, 0x5577aa)
+both look up, so two threads relinked one list and it became a ring without its head. Both run under one recursive
+host lock now (display_thread.cpp; the game thread gives the execution lock up while it waits): 0 of 6 hung
+(fzl_1-6), Quick Race 23.9 fps against 22.5 with the overlap off (v0.8.2).
+
+The census had shown it (part "game": 7a03e0 against 7a03e0), among 1736 entries for the whole rest of the game
+thread. Audit: work/callgraph.py (direct calls of the generated code), work/overlap_audit.py (census entries whose
+rest side is reachable from the window's MainLoop parts 0x521fe0 .. 0x6ab7a0 after FEManager::Update: 362 pairs),
+then the writes of each rest-side function (work/writes.py, work/path.py):
+
+| Rest side | Shared memory | Verdict |
+|---|---|---|
+| 0x7a0590 (from 0x7a3290) | the region object's second list (this + 0x10), moved to the front | lock (same as 0x7a03e0) |
+| 0x7e55e0 (0x740600 -> 0x7e6410) | builds a 0x3260-byte render object; 0x7bee10 -> 0x7461e0 links it into list 0xb4cf20, which the display call walks (0x746230) | barrier site (sound_thread.cpp), runs when a car appears |
+| 0x55cfd0 | texture lookup hash cache and pack list | already locked (flush_offload.cpp; only with flush_offload=async, the default) |
+| 0x55bf70, 0x7a7060 (0x7a2b30, 0x79a290) | streaming entries | already barrier sites |
+| 0x46f420, 0x609e80, 0x60ba70, 0x4758e0 | allocators | already under the allocator lock |
+| 0x52aec0 (sound update) | reads the view globals 0xb1d560.. the display writes | stale read: sound position, harmless |
+| 0x6a9fd0, 0x6b02b0 | loader lists 0xa99c20 / 0xa99a54 (no display code uses them; 0x6b02b0 under EA's lock 0xa9952c) | census granule sharing with scalars (0xa99c3c, 0xa99a5c) |
+| 0x6a2610, 0x6ab7a0, 0x7a82e0 | frame timing scalars | stale read, harmless |
+| 0x699420 (streaming copy) | a loading section's destination | unloads wait for the display call (0x732840) |
+| other threads | draw-list flush jobs 0x727230 and their render functions | fenced, as before the overlap |
+
+Limits: the call graph has direct calls only (19,001 indirect sites); 844 "game" census entries have a rest side it
+does not reach, and the census (2026-12-13, 541 race frames) misses rare events (car spawns, unloads).
+
+Vita results (2026-12-17, build-release-clang with the audit natives): 6 overlap boot races with 7 opponents (fza_*)
+0 hangs, only the known x87 depth corrections; v0.8.2 PGO release build 150 s boot race 29.8 fps 3D, 0 errors. Cost,
+`overlap_audit=on/off` on one build in alternating Quick Races (qa_on1/off1/on2/off2): 23.3 / 22.8 / 22.1 / 23.1 fps,
+so no measurable difference. Per 10 s: 007a0590 ~1200-1650 calls, 2-9 ms in total; 007e55e0 0-1 calls, never waited.
+The earlier 23.9 (qov) vs 22.4-22.6 (qaud, qaud2) was run-to-run spread.
+
+sound_defer (work/sound_defer_and_more.patch, not in the tree): while the game thread runs EAXSound::Update the audio
+side's fresh takes of the SND lock 0x00bc9a50 wait (max 8 ms). Quick Races 2026-12-17 (sd_d1/n1/d2/n2): the game
+thread's SND-lock wait fell from 11.5-19.6 s to 4.8-5.8 s per run, but fps 23.0 / 22.9 / 23.1 / 24.5 (on/off/on/off):
+no gain, the saved time only moves to a later wait (barrier or present). Dropped; audio risk without a benefit.
+
 ## Checks for every step
 
 AI Quick Race, canyon challenge and a 20-minute career soak (docs/MENU-PATHS.md), screenshots compared, 0 errors in
