@@ -158,6 +158,7 @@ void installTexturePackFix(win32::WinApplication& app);
 void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
+void installEngineAudioLod(win32::WinApplication& app);
 namespace display { void configure(); }
 namespace sound { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
@@ -1814,6 +1815,8 @@ int main(int, char**)
         nfsc::installMovies(app);
         // The EA audio thread runs in parallel with the game, as on PC (audio_thread.cpp).
         nfsc::installUnlockedAudio(app);
+        // Far cars' engine layers silenced on the audio thread (engine_audio_lod.cpp, setting engine_audio_lod).
+        nfsc::installEngineAudioLod(app);
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
         nfsc::installFlushOffload(app);
         // Main_DisplayFrame on a thread of its own (display_thread.cpp, setting display_thread).

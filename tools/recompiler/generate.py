@@ -74,6 +74,7 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x89F4F6, 0x8AA340, 0x8B6844, 
                     0x55C830, 0x558360,  # solids_lookup.cpp (solid lookup by key over the loaded packs, sorted table search)
                     0x422CC0, 0x7DA590, 0x4366C0,  # race_cars.cpp (race traffic density scale, RideInfo LOD setup trace, opponent AI skip)
                     0x742DF0,  # hud_natives.cpp (HUD map line mesh draw)
+                    0x7A03E0, 0x7A04A0,  # display_thread.cpp (track region list lookups under one lock)
                     0x699230, 0x5612C0,  # census.cpp (frame part markers: display call, event flush)
                     0x521FE0, 0x8CF74B,
                     # sound_thread.cpp: the bank loader, barrier sites, slot pool changes, allocators

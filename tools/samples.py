@@ -1,4 +1,4 @@
-﻿"""Reads samples.bin from the sampling profiler (src/platform/sampler.cpp, setting sampler=on).
+"""Reads samples.bin from the sampling profiler (src/platform/sampler.cpp, setting sampler=on).
 
     python tools/samples.py samples.bin build-release-clang/NFSCVita.elf [--top N] [--callers]
 
@@ -52,6 +52,7 @@ def main():
     ap.add_argument('elf')
     ap.add_argument('--top', type=int, default=45)
     ap.add_argument('--callers', action='store_true')
+    ap.add_argument('--last', type=int, default=0, help='only the last N samples (where a hung thread spins)')
     ap.add_argument('--mark', type=lambda s: int(s, 0), default=None,
                     help='count only samples taken while the mark had this value (sampler::mark)')
     ap.add_argument('--bias', type=lambda s: int(s, 0), default=None)
@@ -74,6 +75,19 @@ def main():
     waits = collections.Counter()
     total = running = 0
     mark = 0
+    first = 0
+    if a.last:
+        starts = []
+        j = -2
+        while j + 3 < len(words):
+            j += 2
+            if words[j] >> 24 == 0xfe:
+                j += ((words[j] & 0xffffff) + 1) & ~1
+                continue
+            if words[j] != 0xffffffff:
+                starts.append(j)
+        if len(starts) > a.last:
+            first = starts[-a.last]
     i = -2
     while i + 3 < len(words):
         i += 2
@@ -83,6 +97,8 @@ def main():
             continue
         if pc == 0xffffffff:
             mark = lr
+            continue
+        if i < first:
             continue
         if a.mark is not None and mark != a.mark:
             continue

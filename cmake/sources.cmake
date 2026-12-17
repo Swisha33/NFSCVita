@@ -108,6 +108,7 @@ set(NFSU_WINAPI_SOURCES
 set(NFSU_GAME_PORT_SOURCES
   src/nfsc/audio_kernels.cpp
   src/nfsc/audio_xa.cpp
+  src/nfsc/engine_audio_lod.cpp
   src/nfsc/audio_xas.cpp
   src/nfsc/frame_parts.cpp
   src/nfsc/audio_thread.cpp

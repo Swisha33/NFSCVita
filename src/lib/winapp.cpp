@@ -668,6 +668,9 @@ void WinApplication::registerMethod(x86::reg32 pointer, Method method)
     insertMethod(pointer, method.method);
 }
 
+// The Direct3D import lockedCall passes to the gate (display_thread.cpp logs the game thread's barrier calls).
+x86::reg32 g_d3dGateAddress = 0;
+
 MethodPtr WinApplication::replaceMethod(x86::reg32 pointer, MethodPtr method)
 {
     const MethodPtr previous = findMethod(pointer);
@@ -1075,6 +1078,7 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
         const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
         const MethodPtr method = entry[0].address == address ? entry[0].method
                                : entry[1].address == address ? entry[1].method : findMethod(address);
+        g_d3dGateAddress = address;
         if (target.d3d && m_d3dGate && m_d3dGate(this, cpu, method))
             return;
         if (!holds && target.lockFree)

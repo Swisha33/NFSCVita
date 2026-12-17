@@ -47,6 +47,8 @@
 #include <cstring>
 #include <string>
 
+namespace win32 { extern x86::reg32 g_d3dGateAddress; }
+
 namespace nfsc
 {
 
@@ -259,6 +261,8 @@ struct OverlapStats
     reg32 sites[16] = {};
     uint32_t siteUs[16] = {}, siteN[16] = {};
     unsigned siteCount = 0;
+    reg32 d3dCalls[8] = {};
+    uint32_t d3dCallN[8] = {};
 };
 OverlapStats s_ov;
 
@@ -277,7 +281,7 @@ void noteBarrierSite(reg32 site, uint32_t us)
     s_ov.siteUs[i] += us;
 }
 
-void overlapLine(uint32_t now)
+void overlapLine(win32::WinApplication* s_app, uint32_t now)
 {
     if (!s_ov.sinceUs)
         s_ov.sinceUs = now;
@@ -301,6 +305,16 @@ void overlapLine(uint32_t now)
             c += sound::allocWaitText(text + c, int(sizeof(text)) - c);
     }
     pf::logInfo("%s", text);
+    if (s_ov.d3dCalls[0])
+    {
+        c = snprintf(text, sizeof(text), "display_overlap: Direct3D calls that ended the window:");
+        for (unsigned i = 0; i < 8 && s_ov.d3dCalls[i] && c > 0 && c < int(sizeof(text)) - 64; ++i)
+        {
+            const char* name = s_app ? s_app->getMethodName(s_ov.d3dCalls[i]) : nullptr;
+            c += snprintf(text + c, sizeof(text) - c, " %s %u", name ? name : "?", unsigned(s_ov.d3dCallN[i]));
+        }
+        pf::logInfo("%s", text);
+    }
     s_ov = OverlapStats();
     s_ov.sinceUs = now;
 }
@@ -347,6 +361,14 @@ bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
     if (s_running.load(std::memory_order_acquire) && cpu.efs == s_gameBlock)
     {
         ++s_ov.d3d;
+        const reg32 target = win32::g_d3dGateAddress;
+        for (unsigned i = 0; i < 8; ++i)
+            if (s_ov.d3dCalls[i] == target || !s_ov.d3dCalls[i])
+            {
+                s_ov.d3dCalls[i] = target;
+                ++s_ov.d3dCallN[i];
+                break;
+            }
         barrier(app, cpu, 0xd3d);
     }
     return false;
@@ -454,7 +476,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
     case 0x726310:
         barrier(app, cpu, 0x726310);
         s_started = false;
-        overlapLine(pf::ticksUsLow());
+        overlapLine(app, pf::ticksUsLow());
         return false;
     case 0x5bb510:
         // A started call whose frame did not reach its end (another flow): wait for it.
@@ -489,7 +511,9 @@ void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 
 void configure()
 {
-    const std::string mode = pf::Config::getString("display_thread", "overlap");  // default overlap: 27.0 vs 26.4 fps with a profile recorded with it (runs ab_*_pgoov 2026-12-16)
+    // Default overlap: 27.0 vs 26.4 fps (runs ab_*_pgoov 2026-12-16); with the track region lock (below) 23.9 vs 22.5
+    // in Quick Races (qov / qoff) and 0 hangs in 6 boot races with 7 opponents (fzl_*), before it 3 of 6.
+    const std::string mode = pf::Config::getString("display_thread", "overlap");
     s_on = mode == "on";
     s_overlapOn = mode == "overlap";
     s_core = pf::Config::getInt("display_core", s_overlapOn ? 1 : 0);
@@ -574,3 +598,54 @@ bool call(win32::WinApplication* app, x86::CPU& cpu)
 }
 
 }}
+
+// The track region lists (007a03e0 / 007a04a0, thiscall on a circular list with its head at this): both walk the list
+// for the node whose box holds a point (0046fcc0, 0079b620) and move the hit to the front. The display call
+// (0x7a3290 via 0x7a4924..) and the game thread (0x52f294, 0x5577aa, 0x615fac, 0x74e19f) both look up, so with the
+// overlap two threads relinked one list at once: run fzc2 (2026-12-17) hung with the game thread 100 % in 0x7a3290,
+// the list a ring that no longer passes its head. Both bodies run under one host lock (recursive: 007a04a0 calls
+// 007a03e0); their callees are pure natives and guest maths without runtime calls. The game thread gives up the
+// execution lock while it waits.
+namespace nfsc
+{
+
+void sub_7a03e0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_7a04a0_guest(win32::WinApplication* app, x86::CPU& cpu);
+
+namespace display
+{
+namespace
+{
+pf::LwMutex s_regionLock("track_regions", true);
+
+void regionCall(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr body)
+{
+    if (!s_overlap)
+        return body(app, cpu);
+    if (!s_regionLock.tryLock())
+    {
+        int depth;
+        releaseAll(app, cpu, depth);
+        s_regionLock.lock();
+        retakeAll(app, cpu, depth);
+    }
+    body(app, cpu);
+    s_regionLock.unlock();
+}
+}
+}
+
+namespace native
+{
+void sub_7a03e0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::regionCall(app, cpu, &sub_7a03e0_guest);
+}
+
+void sub_7a04a0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::regionCall(app, cpu, &sub_7a04a0_guest);
+}
+}
+
+}

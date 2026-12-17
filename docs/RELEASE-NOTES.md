@@ -1,5 +1,35 @@
 # Release notes
 
+## v0.8.2 — Steady Grid (pre-release)
+
+**Races no longer freeze, loading while driving stutters less, and the launcher can update the game.** Install the
+new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required plugins as
+before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+> **Not tested on a Vita yet:** this release build has not run on a Vita. The freeze fix was tested in a development
+> build (6 races with 7 AI cars, none froze). Please report any problems in an issue, with
+> `ux0:data/NFSCVITA/nfscvita.log`.
+
+### Fixed
+- **Freeze in races with many AI cars.** The drawing thread and the game thread both reordered the game's list of
+  nearby track areas at the same time; the list broke and the game hung (3 of 6 test races with 7 opponents). The
+  list is now used by one thread at a time: 0 of 6, and Quick Races run about 1.4 fps faster than with the drawing
+  thread turned off.
+- **Plugin check** recognises the PSVshell builds AutoPlugin 2 installs (`psvshell_mod.skprx`,
+  `psvshellplus_kernel.skprx`) (issue #14).
+
+### Smoother
+- **Fewer hitches while driving through the city:** streamed track sections load in small slices spread over several
+  frames (`load_slice`, on), and the game's lookup of loaded models runs as native code (`native_solids`).
+
+### New
+- **Update check.** At start the launcher looks for a newer release on GitHub (Wi-Fi only) and offers to download and
+  install it; the download is checked against GitHub's SHA-256 and installed by a small updater app (NFSC Updater).
+  `update_check=off` turns it off.
+- **Race options** (Settings, Performance; all off by default): `race_traffic` (traffic in races, in percent),
+  `race_ai_skip` (far opponents think only every Nth frame), `race_car_lod` (simpler opponent car models), and
+  `engine_audio_lod` in `nfscvita.cfg` (engine sound of opponents farther than N metres is skipped).
+
 ## v0.8.1 — Plugin Check (pre-release)
 
 **A language setting and a check for the required plugins.** Install the new `NFSCVita.vpk` over the old one with

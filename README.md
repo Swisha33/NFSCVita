@@ -26,13 +26,14 @@
 
 </div>
 
-> **Version 0.8.1, pre-release: a `language` setting and a check for the required plugins.** Since 0.8.0: Quick Races
-> with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and about 24 on High, which no
-> longer crashes there. The sound no longer crackles in busy races. **DMR is now required** (see Requirements). Online play
-> works on the [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players have beaten the first boss and gone on), races,
-> free roam and police chases work. In free roam the game holds its 30 fps cap most of the time (about 29 fps on Low and
-> Medium, 28 on High at 500 MHz). There are known issues. Expect bugs; save often. Next up: the short stutters while
-> new city sections load.
+> **Version 0.8.2, pre-release: races with many AI cars no longer freeze, fewer stutters while driving, and the game
+> can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
+> about 24 on High. **DMR is required** (see Requirements). Online play works on the
+> [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
+> have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its
+> 30 fps cap most of the time (about 29 fps on Low and Medium, 28 on High at 500 MHz). There are known issues. Expect
+> bugs; save often. Next up: more speed in races with AI cars. **The 0.8.2 build has not been tested on a Vita yet**
+> (its freeze fix was, in a development build).
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
@@ -264,12 +265,15 @@ in its Options menu and are kept between starts.
 | `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
 | `load_slice` | `on` (default), `off` | Loads streamed track sections over several frames while driving, so the game hitches less |
 | `race_traffic` | `0`-`100` (default `100`) | Traffic in races, in percent of the race's own traffic setting; free roam is not changed |
+| `race_ai_skip` | `1`-`4` (default `1`) | Far race opponents think only every Nth frame; their physics still runs every frame |
+| `race_car_lod` | `0`-`2` (default `0`) | Race opponents use car models this many detail levels lower |
+| `engine_audio_lod` | metres (default `0`, off) | The engine sound of opponents farther away than this is skipped |
 | `online` | `on` (default), `off` | Online play on the Warehouse server (see [Online play](#online-play-optional)); `off` keeps the port offline |
 | `console_log` | `off` (default), `on` | Also print the log to a debug console |
 
 ## Known issues
 
-- Below 30 fps in races with AI cars (about 27 on Low) and short stutters while new city sections load (the CPU is the limit; see
+- Below 30 fps in races with AI cars (about 27 on Low) and some short stutters while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
 - Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and later fix the causes.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
