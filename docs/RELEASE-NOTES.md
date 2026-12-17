@@ -7,7 +7,7 @@ new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and s
 before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
 
 > **Tested on a Vita (2026-12-17):** this release build ran a 150 s free roam at 29.8 fps with no errors. The freeze
-> fix was tested in 12 races with 7 AI cars (6 before the release, 6 after it), none froze. Please report any problems
+> fix was tested in 12 races with 7 AI cars in development builds, none froze. Please report any problems
 > in an issue, with `ux0:data/NFSCVITA/nfscvita.log`.
 
 ### Fixed
