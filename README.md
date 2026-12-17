@@ -32,8 +32,7 @@
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
 > have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its
 > 30 fps cap most of the time (about 29 fps on Low and Medium, 28 on High at 500 MHz). There are known issues. Expect
-> bugs; save often. Next up: more speed in races with AI cars. **The 0.8.2 build has not been tested on a Vita yet**
-> (its freeze fix was, in a development build).
+> bugs; save often. Next up: more speed in races with AI cars.
 
 > **Vibe-coded.** This port was written almost entirely by an AI coding assistant
 > ([Claude Code](https://claude.com/claude-code)), directed and play-tested on a real Vita by the maintainer. Changes
