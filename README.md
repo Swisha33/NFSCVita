@@ -26,8 +26,8 @@
 
 </div>
 
-> **Version 0.8.2, pre-release: races with many AI cars no longer freeze, fewer stutters while driving, and the game
-> can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
+> **Version 0.8.3, pre-release: two more freeze fixes for races with many AI cars, fewer stutters while driving, and
+> the game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
 > have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its

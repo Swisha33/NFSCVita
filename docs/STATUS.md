@@ -1912,3 +1912,6 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   52 %), HUD / FEng layer 0x730cb0 34 % (0x5f9e40 -> widget loop 0x571d80 27 %), so ~6.5 ms of the 20 ms call is
   the HUD. Flat self time again (top: lockedCall 1.2 %, 0x729320 1.1 %). Lever: the HUD layer on a third thread
   beside the main view (its own command stream, merged after the 3D), or a native FEng tree render.
+- sim_adaptive_ms=50 drive test by the user (2026-12-18): felt possibly worse, and the throttle at the race start
+  only went up a little (engine free-rev at the start line with ~44 ms steps); 25.4 vs 27.5 fps 3D on the user's
+  normal drive. Stays off (default 0); not mentioned in release notes.
