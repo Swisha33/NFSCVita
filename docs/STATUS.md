@@ -1923,3 +1923,9 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   during psa_nikki: 193-206 before, 220-229 with the first, 249-255 with both (runs mu_*, tu_*); free roam 29.7, no
   errors. Left: helper threads still hold the lock ~15 ms a movie frame (to find: guest demux/audio on 0055acd0?).
   Timeline: timeline_start=boot records from the start; Sleep spans (KindSleep, requested ms + caller).
+- Movie start (user 2026-12-18: the second intro movie is choppy at its start): opening the .mp4 and the hardware
+  decoder takes 200-500 ms at the movie's first picture (runs mo_*: about 0.75 s without a new picture). Opening
+  it without the execution lock: no change (the front end waits for the picture). Opening it ahead on a helper
+  thread when the game opens the .vp6 cut the wait to ~30 ms (runs mp_1, mq_1) but crashed twice right after the
+  second intro movie, as the third one's decoder thread started; not kept. To look at: the crash dumps, or open
+  ahead without a second thread (e.g. on the movie thread before its buffering).

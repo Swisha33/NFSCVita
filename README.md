@@ -26,8 +26,8 @@
 
 </div>
 
-> **Version 0.8.3, pre-release: two more freeze fixes for races with many AI cars, fewer stutters while driving, and
-> the game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
+> **Version 0.8.4, pre-release: converted movies play smoothly, races with many AI cars no longer freeze, and the
+> game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
 > have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its
@@ -275,7 +275,9 @@ in its Options menu and are kept between starts.
 - Below 30 fps in races with AI cars (about 27 on Low) and some short stutters while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
 - Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and later fix the causes.
-- Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)).
+- Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
+  them they play at about full speed; each movie starts with about half a second of choppy picture, and the
+  looping start-screen movie is choppy the first time it plays.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.

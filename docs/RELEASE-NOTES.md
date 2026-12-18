@@ -1,5 +1,18 @@
 # Release notes
 
+## v0.8.4 — Full Reel (pre-release)
+
+**Converted movies play smoothly.** Update from the launcher, or install the new `NFSCVita.vpk` over the old one
+with VitaShell; your game files, saves and settings stay. Required plugins as before: CapUnlocker, PSVshell (CPU at
+500 MHz) and DMR.
+
+### Fixed
+- **Movies jumped between about 10 and 20 fps** even with the `.mp4` copies from the movie converter. Each movie
+  picture was turned into colours and copied to the graphics memory while the rest of the game had to wait. Both
+  steps now run beside it: the intro movies show about 26-28 fps (about every frame the movie has; before: about
+  20, with many frames skipped). Still left: each movie starts with about half a second of choppy picture, and
+  the looping movie behind the start screen is choppy the first time it plays.
+
 ## v0.8.3 — Clean Sweep (pre-release)
 
 **Two more causes of freezes in races with many AI cars are fixed.** Update from the launcher, or install the new
