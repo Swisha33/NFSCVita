@@ -25,6 +25,7 @@ enum Kind : uint16_t
     KindSlotWait,           // game thread: waiting for a free frame slot (FenceWait included)
     KindPresent,            // game thread: an instant at each present (length 0), arg = frame count
     KindSoundUpdate,        // audio side: one mixing tick of EA's audio thread
+    KindSleep,              // Sleep, arg = the guest caller's return address
     KindCount
 };
 

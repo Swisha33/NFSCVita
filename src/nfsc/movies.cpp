@@ -646,7 +646,16 @@ void sub_57dff0(win32::WinApplication* app, x86::CPU& cpu)
     f.uvPitch = yPitch >> 1;
     f.dstPitch = dstPitch;
     f.steps = (width & ~1u) * 4 / 8;
+    // The movie thread converts its own picture into its own texture: without the execution lock the game thread
+    // runs the front end meanwhile (run movsmp: ~11 ms a slow frame with every guest thread stopped, movies at
+    // 10-20 fps). movie_convert_unlocked=off keeps the lock.
+    static pf::LazyBool s_unlocked;
+    const bool unlocked = s_unlocked.get("movie_convert_unlocked", true) && app->holdsContext(cpu);
+    if (unlocked)
+        app->unlockContext(cpu);
     pf::jobs::run(int(rows), 16, &frameRows, &f);
+    if (unlocked)
+        app->lockContext(cpu);
     cpu.mmx.init();     // emms
     cpu.eax = 0;
     cpu.esp = esp + 4;

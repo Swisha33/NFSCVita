@@ -1813,6 +1813,16 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
               DWORD dwMilliseconds, BOOL bAlertable)
 {
     RC_USE(bAlertable);
+    const bool rec = pf::timeline::recording();
+    const uint32_t recStart = rec ? pf::ticksUsLow() : 0;
+    // arg: the requested ms (low 16 bits) and the guest return address's low 16 bits (high).
+    const x86::reg32 recArg = rec ? ((x86::reg32(app->getMemory<x86::reg32>(cpu.esp)) & 0xffffu) << 16) |
+                                    (dwMilliseconds & 0xffffu) : 0u;
+    struct RecEnd
+    {
+        bool on; uint32_t start, arg;
+        ~RecEnd() { if (on) pf::timeline::span(pf::timeline::KindSleep, start, pf::ticksUsLow(), arg); }
+    } recEnd{rec, recStart, recArg};
     static const DWORD Slice = 100;
     static const DWORD Infinite = 0xffffffff;
     if (dwMilliseconds != Infinite)

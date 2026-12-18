@@ -548,19 +548,44 @@ HRESULT Texture::unlock(uint32_t face, uint32_t level)
     return D3D_OK;
 }
 
+// Large level-0 rewrites (movie pictures: 2 MB a frame) wait for and copy into GPU memory without the execution
+// lock, so the other guest threads run meanwhile (run movsmp: ~12 ms a movie frame with all of them stopped). The
+// display thread already uses textures without that lock (display_thread=overlap). texture_upload_unlocked=off keeps it.
+namespace
+{
+bool unlockForUpload(WinApplication* app, x86::CPU& cpu, const render::TextureDesc& desc, UINT level)
+{
+    static pf::LazyBool s_on;
+    return level == 0 && !desc.cube && texture::levelBytes(desc.format, desc.width, desc.height, 0) >= (1u << 20)
+        && s_on.get("texture_upload_unlocked", true) && app->holdsContext(cpu);
+}
+}
+
 HRESULT Texture::LockRect(WinApplication* app, x86::CPU& cpu, UINT level, D3DLOCKED_RECT* locked, const RECT* rect,
                           DWORD flags)
 {
-    RC_USE(app);
-    RC_USE(cpu);
-    return m_desc.cube ? D3DERR_INVALIDCALL : lock(0, level, locked, rect, flags);
+    if (m_desc.cube)
+        return D3DERR_INVALIDCALL;
+    const bool unlocked = unlockForUpload(app, cpu, m_desc, level);
+    if (unlocked)
+        app->unlockContext(cpu);
+    const HRESULT hr = lock(0, level, locked, rect, flags);
+    if (unlocked)
+        app->lockContext(cpu);
+    return hr;
 }
 
 HRESULT Texture::UnlockRect(WinApplication* app, x86::CPU& cpu, UINT level)
 {
-    RC_USE(app);
-    RC_USE(cpu);
-    return m_desc.cube ? D3DERR_INVALIDCALL : unlock(0, level);
+    if (m_desc.cube)
+        return D3DERR_INVALIDCALL;
+    const bool unlocked = unlockForUpload(app, cpu, m_desc, level);
+    if (unlocked)
+        app->unlockContext(cpu);
+    const HRESULT hr = unlock(0, level);
+    if (unlocked)
+        app->lockContext(cpu);
+    return hr;
 }
 
 HRESULT Texture::LockRectCube(WinApplication* app, x86::CPU& cpu, DWORD face, UINT level, D3DLOCKED_RECT* locked,

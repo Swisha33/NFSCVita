@@ -1915,3 +1915,11 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
 - sim_adaptive_ms=50 drive test by the user (2026-12-18): felt possibly worse, and the throttle at the race start
   only went up a little (engine free-rev at the start line with ~44 ms steps); 25.4 vs 27.5 fps 3D on the user's
   normal drive. Stays off (default 0); not mentioned in release notes.
+- Movie fps (user 2026-12-18: converted .mp4 movies jump between 10 and 20 fps). The hardware decode is 11 ms and
+  unlocked; the movie thread 0055acd0 (decode 0057f380, texture LockRect [+0x4c], YUV->RGB 0057dff0, UnlockRect
+  [+0x50]) held the execution lock for the colour conversion (~11 ms a slow frame) and the 2 MB texture upload
+  (~12 ms, memcpy into GPU memory). Both now run unlocked: movie_convert_unlocked (movies.cpp) and
+  texture_upload_unlocked (level-0 rewrites >= 1 MB, d3d9_resources.cpp), both default on. Intro, frames per 10 s
+  during psa_nikki: 193-206 before, 220-229 with the first, 249-255 with both (runs mu_*, tu_*); free roam 29.7, no
+  errors. Left: helper threads still hold the lock ~15 ms a movie frame (to find: guest demux/audio on 0055acd0?).
+  Timeline: timeline_start=boot records from the start; Sleep spans (KindSleep, requested ms + caller).

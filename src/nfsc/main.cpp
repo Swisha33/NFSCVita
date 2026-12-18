@@ -794,7 +794,8 @@ void timelinePresent(win32::WinApplication* app)
     static uint32_t s_racingSince = 0;
     if (!pf::timeline::recording())
     {
-        if (app->getMemory<uint32_t>(0x00a99bbc) == 6)
+        static const bool s_atBoot = pf::Config::getString("timeline_start", "race") == std::string("boot");
+        if (s_atBoot || app->getMemory<uint32_t>(0x00a99bbc) == 6)
         {
             const uint32_t now = pf::ticksUsLow();
             if (!s_racingSince)

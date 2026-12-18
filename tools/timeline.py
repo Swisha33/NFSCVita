@@ -15,7 +15,7 @@ import json
 import struct
 
 KINDS = {1: 'part', 2: 'lock wait', 3: 'display call', 4: 'display barrier', 5: 'critsec wait', 6: 'critsec hold',
-         7: 'render', 8: 'display queue', 9: 'gpu', 10: 'flip', 11: 'slot wait', 12: 'present', 13: 'sound tick'}
+         7: 'render', 8: 'display queue', 9: 'gpu', 10: 'flip', 11: 'slot wait', 12: 'present', 13: 'sound tick', 14: 'sleep'}
 BLOCKS = {0: 'other', 1: 'sleep', 2: 'wait object', 3: 'critsec', 4: 'file', 5: 'swap', 6: 'preempt'}
 PARTS = {0x5612c0: 'sim flush', 0x5bb510: 'FEManager::Update', 0x521fe0: 'EAXSound::Update', 0x6b68d0: 'streaming',
          0x699230: 'display call', 0x726310: 'frame end', 0x696b60: 'input', 0x837210: '837210', 0x7dcd20: '7dcd20',
@@ -48,6 +48,8 @@ def span_name(kind, arg):
         return PARTS.get(arg, 'part %06x' % arg)
     if kind == 2:
         return 'lock wait (%s)' % BLOCKS.get(arg, arg)
+    if kind == 14:
+        return 'Sleep %d ms (caller ..%04x)' % (arg & 0xffff, arg >> 16)
     if kind == 4:
         return 'display barrier @%06x' % arg
     if kind in (5, 6):
@@ -93,7 +95,7 @@ def main():
         print('no frames')
         return
     # Game thread waits by priority (lower number wins where they overlap); parts are the fallback.
-    prio = {4: 0, 5: 1, 11: 2, 2: 3}
+    prio = {14: 0, 4: 1, 5: 2, 11: 3, 2: 4}
     gspans = []
     parts = []
     others = collections.defaultdict(list)    # (thread, kind) -> spans
