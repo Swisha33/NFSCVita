@@ -29,6 +29,7 @@
 #include <platform/cores.h>
 #include <platform/jobs.h>
 #include <platform/log.h>
+#include <platform/timeline.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
 #include <platform/time.h>
@@ -207,6 +208,10 @@ Movie* findOrCreate(reg32 ctx)
 void logEnd(reg32 ctx, const Movie& m)
 {
     const int n = m.frames ? m.frames : 1;
+    // Timeline: the movie from its first frame to its end, arg = frames decoded.
+    const uint32_t nowUs = pf::ticksUsLow();
+    pf::timeline::span(pf::timeline::KindMovie, nowUs - uint32_t(pf::ticksMs() - m.startMs) * 1000u, nowUs,
+                       uint32_t(m.frames));
     pf::logInfo("movies: instance 0x%08X ended (%s): %dx%d, %d frames decoded, %d errors, decode %.2f ms average, "
                 "%.2f ms worst, %u ms", unsigned(ctx), m.video ? "mp4" : "vp6", m.width, m.height, m.frames, m.errors,
                 double(m.decodeUs) / n / 1000.0, double(m.maxUs) / 1000.0, unsigned(pf::ticksMs() - m.startMs));
