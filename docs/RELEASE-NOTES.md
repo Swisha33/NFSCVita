@@ -1,5 +1,26 @@
 # Release notes
 
+## v0.8.6 — Opening Act (pre-release)
+
+**Movies start without a stutter, and the start-screen movie plays smoothly.** Update from the launcher, or install
+the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required plugins
+as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **Each movie started with about half a second of choppy picture.** The Vita's video decoder was set up from
+  scratch for every movie (280-375 ms before the first picture). It now stays ready between movies and is freed
+  when a race loads, so races keep all their memory: after the first movie, the wait is under 0.1 s.
+- **The looping movie behind the start screen was choppy.** Copying each 1280x720 picture out of the decoder took
+  longer than the picture is shown (37-42 ms). The Vita's DMA engine now does the copy in about 18 ms: the movie
+  plays at full speed. The intro movies show 30 fps, the start-screen movie a steady 20 fps.
+- **Settings changed in the pause menu during a race were not saved** (seen in the Options from the pause menu).
+  Saving now also works while the race has many files open. Thanks to the NFSCVitaRus fork by Zefiros94, whose
+  fix for movies that would not open with many files open pointed us at the same cause; we wrote our own fix.
+
+### Known issues
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- The keyboard's subtitle always reads "Choose your crew name", also when it asks for something else.
+
 ## v0.8.5 — Done Deal (pre-release)
 
 **The on-screen keyboard closes again after Done.** Update from the launcher, or install the new `NFSCVita.vpk`

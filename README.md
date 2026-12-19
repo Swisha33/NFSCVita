@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.5, pre-release: the on-screen keyboard closes after Done (online sign-in), converted movies play smoothly, races with many AI cars no longer freeze, and the
+> **Version 0.8.6, pre-release: movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
@@ -276,8 +276,8 @@ in its Options menu and are kept between starts.
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
 - Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and later fix the causes.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
-  them they play at about full speed; each movie starts with about half a second of choppy picture, and the
-  looping start-screen movie is choppy the first time it plays.
+  them they play at full speed (intro movies 30 fps, the start-screen movie 20 fps); only the first movie (the EA
+  logo) starts with a short pause of about 0.3 s.
 - Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
   make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
@@ -348,6 +348,9 @@ changed. The build options are described at the top of `tools/build.ps1`.
 - [valentinorzusa](https://github.com/valentinorzusa): [their fork](https://github.com/valentinorzusa/NFSCVita)'s
   change list pointed us at several bugs and speed-ups; we checked each and wrote our own fixes (what helped, what
   did not, and what we already had: [release notes, v0.5.0](docs/RELEASE-NOTES.md))
+- [Zefiros94](https://github.com/Zefiros94): [NFSCVitaRus](https://github.com/Zefiros94/NFSCVitaRus), the port for
+  the Russian NFSC.exe; its fix for movies that would not open with many files open pointed us at why settings were
+  not saved in races (our own fix, v0.8.6)
 - u/Either-Version-9577: the icon and LiveArea artwork in the release VPK (since v0.1.2), and the new Start-button
   logo and red Settings button in v0.8.0. Thank you!
 - [Warehouse](https://warehouse.games): the community server that keeps Carbon's online play alive (the port talks
