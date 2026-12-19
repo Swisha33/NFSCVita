@@ -8,6 +8,7 @@
 #include <platform/mp4.h>
 #include <platform/sync.h>
 
+#include <psp2/kernel/dmac.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/sysmodule.h>
@@ -363,7 +364,12 @@ bool Stream::queuePicture()
     }
     const uint64_t t1 = sceKernelGetProcessTimeWide();
     const int index = produced.load() % Slots;
-    memcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size());
+    // The picture block is uncached (the decoder writes it): a CPU copy took 37-42 ms for a 1280x720 picture (21 ms
+    // at 1024x512, run movstart4), slower than the 33 ms a frame plays, so the attract movie stuttered. Setting
+    // movie_copy=dmac (default) copies with the DMA engine; cpu = memcpy.
+    static const bool s_dmac = pf::Config::getString("movie_copy", "dmac") == std::string("dmac");
+    if (!s_dmac || sceDmacMemcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size()) < 0)
+        memcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size());
     slotWaitUs += t1 - t0;
     copyUs += sceKernelGetProcessTimeWide() - t1;
     ++decodedFrames;

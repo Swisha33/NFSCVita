@@ -198,6 +198,7 @@ target_link_libraries(NFSCVita.elf
   SceSysmem_stub
   SceProcessmgr_stub
   SceVideodec_stub
+  SceKernelDmacMgr_stub
   SceSysmodule_stub
   c
   m
