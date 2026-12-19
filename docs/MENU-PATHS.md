@@ -143,6 +143,10 @@ player's drift score to that value when the race finalizes it (test only).
   map into free roam).
 - Race restart (quick race): `start`, then `FePauseMain=cross down cross`, then `FeDialog/FePauseMain=down cross` (OK; Cancel is the default) (user 12-13; listed before `@6`, which also matches the pause menu). work/restart_loop.sh.
 - Pause menu in free roam: `start` opens FePauseMain (carousel); `left cross` returns to free roam.
+- In-race options (quick race, 2026-12-19 runs regopt1-4): the pause carousel starts on RESTART and does not move
+  left (`left cross` = Restart, then `FeDialog=cross` picks Cancel: a loop). Order to the right: EXIT, PHOTO (opens
+  FePhotoMode, leave with `circle`), then OPTIONS: `FePauseMain=right right right cross` -> FePauseOptionsMain;
+  `cross` there = Audio (FeOptionsScreen, `circle` = Done).
 
 ### My Cars
 
