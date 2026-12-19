@@ -1,5 +1,19 @@
 # Release notes
 
+## v0.8.5 — Done Deal (pre-release)
+
+**The on-screen keyboard closes again after Done.** Update from the launcher, or install the new `NFSCVita.vpk`
+over the old one with VitaShell; your game files, saves and settings stay. Required plugins as before:
+CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **The keyboard stayed on screen after Done** on the online sign-in ("Choose your crew name"): the name was
+  taken, but the keyboard stayed on top and no button did anything, so new players could not get online. It now
+  closes and the sign-in screen goes on. Creating a profile name already worked and is unchanged.
+
+### Known issues
+- The keyboard's subtitle always reads "Choose your crew name", also when it asks for something else.
+
 ## v0.8.4 — Full Reel (pre-release)
 
 **Converted movies play smoothly.** Update from the launcher, or install the new `NFSCVita.vpk` over the old one

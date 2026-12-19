@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.4, pre-release: converted movies play smoothly, races with many AI cars no longer freeze, and the
+> **Version 0.8.5, pre-release: the on-screen keyboard closes after Done (online sign-in), converted movies play smoothly, races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
