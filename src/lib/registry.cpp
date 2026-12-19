@@ -143,6 +143,9 @@ void save()
                          fd < 0 ? "open" : "write", unsigned(written), unsigned(out.size()));
         return;
     }
+    static unsigned s_saves = 0;
+    if (++s_saves == 1 || s_saves % 20 == 0)
+        pf::logInfo("registry: save %u written (%u bytes)", s_saves, unsigned(out.size()));
     if (s_failedSaves)
     {
         pf::logInfo("registry: %s written again after %u failed saves", s_path.c_str(), s_failedSaves);
