@@ -1153,8 +1153,16 @@ void feLogPresent(win32::WinApplication* app)
 // Pad: d-pad / stick and Cross as in every menu, Start accepts. Circle deletes the last character, or cancels when
 // the text is empty (queued with 00598540: 0xc1a6f000, or PAD_BACK with 0xbbab48 = 0). Its own binding (Back, row
 // 38 of the pad table) is lifted while the keyboard is open, so the game's PAD_BACK never races these.
+// Nothing in Keyboard.fng pops it: after Done on the profile dialog FeDialog's answer to 0xda5b8712 happens to,
+// but on FEPCOnlineLogin ("Choose your crew name") the keyboard stayed on top with the field gone and every input
+// dead (run kb8, 2026-12-19). When the field closes and Keyboard.fng is still the screen in control
+// KeyboardPopFrames Presents later, it is popped as the game pops packages (cFEng 005f71e0, called in a loop at
+// 00584113: package command 1 = pop the top one).
+const int KeyboardPopFrames = 10;
 bool s_consoleKeyboardOpen = false;   // textEntryPresent: push the keyboard at the next Present
 bool s_consoleKeyboard = false;       // the keyboard was pushed for the current field
+int  s_keyboardPopWait = 0;           // Presents left before a left-over Keyboard.fng is popped
+bool s_keyboardPop = false;           // consoleKeyboardPresent: pop the top package (Keyboard.fng)
 
 bool consoleTextEntry()
 {
@@ -1170,6 +1178,21 @@ void consoleKeyboardPresent(win32::WinApplication* app, x86::CPU& cpu)
     static x86::reg32 s_backBinding[3] = {};
     static bool s_backLifted = false;
     const auto backTriple = [] { const x86::reg32 rows = rc::ld32(BackRow); return rows ? rows + 2 * 12 : 0; };
+    if (s_keyboardPop)
+    {
+        s_keyboardPop = false;
+        const x86::reg32 fe = rc::ld32(0x00a97a78);
+        if (fe && !s_consoleKeyboardOpen && !s_consoleKeyboard && !rc::ld8(0x00bbab5c))
+        {
+            const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+            GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+            g.call(0x005f71e0, rc::ld32(fe), {});
+            cpu.eax = eax;
+            cpu.ecx = ecx;
+            cpu.edx = edx;
+            pf::logInfo("fe: console keyboard left on screen after its field closed: popped");
+        }
+    }
     if (!s_consoleKeyboardOpen && !s_consoleKeyboard)
     {
         if (s_backLifted)
@@ -1252,12 +1275,22 @@ void textEntryPresent(win32::WinApplication* app, const std::string& screen)
     { return win32::MemMap::isGuestRange(address, 4) ? x86::reg32(app->getMemory<x86::reg32>(address)) : 0u; };
     const x86::reg32 edit = word(0x00a604b8 + 0x27c);
     const bool active = edit && x86::sreg32(word(0x00a604b8 + 0x280)) >= 0x1e;
+    if (s_keyboardPopWait > 0)
+    {
+        if (active || screen != "Keyboard.fng")
+            s_keyboardPopWait = 0;      // the game closed it (or a new field opened)
+        else if (--s_keyboardPopWait == 0)
+            s_keyboardPop = true;
+    }
     if (!active)
     {
         if (s_editing && !s_consoleKeyboard)
             win32::Gamepad::endTextEdit();
         if (s_editing && s_consoleKeyboard)
+        {
             pf::logInfo("fe: console keyboard closed");
+            s_keyboardPopWait = KeyboardPopFrames;
+        }
         s_editing = false;
         s_consoleKeyboard = false;
         s_consoleKeyboardOpen = false;
