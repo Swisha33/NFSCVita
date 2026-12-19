@@ -24,6 +24,8 @@ Stream* open(const char* path, Info* info);
 // until it is decoded; false at the end of the stream.
 bool next(Stream* stream, const uint8_t** data);
 void close(Stream* stream);
+// Frees the decoder a closed movie left for the next one (call when the game leaves the front end).
+void releaseCache();
 
 }}
 

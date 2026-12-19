@@ -1,18 +1,23 @@
 // Vita video decoding: MP4 samples to the hardware H.264 decoder (SceVideodec) on a worker thread, frames queued.
 
 #include <platform/video.h>
+#include <lib/file.h>
+#include <platform/config.h>
 #include <platform/cores.h>
 #include <platform/log.h>
 #include <platform/mp4.h>
 #include <platform/sync.h>
 
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/sysmodule.h>
 #include <psp2/videodec.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace pf { namespace video
@@ -82,9 +87,108 @@ bool s_libraryLoaded = false;
 // In libSceVideodec_stub but not in VitaSDK's videodec.h: at the end of the stream, hands out the pictures the
 // decoder still holds (it keeps numOfRefFrames back, so without this a movie's last 4 pictures were lost).
 extern "C" int sceAvcdecDecodeStop(const SceAvcdecCtrl* decoder, SceAvcdecArrayPicture* arrayPicture);
+// Also only in the stub: drops the pictures and references the decoder holds, so it can start a new stream.
+extern "C" int sceAvcdecDecodeFlush(const SceAvcdecCtrl* decoder);
 
 namespace pf { namespace video
 {
+
+namespace
+{
+
+// The hardware decoder with its memory: library, frame memory, es buffer, picture buffer. Setting it up took
+// 220-330 ms (memory blocks 96-203 ms, library 67 ms, decoder 25 ms: run movstart1), and the game waits for a movie's
+// first picture, so every movie started with a visible hitch. A closed movie leaves its decoder in s_cache (flushed)
+// and the next one reuses it; with movie_decoder_size=max (default) it is made once at 1280x720 and the 1024x512
+// movies decode in it too. Freed when the game leaves the front end (releaseCache), so races never hold it.
+struct Decoder
+{
+    Block decoderMemory, esMemory, pictureMemory;
+    SceAvcdecCtrl ctrl = {};
+    bool libraryInit = false;
+    bool created = false;
+    int width = 0, height = 0;
+
+    bool create(int w, int h);
+    void destroy();
+};
+
+pf::Mutex s_cacheLock("video cache", false);
+Decoder s_cache;                               // created when a decoder waits for the next movie (s_cacheLock)
+std::atomic<bool> s_cached{false};
+
+bool Decoder::create(int w, int h)
+{
+    if (!s_libraryLoaded)
+    {
+        const int result = sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
+        if (result < 0)
+            pf::logError("video: loading the AVC decoder module: 0x%08X (continuing)", unsigned(result));
+        s_libraryLoaded = true;
+    }
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    SceVideodecQueryInitInfoHwAvcdec init = {};
+    init.size = sizeof(init);
+    init.horizontal = uint32_t(w);
+    init.vertical = uint32_t(h);
+    init.numOfRefFrames = RefFrames;
+    init.numOfStreams = 1;
+    int result = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
+    if (result < 0)
+    {
+        pf::logError("video: sceVideodecInitLibrary: 0x%08X", unsigned(result));
+        return false;
+    }
+    libraryInit = true;
+    const uint64_t tLibrary = sceKernelGetProcessTimeWide();
+
+    SceAvcdecQueryDecoderInfo query = {};
+    query.horizontal = uint32_t(w);
+    query.vertical = uint32_t(h);
+    query.numOfRefFrames = RefFrames;
+    SceAvcdecDecoderInfo decoderInfo = {};
+    result = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &query, &decoderInfo);
+    if (result < 0)
+    {
+        pf::logError("video: sceAvcdecQueryDecoderMemSize: 0x%08X", unsigned(result));
+        return false;
+    }
+    if (!decoderMemory.alloc("video decoder", decoderInfo.frameMemSize) || !esMemory.alloc("video es", Megabyte)
+        || !pictureMemory.alloc("video picture", uint32_t(w * h * 3 / 2)))
+        return false;
+    const uint64_t tAlloc = sceKernelGetProcessTimeWide();
+    ctrl = {};
+    ctrl.frameBuf.pBuf = decoderMemory.base;
+    ctrl.frameBuf.size = decoderMemory.size;
+    result = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctrl, &query);
+    if (result < 0)
+    {
+        pf::logError("video: sceAvcdecCreateDecoder: 0x%08X", unsigned(result));
+        return false;
+    }
+    created = true;
+    width = w;
+    height = h;
+    pf::logInfo("video: decoder %dx%d created in %.1f ms (library %.1f, memory %.1f, decoder %.1f), frame memory %u KB",
+                w, h, double(sceKernelGetProcessTimeWide() - t0) / 1000.0, double(tLibrary - t0) / 1000.0,
+                double(tAlloc - tLibrary) / 1000.0, double(sceKernelGetProcessTimeWide() - tAlloc) / 1000.0,
+                unsigned(decoderInfo.frameMemSize / 1024));
+    return true;
+}
+
+void Decoder::destroy()
+{
+    if (created)
+        sceAvcdecDeleteDecoder(&ctrl);
+    if (libraryInit)
+        sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
+    pictureMemory.release();
+    esMemory.release();
+    decoderMemory.release();
+    *this = Decoder();
+}
+
+}
 
 class Stream
 {
@@ -94,10 +198,8 @@ public:
     FILE* file = nullptr;
     mp4::Track track;
     Info info;
-    Block decoderMemory, esMemory, pictureMemory;
-    SceAvcdecCtrl decoder = {};
-    bool decoderCreated = false;
-    bool libraryInit = false;
+    Decoder dec;
+    bool reused = false;
     Thread* thread = nullptr;
     Semaphore filled;
     Semaphore freed;
@@ -108,6 +210,11 @@ public:
     int consumed = 0;
     bool holding = false;
     int decodedFrames = 0;
+    uint64_t startUs = 0;
+    // Per-frame cost on the decode thread (decoder call, copy out of the uncached picture block, waiting for a free
+    // slot) and on the game's thread (waiting in next): why a 1280x720 movie plays slower than 30 fps.
+    uint64_t decodeUs = 0, copyUs = 0, slotWaitUs = 0, nextWaitUs = 0;
+    int decodeCalls = 0;
 
     bool start(const char* path);
     void run();
@@ -130,9 +237,21 @@ int threadMain(void* argument)
 
 bool Stream::start(const char* path)
 {
-    file = fopen(path, "rb");
+    // Setup time per step (movie start hitch: the game waits for the first picture).
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    startUs = t0;
+    // Too many open files (the NFSCVitaRus fork hit 0x80010018 opening movies): close an idle game file, retry.
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        file = fopen(path, "rb");
+        if (file || errno != EMFILE || !win32::File::parkIdle())
+            break;
+    }
     if (!file)
+    {
+        pf::logError("video: cannot open %s (errno %d)", path, errno);
         return false;
+    }
     if (!mp4::open(file, &track))
         return false;
     if ((track.width & 15) || (track.height & 15) || track.width > 1280 || track.height > 720)
@@ -143,58 +262,35 @@ bool Stream::start(const char* path)
     info.width = track.width;
     info.height = track.height;
     info.frames = int(track.sizes.size());
+    const uint64_t tParsed = sceKernelGetProcessTimeWide();
 
-    if (!s_libraryLoaded)
+    static const bool s_max = pf::Config::getString("movie_decoder_size", "max") == std::string("max");
+    const int w = s_max ? 1280 : track.width;
+    const int h = s_max ? 720 : track.height;
     {
-        const int result = sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
-        if (result < 0)
-            pf::logError("video: loading the AVC decoder module: 0x%08X (continuing)", unsigned(result));
-        s_libraryLoaded = true;
+        pf::LockGuard guard(s_cacheLock);
+        if (s_cache.created && s_cache.width >= track.width && s_cache.height >= track.height)
+        {
+            dec = s_cache;
+            s_cache = Decoder();
+            reused = true;
+        }
+        else if (s_cache.created || s_cache.libraryInit)
+            s_cache.destroy();                 // too small: the library allows one decoder at a time
+        s_cached.store(false);
     }
-    SceVideodecQueryInitInfoHwAvcdec init = {};
-    init.size = sizeof(init);
-    init.horizontal = uint32_t(track.width);
-    init.vertical = uint32_t(track.height);
-    init.numOfRefFrames = RefFrames;
-    init.numOfStreams = 1;
-    int result = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
-    if (result < 0)
-    {
-        pf::logError("video: sceVideodecInitLibrary: 0x%08X", unsigned(result));
+    if (!reused && !dec.create(w, h))
         return false;
-    }
-    libraryInit = true;
-
-    SceAvcdecQueryDecoderInfo query = {};
-    query.horizontal = uint32_t(track.width);
-    query.vertical = uint32_t(track.height);
-    query.numOfRefFrames = RefFrames;
-    SceAvcdecDecoderInfo decoderInfo = {};
-    result = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &query, &decoderInfo);
-    if (result < 0)
-    {
-        pf::logError("video: sceAvcdecQueryDecoderMemSize: 0x%08X", unsigned(result));
-        return false;
-    }
-    if (!decoderMemory.alloc("video decoder", decoderInfo.frameMemSize) || !esMemory.alloc("video es", Megabyte)
-        || !pictureMemory.alloc("video picture", uint32_t(track.width * track.height * 3 / 2)))
-        return false;
-    decoder.frameBuf.pBuf = decoderMemory.base;
-    decoder.frameBuf.size = decoderMemory.size;
-    result = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &decoder, &query);
-    if (result < 0)
-    {
-        pf::logError("video: sceAvcdecCreateDecoder: 0x%08X", unsigned(result));
-        return false;
-    }
-    decoderCreated = true;
+    const uint64_t tDecoder = sceKernelGetProcessTimeWide();
     for (std::vector<uint8_t>& slot : slots)
         slot.resize(size_t(track.width * track.height * 3 / 2));
-    pf::logInfo("video: %s %dx%d, %d frames, decoder memory %u KB", path, info.width, info.height, info.frames,
-                unsigned(decoderInfo.frameMemSize / 1024));
     thread = new Thread("video decode", threadMain, this, Thread::PriorityNormal, 64 * 1024,
                         cores::mask(cores::Io));
     thread->start();
+    pf::logInfo("video: %s %dx%d, %d frames: setup %.1f ms (file+mp4 %.1f, decoder %.1f %s %dx%d)", path, info.width,
+                info.height, info.frames, double(sceKernelGetProcessTimeWide() - t0) / 1000.0,
+                double(tParsed - t0) / 1000.0, double(tDecoder - tParsed) / 1000.0, reused ? "reused" : "new",
+                dec.width, dec.height);
     return true;
 }
 
@@ -212,12 +308,15 @@ bool Stream::decode(const uint8_t* annexB, uint32_t size)
     picture.frame.framePitch = uint32_t(track.width);
     picture.frame.frameWidth = uint32_t(track.width);
     picture.frame.frameHeight = uint32_t(track.height);
-    picture.frame.pPicture[0] = pictureMemory.base;
+    picture.frame.pPicture[0] = dec.pictureMemory.base;
     SceAvcdecPicture* pictures[1] = { &picture };
     SceAvcdecArrayPicture array = {};
     array.numOfElm = 1;
     array.pPicture = pictures;
-    const int result = sceAvcdecDecode(&decoder, &au, &array);
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    const int result = sceAvcdecDecode(&dec.ctrl, &au, &array);
+    decodeUs += sceKernelGetProcessTimeWide() - t0;
+    ++decodeCalls;
     if (result < 0)
     {
         pf::logError("video: sceAvcdecDecode: 0x%08X", unsigned(result));
@@ -237,12 +336,12 @@ void Stream::drain()
         picture.frame.framePitch = uint32_t(track.width);
         picture.frame.frameWidth = uint32_t(track.width);
         picture.frame.frameHeight = uint32_t(track.height);
-        picture.frame.pPicture[0] = pictureMemory.base;
+        picture.frame.pPicture[0] = dec.pictureMemory.base;
         SceAvcdecPicture* pictures[1] = { &picture };
         SceAvcdecArrayPicture array = {};
         array.numOfElm = 1;
         array.pPicture = pictures;
-        const int result = sceAvcdecDecodeStop(&decoder, &array);
+        const int result = sceAvcdecDecodeStop(&dec.ctrl, &array);
         if (result < 0)
         {
             pf::logError("video: sceAvcdecDecodeStop: 0x%08X", unsigned(result));
@@ -256,13 +355,17 @@ void Stream::drain()
 // Copies the decoded picture into the next free slot for the consumer.
 bool Stream::queuePicture()
 {
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
     while (!freed.waitFor(20))
     {
         if (stop.load())
             return false;
     }
+    const uint64_t t1 = sceKernelGetProcessTimeWide();
     const int index = produced.load() % Slots;
-    memcpy(slots[index].data(), pictureMemory.base, slots[index].size());
+    memcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size());
+    slotWaitUs += t1 - t0;
+    copyUs += sceKernelGetProcessTimeWide() - t1;
     ++decodedFrames;
     produced.fetch_add(1);
     filled.post();
@@ -271,7 +374,7 @@ bool Stream::queuePicture()
 
 void Stream::run()
 {
-    uint8_t* es = static_cast<uint8_t*>(esMemory.base);
+    uint8_t* es = static_cast<uint8_t*>(dec.esMemory.base);
     std::vector<uint8_t> sample;
     for (size_t i = 0; i < track.sizes.size() && !stop.load(); ++i)
     {
@@ -292,7 +395,7 @@ void Stream::run()
             for (int b = 0; b < track.nalLength; ++b)
                 length = length << 8 | sample[in + size_t(b)];
             in += size_t(track.nalLength);
-            if (in + length > sample.size() || out + 4 + length > esMemory.size)
+            if (in + length > sample.size() || out + 4 + length > dec.esMemory.size)
             {
                 bad = true;
                 break;
@@ -305,7 +408,23 @@ void Stream::run()
             out += length;
             in += length;
         }
-        if (bad || !decode(es, uint32_t(out)))
+        bool ok = !bad && decode(es, uint32_t(out));
+        if (!ok && !bad && i == 0 && reused)
+        {
+            // The reused decoder refused this stream: make a new one at the movie's own size, once.
+            pf::logError("video: the reused %dx%d decoder failed on a %dx%d stream: new decoder", dec.width,
+                         dec.height, track.width, track.height);
+            std::vector<uint8_t> first(es, es + out);
+            reused = false;
+            dec.destroy();
+            if (dec.create(track.width, track.height))
+            {
+                es = static_cast<uint8_t*>(dec.esMemory.base);
+                memcpy(es, first.data(), first.size());
+                ok = decode(es, uint32_t(out));
+            }
+        }
+        if (!ok)
             break;
     }
     drain();
@@ -315,6 +434,7 @@ void Stream::run()
 
 void Stream::shutdown()
 {
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
     stop.store(true);
     if (thread)
     {
@@ -322,16 +442,35 @@ void Stream::shutdown()
         delete thread;
         thread = nullptr;
     }
-    if (decoderCreated)
-        sceAvcdecDeleteDecoder(&decoder);
-    if (libraryInit)
-        sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
-    pictureMemory.release();
-    esMemory.release();
-    decoderMemory.release();
+    // The thread is joined: flush what the decoder still holds (a movie stopped early skipped drain) and leave it
+    // for the next movie, or free it.
+    static const bool s_keep = pf::Config::getBool("movie_decoder_keep", true);
+    bool kept = false;
+    if (dec.created && s_keep)
+    {
+        const int result = sceAvcdecDecodeFlush(&dec.ctrl);
+        if (result < 0)
+            pf::logError("video: sceAvcdecDecodeFlush: 0x%08X, decoder freed", unsigned(result));
+        else
+        {
+            pf::LockGuard guard(s_cacheLock);
+            if (!s_cache.created && !s_cache.libraryInit)
+            {
+                s_cache = dec;
+                dec = Decoder();
+                s_cached.store(true);
+                kept = true;
+            }
+        }
+    }
+    const bool had = dec.created;
+    dec.destroy();
     if (file)
         fclose(file);
     file = nullptr;
+    if (had || kept)
+        pf::logInfo("video: shutdown %.1f ms, decoder %s", double(sceKernelGetProcessTimeWide() - t0) / 1000.0,
+                    kept ? "kept for the next movie" : "freed");
 }
 
 Stream* open(const char* path, Info* info)
@@ -354,12 +493,17 @@ bool next(Stream* stream, const uint8_t** data)
         stream->holding = false;
         stream->freed.post();
     }
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
     for (;;)
     {
         if (stream->consumed < stream->produced.load())
         {
             *data = stream->slots[stream->consumed % Slots].data();
+            if (stream->consumed == 0)
+                pf::logInfo("video: first picture %.1f ms after the open began",
+                            double(sceKernelGetProcessTimeWide() - stream->startUs) / 1000.0);
             ++stream->consumed;
+            stream->nextWaitUs += sceKernelGetProcessTimeWide() - t0;
             stream->holding = true;
             return true;
         }
@@ -369,11 +513,31 @@ bool next(Stream* stream, const uint8_t** data)
     }
 }
 
+void releaseCache()
+{
+    if (!s_cached.load(std::memory_order_relaxed))
+        return;
+    pf::LockGuard guard(s_cacheLock);
+    if (!s_cache.created && !s_cache.libraryInit)
+        return;
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    const int w = s_cache.width, h = s_cache.height;
+    s_cache.destroy();
+    s_cached.store(false);
+    pf::logInfo("video: cached %dx%d decoder freed in %.1f ms (left the front end)", w, h,
+                double(sceKernelGetProcessTimeWide() - t0) / 1000.0);
+}
+
 void close(Stream* stream)
 {
     if (!stream)
         return;
-    pf::logInfo("video: closed after %d decoded frames, %d taken", stream->decodedFrames, stream->consumed);
+    const double n = stream->decodedFrames ? double(stream->decodedFrames) : 1.0;
+    pf::logInfo("video: closed after %d decoded frames, %d taken; per frame: decode %.1f ms (%d calls), copy %.1f ms, "
+                "slot wait %.1f ms, game waited %.1f ms", stream->decodedFrames, stream->consumed,
+                double(stream->decodeUs) / 1000.0 / (stream->decodeCalls ? stream->decodeCalls : 1),
+                stream->decodeCalls, double(stream->copyUs) / 1000.0 / n, double(stream->slotWaitUs) / 1000.0 / n,
+                double(stream->nextWaitUs) / 1000.0 / (stream->consumed ? stream->consumed : 1));
     stream->shutdown();
     delete stream;
 }

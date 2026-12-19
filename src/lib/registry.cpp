@@ -1,4 +1,5 @@
 #include <lib/registry.h>
+#include <lib/file.h>
 #include <lib/guest.h>
 #include <platform/log.h>
 #include <platform/sync.h>
@@ -121,7 +122,14 @@ void save()
     std::string out;
     for (const Key& root : s_roots)
         writeKey(out, &root);
-    const SceUID fd = sceIoOpen(s_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    // Too many open files (0x80010018, as the NFSCVitaRus fork found for movies): close an idle game file and retry.
+    SceUID fd = -1;
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        fd = sceIoOpen(s_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0 || unsigned(fd) != 0x80010018u || !File::parkIdle())
+            break;
+    }
     int written = fd;
     if (fd >= 0)
     {

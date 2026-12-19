@@ -8,6 +8,7 @@
 #include <lib/memmap.h>
 #include <lib/registry.h>
 #include <lib/scheduler.h>
+#include <platform/video.h>
 #include <platform/timeline.h>
 #include <platform/config.h>
 #include <platform/cores.h>
@@ -1401,6 +1402,8 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     poolFillPresent(app);
     simRatePresent(app);
     timelinePresent(app);
+    if (app->getMemory<uint32_t>(0x00a99bbc) != 3)
+        pf::video::releaseCache();             // a movie's decoder stays only while in the front end
     feLogPresent(app);
     consoleKeyboardPresent(app, cpu);
     pokePresent(app);
