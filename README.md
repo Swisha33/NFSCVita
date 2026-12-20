@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.6, pre-release: movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> **Version 0.8.7, pre-release: crash fixes for long career sessions (leaving a race, the end of a race, city sections that never loaded, movies after a boss race), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players

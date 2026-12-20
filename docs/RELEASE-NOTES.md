@@ -1,5 +1,26 @@
 # Release notes
 
+## v0.8.7 — Clean Finish (pre-release)
+
+**Crash fixes for long career sessions.** Update from the launcher, or install the new `NFSCVita.vpk` over the old
+one with VitaShell; your game files, saves and settings stay. Required plugins as before: CapUnlocker, PSVshell
+(CPU at 500 MHz) and DMR.
+
+### Fixed
+- **A crash when leaving a race** with large car skins (seen in the career after the first boss): a 4 MB working
+  buffer could not be allocated. It now falls back to other memory.
+- **A rare crash at the end of a race**: a menu screen was unloaded while it was still being drawn.
+- **Parts of the city sometimes never loaded** when track memory was tight: the game made a compact copy of each
+  section and never checked that the copy fit. Such a section is now loaded where it is.
+- **Movies after a boss race played at half speed with the sound out of step**: the Vita's video decoder found no
+  memory after a race. Memory is now kept free for it.
+- **A possible freeze in races**: two threads could wait for each other forever.
+- **Opponents misjudged the speed of the car they were following**: it always read as zero.
+
+### Known issues
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- The keyboard's subtitle always reads "Choose your crew name", also when it asks for something else.
+
 ## v0.8.6 — Opening Act (pre-release)
 
 **Movies start without a stutter, and the start-screen movie plays smoothly.** Update from the launcher, or install
