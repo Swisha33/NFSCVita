@@ -19,14 +19,15 @@ the one in control marked with `*`).
 - A screen listed twice uses the next rule on each new visit (the last one repeats).
 - Helpers: `fe_bot_shot_s=N` (timed screenshot every N s), `fe_bot_step_ms`, `fe_bot_wait_ms`, `fe_log=on`.
 - Driving: `ai_drive=on` (the AI drives the player's car), `bot_power` / `bot_opponent_power` (engine power factors),
-  `bot_no_catchup`, `bot_nitrous`, `bot_warp_gps`, `bot_safehouse_s=N` (career free roam; docs/STATUS.md "Test bot").
+  `bot_no_catchup`, `bot_nitrous`, `bot_boost`, `bot_crew`, `bot_shortcuts`, `bot_drift_win` (the last four default on with
+  `ai_drive`), `bot_warp_gps`, `bot_safehouse_s=N` (career free roam; docs/STATUS.md "Test bot").
 
 ## Start of every path
 
 | Screen | Steps | What it is |
 |---|---|---|
 | `DEMO_SPLASH` | `cross` | "Press any button" title |
-| `MC_List` | `cross` = first profile, `down cross` = second | Profile (save) list. The user's Vita has Aname, Aabi, ATurbo. |
+| `MC_List` | `cross` = first profile, `down cross` = second | Profile (save) list. On the user's Vita the list shows name, Turbo, abi (not the folder order Aname, Aabi, ATurbo), so `down cross` loads **ATurbo** and autosaves go there (found 2026-12-20: three soak runs had advanced it; it was put back from the backup). |
 | `FeDialog` | `cross` | Profile loaded / autosave notice; also the confirm dialogs later on |
 
 Back up the saves before any path that loads a career or can autosave (ux0:data/NFSCVITA/save/nfs carbon/*/*,
@@ -134,7 +135,57 @@ work/nfscvita_dmrsoak.cfg (from asoak5): `MC_List=down cross`, `WorldMapMain=sta
 "No"), `FeCrewManagement`, `FeGarageMain=shot`, `FePostStages=shot cross shot`, `@roam=wait`, with `bot_warp_gps=on`,
 `bot_safehouse_s=40`, `bot_no_catchup=on`, `bot_nitrous=on`. 600 s = about 2 races and 2 free roams. ai_drive scores 0
 in drift events (the game has no drifting AI; opponent scores are precalculated): `bot_drift_win=9999999` raises the
-player's drift score to that value when the race finalizes it (test only).
+player's drift score to that value when the race finalizes it (test only). Since 2026-12-20 this is the default
+whenever `ai_drive=on` (`bot_drift_win=0` turns it off), so the bot wins drift events without the line.
+
+Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off):
+- `bot_boost`: the AI driver never fires the nitrous, so the bot holds the nitrous button for the player's engine at
+  90 % throttle or more (the game still refuses below second gear and with an empty tank; with `bot_nitrous=on` the
+  tank never empties). Log: "bot_boost: first step with the nitrous held". Never in drift events (user's decision
+  2026-12-20: race types 11 `driftrace` and 12 `canyondrift` of the name table 00a61180, read through GRaceStatus
+  [0xa98284] -> +0x6a1c -> GetRaceType 006136a0); log: "bot_boost: event type N: a drift event, the bot does not
+  boost".
+- `bot_crew`: the AI-driven player throws button actions away, so the bot calls the crew button's own toggle for the
+  crew member (blocker, drafter, scout) twice a second, whenever the member is ready and the game allows it. Log:
+  "bot_crew: crew member ...: role N" once per race, "bot_crew: activation N".
+- `bot_shortcuts` (default 5 with `ai_drive=on`, 0 = off): the scout's ability on the bot's own car. A racer's road
+  navigation is type 4 ([nav + 0x78]) and never enters a shortcut (007ed4c0 / 007ed360); the scout's goal
+  AIGoalPathfinder sets type 5. The bot switches the player's navigation (interface 0x4036a0 -> vfunc 0x4c) from 4
+  to the setting's type twice a second (2 = shortcuts by the race status flags). Log: "bot_shortcuts: ... switched".
+  Crew roles in the game (role setup around 00432730): 2 blocker (AIGoalBlocker), 3 scout (AIGoalPathfinder),
+  4 drafter (AIGoalWingmanRacer + draft effect 00708e50, settings `cardraft` at member + 0x2d8). Drafter, mapped
+  2026-12-20: the chassis step (00703d08..) takes the car's draft state (vehicle vfunc 0xf4: level at +0x10) and
+  the car it drafts (interface 0x406530 vfunc 0x10); only when that car's crew helper (interface 0x406240, vfunc
+  0xc) has role 4 it adds a forward force of speed^3 x draft level x constants. So the drafter's gift to the
+  player is extra forward force while right behind the drafter: without a crew drafter in front there is nothing
+  to switch on, and `bot_power` is the same kind of help. Blocker: only the crew car's own driving (AIGoalBlocker,
+  it goes for an opponent; speech BLOCKER_ACTIVATE / BLOCKER_HIT_BOSS); nothing is applied to the player's car, the
+  nearest bot settings are `bot_opponent_power` and `bot_no_catchup`.
+- `bot_power_gear` (default 0): added to the bot's engine power factor for each gear above first, so
+  `bot_power=1 bot_power_gear=0.5` gives x1 in first, x1.5 in second, x2 in third and so on (gear at [engine + 0x7c],
+  2 = first). The crew car follows the same rule. Log: "bot_power_gear: gear value N, engine power xF".
+- `bot_power_gear_mul` (default 1): the bot's engine power factor is multiplied by it for each gear above first,
+  so `bot_power=1 bot_power_gear_mul=1.5` gives x1, x1.5, x2.25, x3.38, x5.06 and x7.59 in sixth. Both gear
+  settings can be combined (the addition first).
+- `bot_max_upgrades` (default on with `ai_drive=on`): every performance part of the bot's car at its highest level.
+  The car record keeps the upgrade package at +0xf8 (seven pairs {level, second word}: tires, brakes, chassis,
+  transmission, engine, induction, nos; table 00a63270); the vehicle setup 006daa80 (parameters: record at +0x2c)
+  is hooked and raises each level to the car's own maximum (006c8320) before the game applies it (007b2fd0 ->
+  006cd770). The loaded career keeps the levels at its next save. Log: "bot_max_upgrades: record ..., levels ...".
+- Crew hiring: `FeDialog/FeCrewManagement=shot cross` answers the crew page's question with the first button
+  (work/nfscvita_csoak4.cfg); `shot down cross` was "No".
+
+### Career event list (FeWorldMapQuickList) and world map
+
+- `r` / `l` filter the list by race type (All Available Races 43 -> Sprint 14, Circuit 9, Checkpoint 6 ... on
+  profile 2 at 42 %), `triangle` switches the area ("All Areas"). There is no "not yet won" filter.
+- A race already won is still listed and pays 500 on a repeat; an unfinished one shows its real prize (5,000 at
+  the start of a career). On profile 2 (42 %, run csoak2 2026-12-20) all 43 list entries paid 500: the bot won
+  every race and the career stayed at 42 %. The career goes on with the map's stars (boss and territory events).
+- WorldMapMain: `cross` = the highlighted event (how the Kenji boss race was reached), `square` = legend,
+  `triangle` = territory control, `start` = quick list, `l` / `r` = zoom.
+- PC (same menus, for mapping them live): Enter accept, Esc back, Space quick list, 1 territory control, 2 legend (a held 2 minimized the window once).
+  Synthetic key presses must be held ~0.25 s, a plain tap does not register on the title screen.
 
 ### Free roam
 

@@ -388,6 +388,13 @@ bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
 
 }
 
+// Present hooks (main.cpp): true on the display thread of the overlap, where the test bot's guest calls must not run
+// (they go to the game thread's frame end instead, botAfterDisplay).
+bool presentOnDisplayThread(const x86::CPU& cpu)
+{
+    return s_overlapOn && onDisplayThread(cpu);
+}
+
 void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 {
     if (!s_running.load(std::memory_order_acquire) || cpu.efs != s_gameBlock)
@@ -490,6 +497,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
         barrier(app, cpu, 0x726310);
         s_started = false;
         overlapLine(app, pf::ticksUsLow());
+        botAfterDisplay(app, cpu);
         return false;
     case 0x5bb510:
         // A started call whose frame did not reach its end (another flow): wait for it.

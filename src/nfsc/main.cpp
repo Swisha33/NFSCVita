@@ -161,7 +161,8 @@ void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
 void installEngineAudioLod(win32::WinApplication& app);
-namespace display { void configure(); }
+namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); }
+void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);
 namespace sound { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
@@ -318,6 +319,77 @@ void aiDrivePresent(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("ai_drive: Game_ForceAIControl(1) called (again every 30 frames while driving)");
 }
 
+// Setting bot_crew (development, for the test bot; default on whenever ai_drive is on): the bot uses the crew member
+// (blocker, drafter, scout) the way the crew button does. The human driver's input step 004286f0 (vtable 009c4ff0
+// slot 3) handles GAMEACTION_CREWDEFENSIVE (0x19, action table 0xa61a10) at 00428917: the wingman is
+// [driver + 0x44]->vfunc 0xc8 (0040b860: [+0x240]), its interface 0x406240 (0060cb50 on [wingman + 4]; the object of
+// vtable 009c3950, made by 00437980) ->vfunc 0x38 = 0041ac30, the toggle: state [+0x6c] 1 (ready) -> 2 (active)
+// while [+0x74] says activation is allowed (its update 0041af60 sets the flags; otherwise the toggle only posts a
+// "not now" notice), and back to 1 when it is active. With the AI in control that input step throws the actions
+// away ([driver + 0x2f2] at 0042870c), so the bot makes the same calls: the driver from its AI-control interface
+// 0x4087c0 (driver + 0x28c, vtable 009c5004; only the human driver's constructor registers it, 00442015), twice a
+// second while driving, and the toggle only for a member that is ready and allowed.
+bool s_botCrew = false;
+// The crew car's object ([wingman + 4], what 0060cb50 queries), 0 without one: its engine runs at the bot's power
+// factor, not at bot_opponent_power (run regen1: at x0.5 the blocker was 271-653 m behind the bot for a whole
+// race, and the game only allows the activation within 80 m).
+x86::reg32 s_botCrewObject = 0;
+
+void botCrewPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static uint32_t s_frames = 0, s_activations = 0;
+    static x86::reg32 s_member = 0;
+    if (app->getMemory<x86::reg32>(0x00a99bbc) != 6 || s_screenInControl)
+    {
+        s_frames = 0;
+        s_botCrewObject = 0;
+        return;
+    }
+    if (s_frames++ % 30 != 15)
+        return;
+    const x86::reg32 player = rc::ld32(0x00a9ff64) && rc::ld32(0x00a9ff5c) ? rc::ld32(rc::ld32(0x00a9ff5c)) : 0;
+    if (!player)
+        return;
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    const x86::reg32 simable = g.call(rc::ld32(rc::ld32(player) + 4), player, {});
+    const x86::reg32 control = simable ? g.call(0x0060cb50, rc::ld32(simable + 4), {0x004087c0}) : 0;
+    const x86::reg32 driver = control ? control - 0x248 : 0;      // the driver's interface at +0x44
+    const x86::reg32 wingman = driver ? g.call(rc::ld32(rc::ld32(driver) + 0xc8), driver, {}) : 0;
+    const x86::reg32 member = wingman ? g.call(0x0060cb50, rc::ld32(wingman + 4), {0x00406240}) : 0;
+    s_botCrewObject = member ? rc::ld32(wingman + 4) : 0;
+    if (member != s_member)
+    {
+        s_member = member;
+        if (member)
+            pf::logInfo("bot_crew: crew member %08x: role %u, state %u, allowed %u (flags %u %u, %.1f %.1f)",
+                        unsigned(member), unsigned(rc::ld32(member + 0x70)), unsigned(rc::ld32(member + 0x6c)),
+                        unsigned(rc::ld8(member + 0x74)), unsigned(rc::ld8(member + 0x75)),
+                        unsigned(rc::ld8(member + 0x76)), double(rc::ldf32(member + 0x18)),
+                        double(rc::ldf32(member + 0x1c)));
+    }
+    // The game's own rule (0041aff0): allowed [+0x74] needs the start cooldown over (race time past [+0x18], 30 s),
+    // a target for a blocker ([+0x75]) and the member within 80 m of the player ([+0x76] = [+0x38] <= 80.0).
+    // One line per 10 s while a member is there and not allowed.
+    static uint32_t s_ticks = 0;
+    if (member && !rc::ld8(member + 0x74) && ++s_ticks % 20 == 0)
+        pf::logInfo("bot_crew: not allowed: state %u, target ok %u, in range %u (distance %.0f, limit 80), cooldown "
+                    "until %.0f s, blocked %u", unsigned(rc::ld32(member + 0x6c)), unsigned(rc::ld8(member + 0x75)),
+                    unsigned(rc::ld8(member + 0x76)), double(rc::ldf32(member + 0x38)),
+                    double(rc::ldf32(member + 0x18)), unsigned(rc::ld8(member + 0x77)));
+    if (member && rc::ld32(member + 0x70) && rc::ld32(member + 0x6c) == 1 && rc::ld8(member + 0x74))
+    {
+        g.call(rc::ld32(rc::ld32(member) + 0x38), member, {});
+        ++s_activations;
+        if (s_activations <= 20 || s_activations % 20 == 0)
+            pf::logInfo("bot_crew: activation %u (role %u, state now %u)", s_activations,
+                        unsigned(rc::ld32(member + 0x70)), unsigned(rc::ld32(member + 0x6c)));
+    }
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
+}
+
 // Setting bot_warp_gps (development, for the test bot; default off): in free roam with the GPS on, the player's car
 // is warped to the GPS target, as the game's own WarpPlayerAndWingmanToMarker (0065b610 -> 006557a0) moves it to a
 // marker. GPS object [0xa83e3c] (constructor 0041e3e0): state [+0x6c] (0 off), target position [+0x40] (its update
@@ -463,9 +535,18 @@ void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
 // the drivetrain 006ffe60 stores at [engine + 0xf4] and the torque curve multiplies by (Mac port cheats.h). The
 // player's result is scaled by bot_power, every other car's by bot_opponent_power. Player test as the game's own
 // infinite-nitrous branch: [[engine + 0x2c]]->vfunc 0x20 returns nonzero for a player.
+// Setting bot_boost (development, for the test bot; default on whenever ai_drive is on): the AI driver never fires
+// the nitrous. The step's third argument (byte at [esp + 0xc] on entry, read at 006e3ec6) is the nitrous button: the
+// game itself clears it below second gear, without throttle ([engine + 0x84]) and while [engine + 0x70]'s check
+// says no, and fires only while the tank [engine + 0xf0] is not empty. For the player's engine it is set, so the
+// bot boosts whenever the game allows it (with bot_nitrous the tank never empties), but only at 90 % throttle or more
+// ([engine + 0x84], stored by the drivetrain at 006ffeb3 just before this call): the AI lifts before corners. The
+// drivetrain reads the flag from its input interface ([drivetrain + 0x108]->vfunc 0x18, 006ffec4).
+// Not in drift events (user 2026-12-20): s_botDriftRace, kept by botRaceTypePresent below.
 win32::MethodPtr s_engineUpdate = nullptr;
-float s_botPower = 1.0f, s_botOpponentPower = 1.0f;
-bool s_botNitrous = false;
+float s_botPower = 1.0f, s_botOpponentPower = 1.0f, s_botPowerGear = 0.0f, s_botPowerGearMul = 1.0f;
+bool s_botNitrous = false, s_botBoost = false;
+bool s_botDriftRace = false;
 
 void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
 {
@@ -493,10 +574,41 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("bot: engine power x%.2f for the player, x%.2f for other cars", double(s_botPower),
                     double(s_botOpponentPower));
     }
+    if (player && s_botBoost && !s_botDriftRace && app->getMemory<float>(engine + 0x84) >= 0.9f)
+    {
+        static uint32_t s_boosts = 0;
+        if (app->getMemory<uint8_t>(cpu.esp + 0xc) == 0 && s_boosts++ == 0)
+            pf::logInfo("bot_boost: first step with the nitrous held for the bot (tank %.2f)",
+                        double(app->getMemory<float>(engine + 0xf0)));
+        app->getMemory<uint8_t>(cpu.esp + 0xc) = 1;
+    }
     s_engineUpdate(app, cpu);
     if (player && s_botNitrous)   // bot_nitrous: full tank [engine + 0xf0] (Mac port cheats.h infinite_nitrous)
         app->getMemory<float>(engine + 0xf0) = 1.0f;
-    const float k = player ? s_botPower : s_botOpponentPower;
+    const bool crew = !player && s_botCrewObject && owner && rc::ld32(owner + 4) == s_botCrewObject;
+    if (crew)
+    {
+        static uint32_t s_crewLogged = 0;
+        if (s_crewLogged++ == 0)
+            pf::logInfo("bot_crew: the crew car's engine (owner %08x) runs at the bot's power x%.2f", unsigned(owner),
+                        double(s_botPower));
+    }
+    float k = player || crew ? s_botPower : s_botOpponentPower;
+    if ((player || crew) && (s_botPowerGear != 0.0f || s_botPowerGearMul != 1.0f))
+    {
+        // bot_power_gear: the factor grows with each gear above first ([engine + 0x7c]: 0 reverse, 1 neutral,
+        // 2 first; the game's own nitrous test at 006e3e9c reads it). bot_power_gear_mul multiplies it per gear
+        // instead (1.5: x1, x1.5, x2.25, x3.38, x5.06, x7.59 in sixth).
+        const int gear = int(app->getMemory<x86::reg32>(engine + 0x7c));
+        if (gear > 2 && gear < 16)
+            k = (k + s_botPowerGear * float(gear - 2)) * powf(s_botPowerGearMul, float(gear - 2));
+        static uint32_t s_gearsLogged = 0;
+        if (player && gear >= 0 && gear < 16 && !(s_gearsLogged & (1u << gear)))
+        {
+            s_gearsLogged |= 1u << gear;
+            pf::logInfo("bot_power_gear: gear value %d, engine power x%.2f", gear, double(k));
+        }
+    }
     if (k != 1.0f && cpu.fpu.count > 0)
         cpu.fpu.st(0) = x86::Float(double(cpu.fpu.st(0)) * double(k));
 }
@@ -505,15 +617,67 @@ void installBotPower(win32::WinApplication& app)
 {
     s_botPower = float(atof(pf::Config::getString("bot_power", "1")));
     s_botOpponentPower = float(atof(pf::Config::getString("bot_opponent_power", "1")));
+    s_botPowerGear = float(atof(pf::Config::getString("bot_power_gear", "0")));
+    s_botPowerGearMul = float(atof(pf::Config::getString("bot_power_gear_mul", "1")));
+    if (!(s_botPowerGearMul > 0.0f))
+        s_botPowerGearMul = 1.0f;
     s_botNitrous = pf::Config::getString("bot_nitrous", "off") == std::string("on");
-    if (s_botPower == 1.0f && s_botOpponentPower == 1.0f && !s_botNitrous)
+    s_botBoost = pf::Config::getBool("bot_boost", pf::Config::getBool("ai_drive", false));
+    if (s_botPower == 1.0f && s_botOpponentPower == 1.0f && s_botPowerGear == 0.0f && s_botPowerGearMul == 1.0f &&
+        !s_botNitrous && !s_botBoost)
         return;
+    if (s_botPowerGear != 0.0f)
+        pf::logInfo("bot_power_gear: the bot's engine power grows by %.2f with each gear above first (x%.2f in first)",
+                    double(s_botPowerGear), double(s_botPower));
+    if (s_botPowerGearMul != 1.0f)
+        pf::logInfo("bot_power_gear: the bot's engine power is multiplied by %.2f for each gear above first (x%.2f in "
+                    "first)", double(s_botPowerGearMul), double(s_botPower));
+    if (s_botBoost)
+        pf::logInfo("bot_boost: the player's nitrous button is held while the bot drives (not in drift events)");
     s_engineUpdate = app.replaceMethod(0x006e3df0, &engineUpdate);
     if (!s_engineUpdate)
         pf::logError("bot: engine update 0x006e3df0 not registered");
 }
 
-// Setting bot_drift_win (development, for the test bot; default off): the AI driver (ai_drive) drives racing lines and
+// The running event's type for bot_boost, once per 30 frames in the game (game thread, botFrame): GRaceStatus
+// [0xa98284] -> its race parameters +0x6a1c -> GetRaceType 006136a0 (thiscall, no arguments; the game's own tests
+// read it this way, e.g. 00404310). The numbers are those of the name table 00a61180: 0xb driftrace, 0xc canyondrift.
+// No event (free roam): no parameters.
+void botRaceTypePresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static uint32_t s_frames = 0;
+    static int s_type = -2;
+    if (app->getMemory<x86::reg32>(0x00a99bbc) != 6)
+    {
+        s_frames = 0;
+        s_type = -2;
+        s_botDriftRace = false;
+        return;
+    }
+    if (s_frames++ % 30 != 0)
+        return;
+    const x86::reg32 status = rc::ld32(0x00a98284);
+    const x86::reg32 parameters = status ? rc::ld32(status + 0x6a1c) : 0;
+    int type = -1;
+    if (parameters)
+    {
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+        GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+        type = int(g.call(0x006136a0, parameters, {}));
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+    }
+    s_botDriftRace = type == 0xb || type == 0xc;
+    if (type != s_type)
+    {
+        s_type = type;
+        pf::logInfo("bot_boost: event type %d%s", type, s_botDriftRace ? ": a drift event, the bot does not boost" : "");
+    }
+}
+
+// Setting bot_drift_win (development, for the test bot; default 9999999 whenever ai_drive is on, else off; 0 turns
+// it off): the AI driver (ai_drive) drives racing lines and
 // scores 0 in drift events, and the game has no drifting AI (the opponents' scores are precalculated by the script
 // function PrecalculateDriftOpponentScores 0064c0c0 -> 006bac30), so the career loop could never pass one. The script
 // function DriftFinalizeScore (0064c060, registered at 0066a763) takes the drift scoring object
@@ -545,11 +709,79 @@ static void driftFinalize(win32::WinApplication* app, x86::CPU& cpu)
     s_driftFinalize(app, cpu);
 }
 
+// Setting bot_max_upgrades (development, for the test bot; default on whenever ai_drive is on; user 2026-12-20):
+// every performance part of the bot's car at its highest level. The vehicle setup 006daa80 (called only through the
+// pointer registered at 009b6d5d; its second argument is the vehicle parameters: pvehicle key at +0x14, the car's
+// customization record at +0x2c) lets the record write its upgrade package into the physics (007b2fd0 ->
+// Physics::Upgrades 006cd770(pvehicle, record + 0xf8)): seven pairs {level, second word} in the order of the table
+// 00a63270 (tires, brakes, chassis, transmission, engine, induction, nos). 006cd770 refuses a level above the
+// car's own maximum (006c8320(pvehicle, type)), so each level is set to exactly that. The record belongs to the
+// loaded career, so the next save keeps the levels.
+static win32::MethodPtr s_vehicleSetup = nullptr;
+static void vehicleSetupMaxUpgrades(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const x86::reg32 parameters = rc::ld32(cpu.esp + 8);
+    const x86::reg32 record = parameters ? rc::ld32(parameters + 0x2c) : 0;
+    // Only the human driver's car ([parameters + 0x10] == 0, tested at 006dac79): career opponents and crew cars
+    // have records too (run regen1: three records per race start, two of them at level 0 raised by mistake).
+    if (record && rc::ld32(parameters + 0x10) == 0)
+    {
+        static win32::MemMap* s_scratch = new win32::MemMap(4096, win32::MemMap::High, pf::perf::AllocOther);
+        const x86::reg32 attrib = s_scratch->getBlockStart();
+        memset(win32::g_guestBase + attrib, 0, 64);
+        const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+        GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+        g.call(0x00404660, attrib, {parameters + 0x14});           // the pvehicle attributes of the car
+        int before[7] = {}, after[7] = {};
+        bool changed = false;
+        if (rc::ld32(attrib))
+            for (int type = 0; type < 7; ++type)
+            {
+                const int top = int(g.call(0x006c8320, 0, {attrib, x86::reg32(type)}));
+                before[type] = int(rc::ld32(record + 0xf8 + 8 * type));
+                after[type] = top >= 0 && top <= 16 ? std::max(before[type], top) : before[type];
+                if (after[type] != before[type])
+                {
+                    rc::st32(record + 0xf8 + 8 * type, x86::reg32(after[type]));
+                    changed = true;
+                }
+            }
+        g.call(0x00469870, attrib, {});
+        cpu.eax = eax;
+        cpu.ecx = ecx;
+        cpu.edx = edx;
+        static uint32_t s_logged = 0;
+        if (rc::ld32(attrib) == 0 && s_logged++ < 5)
+            pf::logInfo("bot_max_upgrades: record %08x: no pvehicle attributes, left alone", unsigned(record));
+        else if (changed || s_logged++ < 5)
+            pf::logInfo("bot_max_upgrades: record %08x, levels tires %d>%d brakes %d>%d chassis %d>%d transmission "
+                        "%d>%d engine %d>%d induction %d>%d nos %d>%d", unsigned(record), before[0], after[0],
+                        before[1], after[1], before[2], after[2], before[3], after[3], before[4], after[4], before[5],
+                        after[5], before[6], after[6]);
+    }
+    s_vehicleSetup(app, cpu);
+}
+
+void installBotMaxUpgrades(win32::WinApplication& app)
+{
+    if (!pf::Config::getBool("bot_max_upgrades", pf::Config::getBool("ai_drive", false)))
+        return;
+    s_vehicleSetup = app.replaceMethod(0x006daa80, &vehicleSetupMaxUpgrades);
+    if (!s_vehicleSetup)
+        pf::logError("bot_max_upgrades: vehicle setup 0x006daa80 not registered");
+    else
+        pf::logInfo("bot_max_upgrades: every performance part of the bot's car is set to its highest level");
+}
+
 void installBotDriftWin(win32::WinApplication& app)
 {
-    s_driftWinScore = pf::Config::getInt("bot_drift_win", 0);
+    // On by default while the bot drives (user 2026-12-20: the career soak lost every drift event).
+    const bool aiDrive = pf::Config::getBool("ai_drive", false);
+    s_driftWinScore = pf::Config::getInt("bot_drift_win", aiDrive ? 9999999 : 0);
     if (s_driftWinScore <= 0)
         return;
+    pf::logInfo("bot_drift_win: drift events are won with %d points%s", s_driftWinScore,
+                aiDrive ? " (ai_drive is on)" : "");
     s_driftFinalize = app.replaceMethod(0x0064c060, &driftFinalize);
     if (!s_driftFinalize)
         pf::logError("bot_drift_win: DriftFinalizeScore 0x0064c060 not registered");
@@ -1376,6 +1608,68 @@ void frameMarkPresent()
 }
 
 // Per Present: the pad layout (pad.cpp), car_reflections, pool_fill, sim_hz, debug_poke, pool_log, then ai_drive.
+// The test bot's guest calls (ai_drive, bot_safehouse_s, bot_no_catchup, bot_warp_gps) run on the game thread. With
+// the display overlap Present runs on the display thread: JumpToSafeHouse there pumped the streaming service, which
+// resumed the game thread's parked loading fiber on the display thread, and both threads waited for each other's
+// display_done (run csoak1, 2026-12-20: a hang in free roam after a race, no fault in the core dump). There they wait
+// for the frame end's display barrier (display_thread.cpp botAfterDisplay).
+bool s_botPending = false;
+
+// Setting bot_shortcuts (development, for the test bot; default 5 whenever ai_drive is on, 0 turns it off): the
+// scout's ability for the bot's own car (user 2026-12-20). A crew scout drives ahead through the shortcuts because
+// its goal AIGoalPathfinder (ctor 00438370) sets its road navigation to type 5 (0x7ec0d0: [nav + 0x78]); a racer's
+// (AIGoalRacer, 0041953f) is type 4, for which the shortcut test 007ed4c0 only allows the shortcut the car is
+// already in (007ed360), so the AI driving the player's car never enters one. Twice a second the navigation of the
+// player's car (interface 0x4036a0 -> vfunc 0x4c, as the goal's constructor gets it) is switched from 4 to the
+// setting's type. Type 2 is the other one with shortcuts (by the race status flags, 007ed50c).
+int s_botShortcuts = 0;
+void botShortcutsPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static uint32_t s_frames = 0, s_switched = 0;
+    if (app->getMemory<x86::reg32>(0x00a99bbc) != 6 || s_screenInControl)
+    {
+        s_frames = 0;
+        return;
+    }
+    if (s_frames++ % 30 != 7)
+        return;
+    const x86::reg32 player = rc::ld32(0x00a9ff64) && rc::ld32(0x00a9ff5c) ? rc::ld32(rc::ld32(0x00a9ff5c)) : 0;
+    if (!player)
+        return;
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    const x86::reg32 simable = g.call(rc::ld32(rc::ld32(player) + 4), player, {});
+    const x86::reg32 vehicle = simable ? g.call(0x0060cb50, rc::ld32(simable + 4), {0x004036a0}) : 0;
+    const x86::reg32 nav = vehicle ? g.call(rc::ld32(rc::ld32(vehicle) + 0x4c), vehicle, {}) : 0;
+    static uint32_t s_seen = 0;
+    if (s_seen++ < 6 || s_seen % 120 == 0)
+        pf::logInfo("bot_shortcuts: simable %08x vehicle %08x navigation %08x type %d", unsigned(simable),
+                    unsigned(vehicle), unsigned(nav), nav ? int(rc::ld32(nav + 0x78)) : -1);
+    if (nav && rc::ld32(nav + 0x78) == 4)
+    {
+        rc::st32(nav + 0x78, x86::reg32(s_botShortcuts));
+        if (s_switched++ < 5 || s_switched % 50 == 0)
+            pf::logInfo("bot_shortcuts: the bot's navigation %08x switched from racer (4) to type %d (%u times)",
+                        unsigned(nav), s_botShortcuts, unsigned(s_switched));
+    }
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
+}
+
+void botFrame(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (s_aiDrive)
+        aiDrivePresent(app, cpu);
+    if (s_botCrew)
+        botCrewPresent(app, cpu);
+    if (s_botBoost)
+        botRaceTypePresent(app, cpu);
+    if (s_botShortcuts > 0)
+        botShortcutsPresent(app, cpu);
+    gpsWarpPresent(app, cpu);
+}
+
 void framePresent(win32::WinApplication* app, x86::CPU& cpu)
 {
     nfsc::flushOffloadPresent(app);
@@ -1408,11 +1702,21 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     consoleKeyboardPresent(app, cpu);
     pokePresent(app);
     poolLogPresent(app);
-    if (s_aiDrive)
-        aiDrivePresent(app, cpu);
-    gpsWarpPresent(app, cpu);
+    if (nfsc::display::presentOnDisplayThread(cpu))
+        s_botPending = true;
+    else
+        botFrame(app, cpu);
 }
 
+}
+
+// Game thread, the overlap frame's end after its display barrier (display_thread.cpp): the test bot's deferred calls.
+void nfsc::botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!s_botPending)
+        return;
+    s_botPending = false;
+    botFrame(app, cpu);
 }
 
 // Whether C++ thread_local is per thread on the threads pf::Thread creates (sceKernelCreateThread): VitaSDK's
@@ -1892,6 +2196,7 @@ int main(int, char**)
         nfsc::sound::configure();
         installBotPower(app);
         installBotDriftWin(app);
+        installBotMaxUpgrades(app);
         installAwardPointsGuard(app);
         pf::gxm::setDescriptorRelief(&win32::File::parkIdle);
         // Setting audio_thread_core: the core of the EA audio thread (0x008a800c). "audio" (default, core 2: SceAudioOut
@@ -1965,6 +2270,12 @@ int main(int, char**)
         // -1 -> 2000 at 006bf060), opponents [0xa63154] (2), laps [0xa63150] (1), player car preset [0xa63184]
         // ("M3GTRCAREERSTART"). For test runs without pressing through the menus.
         s_aiDrive = pf::Config::getBool("ai_drive", false);
+        s_botCrew = pf::Config::getBool("bot_crew", s_aiDrive);
+        s_botShortcuts = pf::Config::getInt("bot_shortcuts", s_aiDrive ? 5 : 0);
+        if (s_botShortcuts > 0)
+            pf::logInfo("bot_shortcuts: the bot's road navigation runs as type %d (the scout's is 5)", s_botShortcuts);
+        if (s_botCrew)
+            pf::logInfo("bot_crew: the bot activates the crew member whenever the game allows it");
         nfsc::installPad();
         win32::d3d9::bridge::setPresentHook(framePresent);
         // Setting console_lighting (default on): the Xbox 360 lighting of the PC's WidescreenFix / FusionFix
