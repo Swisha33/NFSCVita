@@ -1,5 +1,33 @@
 # Release notes
 
+## v0.8.8 — Room to Breathe (pre-release)
+
+**Career movies play smoothly again, and the city has as much streaming memory as on PC.** Update from the launcher,
+or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required
+plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **Movies in the career played choppy, with the sound out of step** (crew, tutorial and boss introductions, seen
+  once the cars carry large skins): the Vita's video decoder found no memory and the game fell back to a slow
+  software decoder. The decoder's memory is now always kept free.
+- **After cancelling the keyboard on the online login screen, no button worked in the main menu** (only left and
+  right): the game still believed the keyboard was open.
+- **A crash at the start of a movie after a long session**: the movie's picture buffers came from a small heap that
+  had run short. They now have memory of their own, and that heap is larger.
+- **The settings file could end up empty** when a save was interrupted (power off, crash). It is now written to a
+  new file first and then swapped in.
+
+### Improved
+- **The track streaming pool is as large as on PC: 70 MB instead of 52** (64 MB without DMR). The city's 72 MB
+  texture section used to need that much memory kept empty; it now loads in eight pieces. Less of the world loads
+  late, and in a 30-minute career test no section was dropped or loaded the slow way.
+- **Much more free memory while racing**: 15 MB of main memory at the lowest point of that test, before 3-4 MB.
+- An old settings file with `stream_track_kb=46000` (the former default) gets the new size by itself.
+
+### Known issues
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- The keyboard's subtitle always reads "Choose your crew name", also when it asks for something else.
+
 ## v0.8.7 — Clean Finish (pre-release)
 
 **Crash fixes for long career sessions.** Update from the launcher, or install the new `NFSCVita.vpk` over the old

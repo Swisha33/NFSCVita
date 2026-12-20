@@ -62,7 +62,10 @@ namespace nfsc { extern uint32_t g_presentedFrames; }   // frame_natives.cpp
 extern "C" {
 // Run 40: 19.4 MB in use at the career load; runs 253/254: 22976 KB taken at most. 36 -> 30 MB gives the guest
 // arena 6 MB more (it takes the free user memory at startup less a reserve) for the city section's reload.
-int          _newlib_heap_size_user      = 30 * 1024 * 1024;
+// 30 -> 34 MB (2026-12-20): 24-28 MB are in use in a career session, and after 30 minutes the free rest was in
+// pieces (run msoak2: 3 MB free, a 768 KB request failed). The arena is 16 MB smaller since the city's texture
+// section loads pack by pack, so main memory has the room.
+int          _newlib_heap_size_user      = 34 * 1024 * 1024;
 // 4 MB for the game plus 1 MB carved out in main() for the streaming fiber (load_slice.cpp).
 unsigned int sceUserMainThreadStackSize  = 5 * 1024 * 1024;
 }
@@ -157,6 +160,12 @@ static bool imageSections(const std::vector<uint8_t>& image, std::vector<win32::
 namespace nfsc
 {
 void installTexturePackFix(win32::WinApplication& app);
+namespace citypacks
+{
+void install(win32::WinApplication& app);      // city_packs.cpp
+bool active();
+bool enabled();
+}
 void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
@@ -1523,6 +1532,18 @@ void textEntryPresent(win32::WinApplication* app, const std::string& screen)
         {
             pf::logInfo("fe: console keyboard closed");
             s_keyboardPopWait = KeyboardPopFrames;
+            // The keyboard's handler clears its open flag when it ends the field itself (0085dee3, 0085e083). On
+            // FEPCOnlineLogin a cancelled field ended with the flag still set (user's log 2026-12-20: Circle on the
+            // empty second field, login closed, back in the main menu every Cross was "held back" by the accept
+            // filter 0059a100, fe_prompts.cpp: no button but left / right did anything). The field is gone here, so
+            // the flag goes with it, as in the game's own two ends.
+            if (win32::MemMap::isGuestRange(0x00bbab5c, 8) && uint8_t(app->getMemory<uint8_t>(0x00bbab5c)) != 0)
+            {
+                app->getMemory<uint8_t>(0x00bbab5c) = 0;
+                app->getMemory<x86::reg32>(0x00bbab60) = 0;
+                pf::logInfo("fe: console keyboard: its open flag outlived the field (top screen %s): cleared",
+                            screen.c_str());
+            }
         }
         s_editing = false;
         s_consoleKeyboard = false;
@@ -2167,8 +2188,18 @@ int main(int, char**)
         // 46 MB since 2026-11-18: with 50 MB the career load after the intro race lacked ~300 KB of main heap
         // (stopgap until the 74 MB city section is handled; confirmed by the user).
         // With the DMR plugin the arena is 8 MB larger and 6 MB of that go to the track pool, on top of the setting.
+        // 64 MB since the city's 74 MB texture section loads pack by pack (city_packs.cpp): 72.6 MB of the arena no
+        // longer stay empty for it. A settings file that still holds the old default 46000 gets the new one.
         const int dmrBonusKb = win32::MemMap::dmrTrackBonusKb();
-        const int trackKb = pf::Config::getInt("stream_track_kb", 46000) + dmrBonusKb;
+        // With city_packs=off the 72.6 MB reservation is back, and the old 46 MB pool with it.
+        int trackSetting = nfsc::citypacks::enabled() ? 64000 : 46000;
+        const bool trackSet = pf::Config::tryGetInt("stream_track_kb", &trackSetting);
+        if (trackSet && trackSetting == 46000 && nfsc::citypacks::enabled())
+        {
+            trackSetting = 64000;
+            pf::logInfo("memory: stream_track_kb=46000 (the default until v0.8.7) read as the new default 64000");
+        }
+        const int trackKb = trackSetting + dmrBonusKb;
         app.getMemory<x86::reg32>(0x00c2b400) = x86::reg32(trackKb) * 1024u;
         pf::logInfo("memory: streaming track part [0xc2b400] %d KB (PC: 70000; +%d KB with DMR)", trackKb, dmrBonusKb);
         // Track section buffers: generate.py PATCHES turn the streamer's oversized-section allocation into malloc
@@ -2178,7 +2209,9 @@ int main(int, char**)
         // fills from both ends and splits up: run 296 (car pool 40 MB, quick race from the menu) had 88.7 MB free
         // but no range over 68.5 MB. Reserve the top of the arena for it from the start (memmap.cpp soft
         // reservation; other blocks go there only when nothing else fits). Setting city_reserve=off turns it off.
-        if (pf::Config::getBool("city_reserve", true))
+        // With city_packs (default) that section is never in memory in one piece: nothing to reserve.
+        nfsc::citypacks::install(app);
+        if (!nfsc::citypacks::active() && pf::Config::getBool("city_reserve", true))
             win32::MemMap::reserveTop(74368384);
         // Texture-pack chunk handlers: unlink pending pack data on unload (run 74 crash, texturepacks.cpp).
         nfsc::installTexturePackFix(app);

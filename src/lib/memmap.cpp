@@ -3,6 +3,7 @@
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <game_layout.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/sysmem.h>
 #include <algorithm>
 #include <cstdio>
@@ -18,17 +19,15 @@ namespace win32
 static const x86::reg32 s_minMemory = 96*1024*1024;
 // 236 MB until v0.1.3; +10 MB for the car pool (stream_subpool_kb, via s_reserveMemory): runs 295-299 had 14-20 MB
 // of user memory unused outside the arena, and the graphics heaps overflow into CDRAM.
-static const x86::reg32 s_maxMemory = 246*1024*1024;
-// With the DMR plugin (growMemoryBudget below) the cap rises by up to s_dmrGameShare: the arena takes half of the
-// 16 MB DMR adds (the track streaming pool grows by MemMap::dmrTrackBonusKb, main.cpp), the rest stays outside as
-// margin for the graphics heaps (2-4 MB free in races without DMR, run build_1212_1822: 18 MB with all 16 outside).
-#ifdef NFSC_CENSUS
-// Census builds (include/census.h) leave all of DMR's memory outside the arena for the census maps (~5.5 MB): the
-// arena and the track pool are as without DMR.
+// 246 MB (254 with the DMR plugin) until v0.8.7, of which 72.6 MB stayed empty for the city's texture section. Since
+// that section loads pack by pack (city_packs.cpp) the arena is 238 MB with or without DMR and holds the PC's 70 MB
+// track pool; the 16 MB left outside go to the graphics heaps, which gave their physically contiguous memory to
+// the movie decoder (gxm_render.cpp phycont_reserve_kb), and to the 4 MB larger newlib heap (main.cpp). Runs msoak1
+// (238 MB, 64 MB pool: 22 MB of main memory free at least, was 3-4) and msoak2 (246 MB, 70 MB pool: 12 MB).
+static const x86::reg32 s_maxMemory = 238*1024*1024;
+// The arena's share of the 16 MB the DMR plugin adds (growMemoryBudget below): none any more, all of it stays
+// outside; the track streaming pool still grows with DMR (MemMap::dmrTrackBonusKb, main.cpp).
 static const x86::reg32 s_dmrGameShare = 0;
-#else
-static const x86::reg32 s_dmrGameShare = 8*1024*1024;
-#endif
 static const x86::reg32 s_maxMemoryLimit = s_maxMemory + s_dmrGameShare;
 // 64 MB before the vertex/index heap moved to phycont memory, 48 MB until v0.1.3 (10 MB went to the car pool).
 #ifdef NFSC_CENSUS
@@ -108,10 +107,42 @@ static void growMemoryBudget()
     }
 }
 
+// arena_shrink_kb: main memory left outside the arena on top of s_reserveMemory, for the graphics heaps. The arena
+// is sized before main and before the settings are loaded, so this one is read from the settings file here.
+static x86::reg32 s_arenaShrink = 0;
+
+static x86::reg32 earlySetting(const char* key, x86::reg32 fallback)
+{
+    static char text[16384];
+    const SceUID file = sceIoOpen("ux0:data/NFSCVITA/nfscvita.cfg", SCE_O_RDONLY, 0);
+    if (file < 0)
+        return fallback;
+    const int count = sceIoRead(file, text, sizeof(text) - 1);
+    sceIoClose(file);
+    if (count <= 0)
+        return fallback;
+    text[count] = 0;
+    const size_t length = strlen(key);
+    for (const char* line = text; line && *line; line = strchr(line, '\n'))
+    {
+        while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
+            ++line;
+        if (strncmp(line, key, length) != 0)
+            continue;
+        const char* p = line + length;
+        while (*p == ' ' || *p == '\t')
+            ++p;
+        if (*p == '=')
+            return x86::reg32(strtoul(p + 1, nullptr, 10));
+    }
+    return fallback;
+}
+
 static x86::reg8* allocArena()
 {
     x86::reg32 memory = s_minMemory;
     growMemoryBudget();
+    s_arenaShrink = std::min<x86::reg32>(earlySetting("arena_shrink_kb", 0), 64 * 1024) * 1024;
     memset(&s_freeAtStart, 0, sizeof(s_freeAtStart));
     s_freeAtStart.size = sizeof(s_freeAtStart);
     if (sceKernelGetFreeMemorySize(&s_freeAtStart) >= 0)
@@ -121,6 +152,8 @@ static x86::reg8* allocArena()
         const x86::reg32 free = x86::reg32(std::max(0, s_freeAtStart.size_user));
         if (free > overhead + s_minMemory)
             memory = std::min(cap, (free - overhead) & ~(1024u * 1024 - 1));
+        if (s_arenaShrink)
+            memory = std::max(s_minMemory, memory - std::min(memory, s_arenaShrink & ~(1024u * 1024 - 1)));
     }
     s_arenaBlock = allocBlock(memory);
     if (s_arenaBlock < 0 && memory > s_minMemory)
@@ -470,9 +503,14 @@ static void logFreeMemory(const char* when)
 
 int MemMap::dmrTrackBonusKb()
 {
-    // 6 of the arena's 8 extra MB; 2 MB stay for the main heap (the career load after the intro race lacked 300 KB
-    // with a 50 MB track pool and no DMR).
-    return s_dmrGameShare && s_simulatedMemory >= s_maxMemory + s_dmrGameShare ? 6000 : 0;
+#ifdef NFSC_CENSUS
+    // Census builds (include/census.h) keep DMR's memory for the census maps: the track pool is as without DMR.
+    return 0;
+#else
+    // With DMR's 16 MB outside the arena the graphics heaps need less of the main memory the arena could have:
+    // the pool gets the 6 MB that make it the PC's 70 MB.
+    return s_budgetGrown >= 16u * 1024 * 1024 && s_simulatedMemory >= s_maxMemory ? 6000 : 0;
+#endif
 }
 
 void MemMap::report(x86::reg32 requested)
@@ -576,6 +614,8 @@ void MemMap::init(x86::reg32 baseAddress, const std::vector<Section>& sections)
     pf::logInfo("guest memory:%u bytes at %p, %u KB for blocks (free user memory at startup %d KB, cdram %d KB)",
                 s_arenaSize, static_cast<void*>(g_guestBase), s_simulatedMemory / 1024, s_freeAtStart.size_user / 1024,
                 s_freeAtStart.size_cdram / 1024);
+    if (s_arenaShrink)
+        pf::logInfo("memory: arena %u KB smaller (arena_shrink_kb)", s_arenaShrink / 1024);
     logFreeMemory("after the guest memory");
     s_blockCount = s_simulatedMemory / 4096;
     s_blockSize = s_blockMapSize;

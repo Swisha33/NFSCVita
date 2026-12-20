@@ -122,19 +122,46 @@ void save()
     std::string out;
     for (const Key& root : s_roots)
         writeKey(out, &root);
-    // Too many open files (0x80010018, as the NFSCVitaRus fork found for movies): close an idle game file and retry.
+    // Written beside the file and renamed over it: truncating the file itself left it empty when a write failed or
+    // the console lost power in between (the game then started with default options). An interrupted save leaves
+    // the old file, or only the new one under its .tmp name, which loadFile() takes when the file is missing or
+    // empty. When the rename fails the file is written in place as before.
+    const std::string fresh = s_path + ".tmp";
     SceUID fd = -1;
-    for (int attempt = 0; attempt < 8; ++attempt)
+    int written = -1;
+    for (int pass = 0; pass < 2; ++pass)
     {
-        fd = sceIoOpen(s_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-        if (fd >= 0 || unsigned(fd) != 0x80010018u || !File::parkIdle())
+        const std::string& target = pass == 0 ? fresh : s_path;
+        // Too many open files (0x80010018, as the NFSCVitaRus fork found for movies): close an idle game file and
+        // retry.
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            fd = sceIoOpen(target.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+            if (fd >= 0 || unsigned(fd) != 0x80010018u || !File::parkIdle())
+                break;
+        }
+        written = fd;
+        if (fd >= 0)
+        {
+            written = sceIoWrite(fd, out.data(), out.size());
+            sceIoClose(fd);
+        }
+        if (pass == 1)
             break;
-    }
-    int written = fd;
-    if (fd >= 0)
-    {
-        written = sceIoWrite(fd, out.data(), out.size());
-        sceIoClose(fd);
+        if (fd < 0 || written != int(out.size()))
+        {
+            sceIoRemove(fresh.c_str());
+            break;      // reported below; the file itself is untouched
+        }
+        sceIoRemove(s_path.c_str());
+        const int renamed = sceIoRename(fresh.c_str(), s_path.c_str());
+        if (renamed >= 0)
+            break;
+        static bool s_renameLogged = false;
+        if (!s_renameLogged)
+            pf::logError("registry: renaming %s over %s: 0x%08x, written in place instead", fresh.c_str(),
+                         s_path.c_str(), unsigned(renamed));
+        s_renameLogged = true;
     }
     if (fd < 0 || written != int(out.size()))
     {
@@ -206,6 +233,24 @@ static void loadFile(const char* path)
     }
     s_path = path;
     FILE* file = fopen(path, "r");
+    if (file)
+    {
+        const int first = fgetc(file);
+        if (first == EOF)
+        {
+            fclose(file);
+            file = nullptr;
+        }
+        else
+            ungetc(first, file);
+    }
+    if (!file)
+    {
+        // A save interrupted between removing the old file and renaming the new one (save()).
+        file = fopen((s_path + ".tmp").c_str(), "r");
+        if (file)
+            pf::logInfo("registry: %s missing or empty, read from its .tmp copy", path);
+    }
     if (!file)
         return;
     Key* key = nullptr;

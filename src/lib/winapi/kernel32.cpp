@@ -1524,6 +1524,13 @@ BOOL ReadConsoleInputA(WinApplication* app, x86::CPU& cpu,
         *lpNumberOfEventsRead = 0;
     return 0;
 }
+static ReadSkipHook s_readSkipHook = nullptr;
+
+void setReadSkipHook(ReadSkipHook hook)
+{
+    s_readSkipHook = hook;
+}
+
 BOOL ReadFile(WinApplication* app, x86::CPU& cpu,
               HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
               LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped)
@@ -1536,6 +1543,14 @@ BOOL ReadFile(WinApplication* app, x86::CPU& cpu,
     {
         setLastError(app, cpu, error::InvalidHandle);
         return 0;
+    }
+    else if (s_readSkipHook && s_readSkipHook(lpBuffer, nNumberOfBytesToRead))
+    {
+        // The data is read elsewhere (city_packs.cpp): the file position moves on as after the read.
+        f->seek(1, x86::sreg32(nNumberOfBytesToRead));
+        if (lpNumberOfBytesRead)
+            *lpNumberOfBytesRead = nNumberOfBytesToRead;
+        return 1;
     }
     else
     {

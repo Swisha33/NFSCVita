@@ -74,6 +74,11 @@ void sub_477230(win32::WinApplication* app, x86::CPU& cpu);
 void sub_476d70(win32::WinApplication* app, x86::CPU& cpu);
 }
 
+namespace citypacks
+{
+bool handOver(x86::reg32 owner, x86::reg32 block, x86::reg32& copy, x86::reg32& size);     // city_packs.cpp
+}
+
 namespace sound
 {
 bool handOver(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr function);
@@ -552,6 +557,16 @@ void sub_6adbc0(win32::WinApplication* app, x86::CPU& cpu)
     if (block && size)
     {
         const reg32 flags = rc::ld32(entryEsp + 12), owner = rc::ld32(entryEsp + 16);
+        // The city's texture section loaded pack by pack (city_packs.cpp): its copy is made and loaded already.
+        reg32 copy = 0, copySize = 0;
+        if (citypacks::handOver(owner, block, copy, copySize))
+        {
+            rc::st32(sizeSlot, copySize);
+            rc::st32(blockSlot, copy);
+            cpu.eax = (cpu.eax & ~0xffu) | 1;
+            cpu.esp = entryEsp + 4;
+            return;
+        }
         const reg32 textures[6] = { 1, block, size, 0, 0, 0 };
         if (callDirect(app, cpu, sub_699420, textures, 6))
         {

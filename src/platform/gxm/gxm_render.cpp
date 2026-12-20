@@ -350,8 +350,11 @@ bool GpuHeap::addChunk(uint32_t minimum)
         // The movie decoder library (sceVideodecInitLibrary, ~6 MB) needs phycont memory the buffers must not take:
         // after a race they had all of it (buffers 34 MB, phycont 0) and every in-race movie (boss defeat, canyon
         // intro) fell back to the software VP6 decoder at 41-55 ms a frame, slow with broken audio (run csoak3,
-        // 2026-12-20). The buffers leave phycont_reserve_kb free and grow in video memory below it.
-        static const uint32_t s_reserve = uint32_t(std::max(0, Config::getInt("phycont_reserve_kb", 8192))) * 1024u;
+        // 2026-12-20). The buffers leave phycont_reserve_kb free and grow in video memory below it. 8 MB covered the
+        // library alone: in a career with large skins the decoder's 10 MB of frame memory then found neither
+        // phycont nor video memory (7 MB free) and three movies in a row played in software (user's log, 12-20).
+        // 18432 KB = library 6144 + frames 10240 + stream 1024 + picture 1024: all a 1024x512 movie needs.
+        static const uint32_t s_reserve = uint32_t(std::max(0, Config::getInt("phycont_reserve_kb", 18432))) * 1024u;
         SceKernelFreeMemorySizeInfo info;
         memset(&info, 0, sizeof(info));
         info.size = sizeof(info);

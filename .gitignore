@@ -86,3 +86,6 @@ tools/movies/ffmpeg/
 
 # XtendedInput icon art (no stated licence): never committed
 *.tpk
+
+# Local copy of the Vita test plugin (not part of the port)
+tools/vitacompanion/

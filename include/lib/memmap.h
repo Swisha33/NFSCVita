@@ -64,8 +64,8 @@ public:
     static void reserveTop(x86::reg32 size);
     // Logs the free ranges, the live blocks per kind, the largest blocks and the added reports.
     static void report(x86::reg32 requested);
-    // KB to add to the track streaming pool: 6000 when the DMR plugin grew the memory budget and the arena took its
-    // share of it (memmap.cpp s_dmrGameShare), else 0.
+    // KB to add to the track streaming pool: 6000 when the DMR plugin grew the memory budget by its 16 MB and the
+    // arena has its full size, else 0.
     static int dmrTrackBonusKb();
 
     static void fillDebugGraph(x86::reg16* graph);

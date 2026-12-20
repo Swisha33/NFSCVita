@@ -14,6 +14,11 @@ struct OSVERSIONINFOA;
 typedef OSVERSIONINFOA* LPOSVERSIONINFOA;
 typedef int HFILE;
 
+// ReadFile asks the hook first (any thread): true means the read is not done, the call reports the whole count as
+// read and the file position moves on (src/nfsc/city_packs.cpp reads that data itself, in parts).
+typedef bool (*ReadSkipHook)(void* buffer, DWORD count);
+void setReadSkipHook(ReadSkipHook hook);
+
 BOOL CloseHandle(WinApplication* app, x86::CPU& cpu,
                  HANDLE hObject);
 LONG CompareFileTime(WinApplication* app, x86::CPU& cpu,

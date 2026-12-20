@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.7, pre-release: crash fixes for long career sessions (leaving a race, the end of a race, city sections that never loaded, movies after a boss race), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> **Version 0.8.8, pre-release: career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
@@ -77,7 +77,8 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
   at 500). The port sets the bus and GPU clocks itself but leaves the CPU clock to you (see `cpu_clock` under
   [Settings](#settings)).
 - [DMR](https://github.com/GrapheneCt/DMR) (required, firmware 3.65): it raises the memory a game may use from 365 to
-  381 MiB. The port gives part of it to the track streaming pool and keeps the rest free for the graphics heaps.
+  381 MiB. The port keeps it free for the graphics heaps and the video decoder, and makes the track streaming pool
+  as large as on PC (70 MB).
 
 ## Install
 
@@ -261,7 +262,7 @@ in its Options menu and are kept between starts.
 | `touch_rear_ul_menu`, `_ur_menu`, `_ll_menu`, `_lr_menu` | `l2_r2` (upper corners), `l3_r3` (lower corners), or any menu action of `btn_..._menu` | What each rear corner does in menus (the names of the console prompts' buttons) |
 | `ug2_layout` | `on` (default), `off` | With `button_layout=game`: the Vita button layout above for a new profile, or the game's generic controller layout |
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
-| `stream_track_kb` | `46000` (default) | Size of the track streaming pool in KB; larger can crash at the career start |
+| `stream_track_kb` | `64000` (default) | Size of the track streaming pool in KB (6000 more with the DMR plugin, which makes the PC's 70000) |
 | `load_slice` | `on` (default), `off` | Loads streamed track sections over several frames while driving, so the game hitches less |
 | `race_traffic` | `0`-`100` (default `100`) | Traffic in races, in percent of the race's own traffic setting; free roam is not changed |
 | `race_ai_skip` | `1`-`4` (default `1`) | Far race opponents think only every Nth frame; their physics still runs every frame |
@@ -278,12 +279,13 @@ in its Options menu and are kept between starts.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
   them they play at full speed (intro movies 30 fps, the start-screen movie 20 fps); only the first movie (the EA
   logo) starts with a short pause of about 0.3 s.
-- Memory is tight: Carbon's PC streaming pools are larger than the Vita's memory. The pools are shrunk, which can
-  make the world fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
+- Memory is tight. Since v0.8.8 the track streaming pool has the PC's size (70 MB with DMR); the car pool is
+  still smaller, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
 - High preset with `racing_resolution=manual` at 1024x768 runs out of memory (the default 640x480 is fine).
 - `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing; keep the default `30` for smooth play.
-- The career has been played up to just after the first boss (Kenji); later parts are untested.
+- The career: players have gone past the first boss (Kenji). An automated test played it to the end credits, with
+  a boosted test car and without the free-roam parts, so later events can still hold bugs.
 - A small mouse arrow (the PC's cursor) stays in the middle of the menus.
 - Online play has been tested on one Vita so far (login, lobby, joining and playing a game on Warehouse).
 - Only the one version 1.4 `NFSC.exe` above is supported.

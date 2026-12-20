@@ -19,6 +19,10 @@ namespace win32 { namespace msvcr71
 // Guest function free() hands a pointer to when it is not a block of the guest heap (0: log an error). For call
 // sites patched from the game's own allocator to malloc / free, which also see the game allocator's blocks.
 void setForeignFree(x86::reg32 function);
+// malloc requests of threshold bytes or more go to the hook first; a block it returns is the result (it must be a
+// guest heap block or one the foreign free takes), 0 lets malloc go on (src/nfsc/city_packs.cpp).
+typedef x86::reg32 (*LargeAllocHook)(WinApplication* app, x86::CPU& cpu, x86::reg32 size);
+void setLargeAllocHook(LargeAllocHook hook, x86::reg32 threshold);
 } }
 
 #define MSVCR71_EXPORTS(X) \

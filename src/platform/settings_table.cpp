@@ -116,7 +116,7 @@ const Setting s_table[] =
 
     // ---- Performance ----
     BOOL("use_core3", Performance, 1, "Use the Vita's fourth CPU core when CapUnlocker opens it.", 0),
-    INT("stream_track_kb", Performance, 46000, 30000, 60000, 1000, "Track streaming pool in KB (6000 more with the DMR plugin); larger can crash at the career start.", 0),
+    INT("stream_track_kb", Performance, 64000, 30000, 64000, 1000, "Track streaming pool in KB (6000 more with the DMR plugin, which makes the PC's 70000).", 0),
     BOOL("load_slice", Performance, 1, "Spread loading of streamed track sections over several frames while driving (fewer hitches).", 0),
     INT("load_slice_ms", Performance, 4, 1, 50, 1, "Loading time per frame in ms for load_slice (between chunks, so single frames can take longer).", 0),
     INT("race_traffic", Performance, 100, 0, 100, 10, "Traffic in races, in percent of the race's own traffic setting (free roam is not changed).", 0),

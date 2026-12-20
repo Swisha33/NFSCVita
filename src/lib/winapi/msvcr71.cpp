@@ -613,9 +613,24 @@ x86::reg32 crt__endthreadex(WinApplication* app, x86::CPU& cpu)
 
 // ---- memory --------------------------------------------------------------------------------------------------------
 
+static LargeAllocHook s_largeAllocHook = nullptr;
+static reg32 s_largeAllocThreshold = 0;
+
+void setLargeAllocHook(LargeAllocHook hook, x86::reg32 threshold)
+{
+    s_largeAllocHook = hook;
+    s_largeAllocThreshold = threshold;
+}
+
 x86::reg32 crt_malloc(WinApplication* app, x86::CPU& cpu)
 {
-    RC_USE(app);
+    if (s_largeAllocHook && arg(cpu, 0) >= s_largeAllocThreshold)
+    {
+        const reg32 size = arg(cpu, 0);
+        const reg32 hooked = s_largeAllocHook(app, cpu, size);
+        if (hooked)
+            return hooked;
+    }
     const reg32 block = heap::allocate(std::max<reg32>(arg(cpu, 0), 1), false);
     if (!block)
         setErrno(12);
