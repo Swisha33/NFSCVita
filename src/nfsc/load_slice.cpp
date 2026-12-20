@@ -65,6 +65,14 @@ void sub_6ad870(win32::WinApplication* app, x86::CPU& cpu);
 void sub_699320(win32::WinApplication* app, x86::CPU& cpu);
 void sub_46cec0(win32::WinApplication* app, x86::CPU& cpu);
 void sub_557f30(win32::WinApplication* app, x86::CPU& cpu);
+void sub_699420(win32::WinApplication* app, x86::CPU& cpu);
+void sub_6adbc0_guest(win32::WinApplication* app, x86::CPU& cpu);
+namespace native
+{
+void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu);
+void sub_477230(win32::WinApplication* app, x86::CPU& cpu);
+void sub_476d70(win32::WinApplication* app, x86::CPU& cpu);
+}
 
 namespace sound
 {
@@ -475,6 +483,21 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
     const reg32 entryEsp = cpu.esp;
     const reg32 args[3] = { rc::ld32(entryEsp + 4), rc::ld32(entryEsp + 8), rc::ld32(entryEsp + 12) };
     const reg32 esi = cpu.esi, edi = cpu.edi;
+    // A block inside the program image is not a section (runs regen1/regen2: block 00400000, the PE header, three
+    // chunks refused, once per run after the 10.8 MB section of streaml5ra.bun at 465039360; cause open): who called.
+    if (args[0] < 0x00c2c000)
+        pf::logError("load_slice: section loader called with block %08x size %08x flag %08x from %08x (stack %08x "
+                     "%08x %08x %08x), %s the fiber, %s", unsigned(args[0]), unsigned(args[1]), unsigned(args[2]),
+                     unsigned(rc::ld32(entryEsp)), unsigned(rc::ld32(entryEsp + 16)),
+                     unsigned(rc::ld32(entryEsp + 20)), unsigned(rc::ld32(entryEsp + 24)),
+                     unsigned(rc::ld32(entryEsp + 28)), loadslice::insideFiber() ? "inside" : "outside",
+                     loadslice::parked() ? "a load parked" : "no load parked");
+    // No block at all: nothing to walk (the game would read address 0; here that is mapped, zero up to the image).
+    if (!args[0])
+    {
+        cpu.esp = entryEsp + 4;
+        return;
+    }
     cpu.esp = entryEsp - 8;     // the game's frame: esi, edi pushed
     callDirect(app, cpu, sub_6ad870, args, 3);
     const reg32 end = args[0] + args[1];
@@ -511,6 +534,51 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
     callDirect(app, cpu, sub_46cec0, nullptr, 0);
     cpu.esp = at;
     sub_557f30(app, cpu);
+}
+
+// 006adbc0 (cdecl: block*, size*, allocator flags, owner): loads a section and, when it holds texture data chunks
+// (0xb3320000, with byte 00a62b74 set), keeps only a copy without them: 00699420 counts both parts, 00477230
+// allocates the copy, 00699570 clears the copied chunks in the original, both blocks are loaded, the original is
+// unloaded and freed. The game does not check the allocation. On PC the track pool is 70 MB; here, when the pool has
+// no room for the copy, the walk ran from address 0 into the program image and the section's geometry was never
+// loaded (runs regen1-gear1: block 0, size 0x726094 for the 10.8 MB section of streaml5ra.bun at 465039360, with
+// "chunk 00400000 id 00905a4d refused"). When the copy cannot be allocated the section is loaded where it is, as
+// the game itself does for a section without texture data (and for all of them when 00a62b74 is 0).
+void sub_6adbc0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const reg32 entryEsp = cpu.esp;
+    const reg32 blockSlot = rc::ld32(entryEsp + 4), sizeSlot = rc::ld32(entryEsp + 8);
+    const reg32 block = blockSlot ? rc::ld32(blockSlot) : 0, size = sizeSlot ? rc::ld32(sizeSlot) : 0;
+    if (block && size)
+    {
+        const reg32 flags = rc::ld32(entryEsp + 12), owner = rc::ld32(entryEsp + 16);
+        const reg32 textures[6] = { 1, block, size, 0, 0, 0 };
+        if (callDirect(app, cpu, sub_699420, textures, 6))
+        {
+            const reg32 rest[6] = { 0, block, size, 0, 0, 0 };
+            const reg32 request[2] = { callDirect(app, cpu, sub_699420, rest, 6), flags };
+            const reg32 probe = callDirect(app, cpu, sub_477230, request, 2);
+            if (probe)
+                callDirect(app, cpu, sub_476d70, &probe, 1);
+            else
+            {
+                static uint32_t s_count = 0;
+                if (s_count++ < 40)
+                    pf::logInfo("load_slice: no room for the %u KB copy of the %u KB section at %08x (allocator flags "
+                                "%x, owner %08x): loaded in place, its %u KB of texture data stay (%u so far)",
+                                unsigned(request[0] / 1024), unsigned(size / 1024), unsigned(block), unsigned(flags),
+                                unsigned(owner), unsigned((size - request[0]) / 1024), unsigned(s_count));
+                const reg32 args[3] = { block, size, owner };
+                callDirect(app, cpu, sub_6ad870, args, 3);
+                callDirect(app, cpu, sub_6ad8f0, args, 3);
+                cpu.eax &= ~0xffu;
+                cpu.esp = entryEsp + 4;
+                return;
+            }
+        }
+        cpu.esp = entryEsp;
+    }
+    sub_6adbc0_guest(app, cpu);
 }
 
 }

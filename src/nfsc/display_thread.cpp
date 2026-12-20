@@ -699,4 +699,30 @@ void sub_7a0590(win32::WinApplication* app, x86::CPU& cpu)
 }
 }
 
+// The front end's package list (FEngine object +0xd8: count +0xdc, first +0xe0, last +0xe4; links at package +4 and
+// +8). The display call's FEngine render 005f9e40 takes every package off the list, puts them back by priority and
+// then walks it, calling the game interface (vtable 009d0610 +0x20 = 005982c0) and drawing each package's objects.
+// 005fd610 unloads a package (unlinks it, the links become 0xabadcafe, and destroys its objects), 006005f0 loads
+// one; game events call both directly. Run csoak4 (2026-12-20, dump psp2core-1797742325): the second event flush
+// 005612c0 -> 005699c0 -> ... -> 005a0d90 -> 005e6ee0 -> 005983b0 -> 005fd610 unloaded a package while the display
+// thread walked the list (005915d0 -> 005f9e40): 005982c0 got 0xabadcafe as its package, a data abort on the display
+// thread at the race's end. Both wait for a running display call first, as the other sites do.
+void sub_5fd610_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_6005f0_guest(win32::WinApplication* app, x86::CPU& cpu);
+
+namespace native
+{
+void sub_5fd610(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::siteBarrier(app, cpu, 0x5fd610);
+    sub_5fd610_guest(app, cpu);
+}
+
+void sub_6005f0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::siteBarrier(app, cpu, 0x6005f0);
+    sub_6005f0_guest(app, cpu);
+}
+}
+
 }

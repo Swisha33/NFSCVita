@@ -88,7 +88,9 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x89F4F6, 0x8AA340, 0x8B6844, 
                     0x6BF290, 0x6B4CB0, 0x88CC37, 0x680510, 0x696B60, 0x7AA4D0, 0x75CF60, 0x75CDF0, 0x761150, 0x561590,
                     0x66B8A0, 0x671B00, 0x66C280, 0x75CE00, 0x7AA370, 0x818670, 0x46B3C0, 0x7145B0, 0x732A80, 0x6B43B0,
                     0x6A8B30, 0x7A4EC0, 0x837210, 0x7DCD20, 0x5BB510, 0x725B40, 0x714BD0, 0x740600, 0x7A7E10, 0x69A030,
-                    0x7F09D0, 0x761440, 0x6B56B0, 0x6A2610, 0x55A590, 0x69A160, 0x6AB7A0, 0x726310]  # frame_parts.cpp (MainLoop's calls, timing only)
+                    0x7F09D0, 0x761440, 0x6B56B0, 0x6A2610, 0x55A590, 0x69A160, 0x6AB7A0, 0x726310,  # frame_parts.cpp (MainLoop's calls, timing only)
+                    0x6ADBC0,  # load_slice.cpp (section compaction: in place when the copy cannot be allocated)
+                    0x5FD610, 0x6005F0]  # display_thread.cpp (front-end package unload / load wait for the display call)
 
 # Calls emitted inline with --inline-ftol2 (codegen/control.py INLINE): _ftol2 (native_math.cpp ftolNative).
 INLINE_HELPERS = {0x87EAC0: 'ftol2'}

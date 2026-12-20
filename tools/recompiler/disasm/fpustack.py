@@ -145,7 +145,8 @@ def depth_sets(fn, deltas, sites, indirect_delta):
                 if d != NEVER:
                     returns |= set(None if v is None or d is None else v + d for v in after)
             else:
-                returns |= set(None if v is None or indirect_delta is None else v + indirect_delta for v in after)
+                t = sites.get(('tail', i), indirect_delta)
+                returns |= set(None if v is None or t is None else v + t for v in after)
         for s in fn.succ[i]:
             if not after <= reach[s]:
                 reach[s] |= after
@@ -260,7 +261,12 @@ def infer_sites(fn, deltas, sites, indirect_delta):
     """Raises by one the delta of an indirect call whose callee must have returned a float: raising it removes
     violations (st0 read after the call, a join or the return expecting one more value) and adds none at a place
     without one. Of several, the one leaving the fewest, then the last. Returns whether a delta changed."""
-    calls = guest_calls(fn)
+    # Indirect tail jumps (key ('tail', index)) come last, so of a call and the tail jump after it, both of which
+    # would explain a float at the return, the tail jump is taken: the callee the function ends in returns the
+    # function's result (0040bed0, 004152f0: call [vtable + 0x54] returns an object, jmp [vtable + 0x30] the float;
+    # with the float given to the call, the callers read a pushed 0.0).
+    calls = guest_calls(fn) + [('tail', i) for i in sorted(fn.reachable)
+                               if any(x.kind == 'dyntail' for x in fn.exits[i])]
     if indirect_delta is None or not calls or resets(fn):
         return False
     base = violations(fn, deltas, sites, indirect_delta)
@@ -346,7 +352,8 @@ def walk(fn, deltas, sites, indirect_delta):
                 if delta != NEVER:
                     returns.add(after + delta if delta is not None else None)
             else:
-                returns.add(after + indirect_delta if indirect_delta is not None else None)
+                t = sites.get(('tail', i), indirect_delta)
+                returns.add(after + t if t is not None else None)
         for s in fn.succ[i]:
             if not known[s]:
                 known[s] = True
