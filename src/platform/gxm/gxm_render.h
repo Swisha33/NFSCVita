@@ -55,6 +55,7 @@ private:
     bool addChunk(uint32_t minimum);
     void release(Chunk* c);
     bool m_loggedUserFloor = false;
+    bool m_loggedReserve = false;
     void* take(Chunk* c, std::map<uint32_t, uint32_t>::iterator hole, uint32_t start, uint32_t size);
 
     const char*                         m_name;

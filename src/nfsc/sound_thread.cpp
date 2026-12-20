@@ -399,6 +399,13 @@ void noteAllocWait(const x86::CPU& cpu, uint32_t us)
 
 }
 
+// True while the calling thread runs an allocator body (it holds the allocator lock). display_thread.cpp: such a
+// caller does not wait for the display call at a site, as it does not wait at the barrier below.
+bool holdsAllocLock(const x86::CPU& cpu)
+{
+    return holdsAlloc(cpu);
+}
+
 // Text for the display_overlap line: "block count/ms" per waiting thread since the last call.
 int allocWaitText(char* text, int size)
 {

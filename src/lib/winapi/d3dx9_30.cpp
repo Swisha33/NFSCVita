@@ -526,55 +526,99 @@ void palette(const uint8_t* block, Rgba out[4], bool force4)
     }
 }
 
-// Texel scratch buffers of 1 MB or more come from CDRAM memory blocks, not the newlib heap: a 1024x1024 copy (4 MB)
+// Texel scratch buffers of 1 MB or more come from memory blocks, not the newlib heap: a 1024x1024 copy (4 MB)
 // at a race load found no 4 MB of contiguous heap and ended the game with std::bad_alloc (run qr_newlog4,
-// 2026-12-08). Smaller ones use malloc.
+// 2026-12-08). Smaller ones use malloc. The block is CDRAM first, then main memory, then the physically contiguous
+// pool (the movie decoder's reserve; the buffer lives for one call), then the heap: after a race with the texture
+// heap grown to 61 MB no 4.25 MB of CDRAM was left, malloc failed too and the copy wrote through a null pointer
+// (run regen1, 2026-12-20, a 1024x1024 car skin). Every large buffer has a 64-byte header {block id, mark}. With
+// nothing left allocate() returns null and sets s_scratchFailed: scratchReserve() is the only way in for a size
+// that can be large, and its caller gives up instead of touching the buffer.
+bool s_scratchFailed = false;
+
 template<typename T>
 struct ScratchAllocator
 {
     typedef T value_type;
     static const size_t Large = 1024 * 1024;
+    static const uint32_t MarkBlock = 0x53435241u, MarkHeap = 0x4d435241u;   // "ARCS", "ARCM"
     ScratchAllocator() = default;
     template<typename U> ScratchAllocator(const ScratchAllocator<U>&) {}
     T* allocate(size_t n)
     {
         const size_t bytes = n * sizeof(T);
-        if (bytes >= Large)
+        if (bytes < Large)
+            return static_cast<T*>(malloc(bytes ? bytes : 1));
+        static const struct { SceKernelMemBlockType type; size_t align; const char* name; } pools[] = {
+            { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 0x40000, "CDRAM" },
+            { SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, 0x1000, "main memory" },
+            { SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, 0x100000, "the contiguous pool" },
+        };
+        uint8_t* base = nullptr;
+        uint32_t mark = MarkBlock;
+        SceUID uid = -1;
+        for (size_t i = 0; i < sizeof(pools) / sizeof(pools[0]) && !base; ++i)
         {
-            const SceSize size = SceSize((bytes + 64 + 0x3ffff) & ~size_t(0x3ffff));
-            const SceUID uid = sceKernelAllocMemBlock("d3dx scratch", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size,
-                                                      nullptr);
-            void* base = nullptr;
-            if (uid >= 0 && sceKernelGetMemBlockBase(uid, &base) >= 0)
-            {
-                static_cast<uint32_t*>(base)[0] = uint32_t(uid);
-                static_cast<uint32_t*>(base)[1] = 0x53435241u;   // "ARCS": a memory block
-                return reinterpret_cast<T*>(static_cast<uint8_t*>(base) + 64);
-            }
-            pf::logError("d3dx9_30: no CDRAM block for a %u-byte scratch buffer (0x%08x)", unsigned(bytes),
-                         unsigned(uid));
+            const SceSize size = SceSize((bytes + 64 + pools[i].align - 1) & ~(pools[i].align - 1));
+            uid = sceKernelAllocMemBlock("d3dx scratch", pools[i].type, size, nullptr);
+            void* block = nullptr;
+            if (uid >= 0 && sceKernelGetMemBlockBase(uid, &block) >= 0)
+                base = static_cast<uint8_t*>(block);
+            else if (uid >= 0)
+                sceKernelFreeMemBlock(uid);
+            static uint32_t logged = 0;
+            if (i > 0 && base && logged++ < 8)
+                pf::logInfo("d3dx9_30: %u-byte scratch buffer from %s (no CDRAM block)", unsigned(bytes),
+                            pools[i].name);
         }
-        return static_cast<T*>(malloc(bytes ? bytes : 1));
+        if (!base)
+        {
+            base = static_cast<uint8_t*>(malloc(bytes + 64));
+            mark = MarkHeap;
+        }
+        if (!base)
+        {
+            s_scratchFailed = true;
+            pf::logError("d3dx9_30: no memory for a %u-byte scratch buffer (last block error 0x%08x)",
+                         unsigned(bytes), unsigned(uid));
+            return nullptr;
+        }
+        reinterpret_cast<uint32_t*>(base)[0] = uint32_t(uid);
+        reinterpret_cast<uint32_t*>(base)[1] = mark;
+        return reinterpret_cast<T*>(base + 64);
     }
     void deallocate(T* p, size_t n)
     {
-        if (n * sizeof(T) >= Large)
+        if (!p)
+            return;
+        if (n * sizeof(T) < Large)
         {
-            const uint8_t* base = reinterpret_cast<const uint8_t*>(p) - 64;
-            const uint32_t* header = reinterpret_cast<const uint32_t*>(base);
-            const SceUID uid = SceUID(header[0]);
-            if (reinterpret_cast<uintptr_t>(base) % 0x40000 == 0 && header[1] == 0x53435241u)
-            {
-                sceKernelFreeMemBlock(uid);
-                return;
-            }
+            free(p);
+            return;
         }
-        free(p);
+        uint8_t* base = reinterpret_cast<uint8_t*>(p) - 64;
+        const uint32_t* header = reinterpret_cast<const uint32_t*>(base);
+        if (header[1] == MarkBlock)
+            sceKernelFreeMemBlock(SceUID(header[0]));
+        else
+            free(base);
     }
     template<typename U> bool operator==(const ScratchAllocator<U>&) const { return true; }
     template<typename U> bool operator!=(const ScratchAllocator<U>&) const { return false; }
 };
 typedef std::vector<Rgba, ScratchAllocator<Rgba>> Texels;
+
+// Room for n texels in an empty buffer; false when no memory is left (the buffer stays empty and unusable).
+bool scratchReserve(Texels& texels, size_t n)
+{
+    s_scratchFailed = false;
+    texels.reserve(n);
+    if (!s_scratchFailed)
+        return true;
+    Texels().swap(texels);
+    s_scratchFailed = false;
+    return false;
+}
 
 bool decode(DWORD format, const uint8_t* bits, uint32_t pitch, uint32_t w, uint32_t h, Texels& out)
 {
@@ -799,6 +843,13 @@ HRESULT D3DXLoadSurfaceFromSurface(WinApplication* app, x86::CPU& cpu, x86::reg3
     if (src->LockRect(app, cpu, &in, nullptr, d3d9::D3DLOCK_READONLY) != d3d9::D3D_OK)
         return E_FAIL;
     Texels texels;
+    if (!scratchReserve(texels, size_t(sw) * sh))
+    {
+        src->UnlockRect(app, cpu);
+        pf::logError("d3dx9_30: D3DXLoadSurfaceFromSurface %ux%u: no scratch memory, surface not copied", unsigned(sw),
+                     unsigned(sh));
+        return E_FAIL;
+    }
     const bool decoded = decode(srcFormat, reinterpret_cast<const uint8_t*>(ptr(in.pBits)), uint32_t(in.Pitch), sw, sh,
                                 texels);
     src->UnlockRect(app, cpu);
@@ -809,7 +860,14 @@ HRESULT D3DXLoadSurfaceFromSurface(WinApplication* app, x86::CPU& cpu, x86::reg3
     }
     if (sw != dw || sh != dh)
     {
-        Texels scaled(size_t(dw) * dh);
+        Texels scaled;
+        if (!scratchReserve(scaled, size_t(dw) * dh))
+        {
+            pf::logError("d3dx9_30: D3DXLoadSurfaceFromSurface to %ux%u: no scratch memory, surface not copied",
+                         unsigned(dw), unsigned(dh));
+            return E_FAIL;
+        }
+        scaled.resize(size_t(dw) * dh);
         for (uint32_t y = 0; y < dh; ++y)
             for (uint32_t x = 0; x < dw; ++x)
                 scaled[size_t(y) * dw + x] = texels[size_t(y * sh / dh) * sw + x * sw / dw];

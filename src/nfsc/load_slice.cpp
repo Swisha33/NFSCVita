@@ -251,6 +251,11 @@ bool run(win32::WinApplication* app, x86::CPU& cpu, Function function)
         cpu.esp += 4;
         return true;
     }
+    // A parked pass goes on only through the CPU that started it: the fiber's code holds a reference to that one
+    // (run csoak1: the test bot's guest call on the display thread resumed the pass with its own and hung). The
+    // caller logs it and runs the body itself.
+    if (f.parked && &cpu != f.host)
+        return false;
     if (!f.parked)
     {
         if (!enabled() || !f.hostStack || (f.host && f.host != &cpu) || rc::ld32(GameFlowState) != 6)

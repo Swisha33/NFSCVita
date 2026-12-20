@@ -344,7 +344,34 @@ bool GpuHeap::addChunk(uint32_t minimum)
     uint32_t size = wanted;
     const bool timed = perf::hitch();
     const uint32_t start = timed ? perf::now() : 0;
-    SceUID uid = allocChunk(m_name, m_type, &size, minimum);
+    SceUID uid = -1;
+    if (phycont)
+    {
+        // The movie decoder library (sceVideodecInitLibrary, ~6 MB) needs phycont memory the buffers must not take:
+        // after a race they had all of it (buffers 34 MB, phycont 0) and every in-race movie (boss defeat, canyon
+        // intro) fell back to the software VP6 decoder at 41-55 ms a frame, slow with broken audio (run csoak3,
+        // 2026-12-20). The buffers leave phycont_reserve_kb free and grow in video memory below it.
+        static const uint32_t s_reserve = uint32_t(std::max(0, Config::getInt("phycont_reserve_kb", 8192))) * 1024u;
+        SceKernelFreeMemorySizeInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        const uint32_t freePhycont = sceKernelGetFreeMemorySize(&info) >= 0 && info.size_phycont > 0
+                                   ? uint32_t(info.size_phycont) : 0u;
+        const uint32_t least = alignUp(std::max<uint32_t>(minimum, 1024 * 1024), 1024 * 1024);
+        if (freePhycont >= s_reserve + least)
+        {
+            size = std::min(size, (freePhycont - s_reserve) & ~(1024u * 1024u - 1u));
+            uid = allocChunk(m_name, m_type, &size, minimum);
+        }
+        else if (!m_loggedReserve)
+        {
+            m_loggedReserve = true;
+            logInfo("gxm: %s heap: phycont down to %u KB, the last %u KB stay for the movie decoder", m_name,
+                    unsigned(freePhycont / 1024), unsigned(s_reserve / 1024));
+        }
+    }
+    else
+        uid = allocChunk(m_name, m_type, &size, minimum);
     if (uid < 0 && phycont)
     {
         // The physically contiguous pool is small (26 MB free at startup): video memory next, main memory last.

@@ -134,12 +134,21 @@ bool Decoder::create(int w, int h)
     init.vertical = uint32_t(h);
     init.numOfRefFrames = RefFrames;
     init.numOfStreams = 1;
+    auto freePhycontKb = []() -> unsigned {
+        SceKernelFreeMemorySizeInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        return sceKernelGetFreeMemorySize(&info) >= 0 ? unsigned(info.size_phycont / 1024) : 0u;
+    };
+    const unsigned phycontBefore = freePhycontKb();
     int result = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
     if (result < 0)
     {
-        pf::logError("video: sceVideodecInitLibrary: 0x%08X", unsigned(result));
+        pf::logError("video: sceVideodecInitLibrary: 0x%08X (free phycont %u KB)", unsigned(result), phycontBefore);
         return false;
     }
+    pf::logInfo("video: decoder library took %d KB of phycont memory (%u KB free before)",
+                int(phycontBefore) - int(freePhycontKb()), phycontBefore);
     libraryInit = true;
     const uint64_t tLibrary = sceKernelGetProcessTimeWide();
 
@@ -266,8 +275,21 @@ bool Stream::start(const char* path)
     const uint64_t tParsed = sceKernelGetProcessTimeWide();
 
     static const bool s_max = pf::Config::getString("movie_decoder_size", "max") == std::string("max");
-    const int w = s_max ? 1280 : track.width;
-    const int h = s_max ? 720 : track.height;
+    int w = s_max ? 1280 : track.width;
+    int h = s_max ? 720 : track.height;
+    // After a race video memory is short (run csoak3: 23 MB free at the boss-defeat movie with the race's textures
+    // still loaded, and the 1280x720 decoder wants 13 MB of it in one piece): below 32 MB free the decoder is made
+    // at the movie's own size (1024x512: about 8 MB).
+    {
+        SceKernelFreeMemorySizeInfo memory;
+        memset(&memory, 0, sizeof(memory));
+        memory.size = sizeof(memory);
+        if (sceKernelGetFreeMemorySize(&memory) >= 0 && memory.size_cdram < 32 * 1024 * 1024)
+        {
+            w = track.width;
+            h = track.height;
+        }
+    }
     {
         pf::LockGuard guard(s_cacheLock);
         if (s_cache.created && s_cache.width >= track.width && s_cache.height >= track.height)
@@ -281,7 +303,12 @@ bool Stream::start(const char* path)
         s_cached.store(false);
     }
     if (!reused && !dec.create(w, h))
-        return false;
+    {
+        // Not enough memory for the large one: once more at the movie's own size.
+        dec.destroy();
+        if ((w == track.width && h == track.height) || !dec.create(track.width, track.height))
+            return false;
+    }
     const uint64_t tDecoder = sceKernelGetProcessTimeWide();
     for (std::vector<uint8_t>& slot : slots)
         slot.resize(size_t(track.width * track.height * 3 / 2));

@@ -62,10 +62,13 @@ bool isGame(const x86::CPU& cpu);
 int depth();
 }
 
+void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);     // main.cpp
+
 namespace sound
 {
 void enableAllocLock();     // sound_thread.cpp
 int allocWaitText(char* text, int size);
+bool holdsAllocLock(const x86::CPU& cpu);
 }
 
 namespace display
@@ -399,7 +402,7 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         int depth;
         pf::perf::blocking(pf::perf::BlockOther);
         releaseAll(app, cpu, depth);
-        for (uint32_t slow = 1; !d.done->waitFor(2000000); ++slow)
+        for (uint32_t slow = 1; !d.done->waitFor(2000); ++slow)
             if (slow <= 3)
                 pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
                             unsigned(slow * 2), unsigned(site));
@@ -513,6 +516,20 @@ void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         {
             ++s_logged;
             pf::logInfo("display_overlap: the display thread calls site 0x%06x", unsigned(site));
+        }
+        return;
+    }
+    // A caller inside an allocator body holds the allocator lock (0x477540 NewSlotPool flushes the pool it made
+    // through the site 0x46f470): waiting for the display call here would hang both threads as soon as that call
+    // allocates. Such a caller goes on, as at sound::barrier (the pool it flushes is the one it just made).
+    if (sound::holdsAllocLock(cpu))
+    {
+        if (s_running.load(std::memory_order_acquire) && cpu.efs == s_gameBlock)
+        {
+            static uint32_t s_passed = 0;
+            if (s_passed++ < 5 || s_passed % 500 == 0)
+                pf::logInfo("display_overlap: site 0x%06x reached inside an allocator while the display call runs: "
+                            "not waited for (%u times)", unsigned(site), unsigned(s_passed));
         }
         return;
     }
