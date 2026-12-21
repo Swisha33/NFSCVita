@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.8.8, pre-release: career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> **Version 0.8.9, pre-release: a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
@@ -247,6 +247,7 @@ in its Options menu and are kept between starts.
 | `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
 | `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |
 | `text_entry` | `console` (default), `vita` | Text fields open the game's own on-screen keyboard from the console versions, or the Vita's keyboard |
+| `keyboard_subtitle` | `off` (default), `game` | `game` shows the console keyboard's own subtitle ("Choose your crew name") |
 | `button_layout` | `settings` (default), `game` | Buttons from the `btn_*` settings, or from the game's Controls screen |
 | `btn_cross`, `btn_circle`, `btn_square`, `btn_triangle`, `btn_l`, `btn_r`, `btn_select`, `btn_start`, `btn_up`, `btn_down`, `btn_left`, `btn_right` | `none`, `gas`, `brake`, `steer_left`, `steer_right`, `handbrake`, `speedbreaker`, `nitrous`, `shift_down`, `shift_up`, `reset_car`, `crew`, `engage_event`, `camera`, `look_back`, `pause` (defaults: the Driving table above) | What each button does while driving (Select only taps) |
 | `btn_..._menu` (same buttons) | `none`, `move_left`, `move_right`, `move_up`, `move_down`, `accept`, `back`, `start`, `menu_l`, `menu_r`, `select`, `l2_r2`, `l3_r3`, `square`, `triangle` (defaults: the Menus table above) | What each button does in menus |
@@ -257,6 +258,7 @@ in its Options menu and are kept between starts.
 | `front_touch_dead_border`, `rear_touch_dead_border` | `0` to `40` (defaults: front `5`, rear `0`) | A border this wide (percent) along the panel's edges presses no touch zone (fingers resting there); the menu cursor still reaches the edges |
 | `front_touch_dead_middle`, `rear_touch_dead_middle` | `0` (default) to `40` | A strip this wide (percent) between the zones presses none |
 | `touch_front_menu` | `cursor` (default), `off` | The touch screen as the menu and map cursor |
+| `pointer_hide_s` | `3` (default), `0` to `30` | Seconds without touch or right stick after which the mouse arrow in the menus hides; `0` shows it always |
 | `touch_front_left`, `touch_front_right` | `look_back` / `camera` (defaults), or any driving action of `btn_*` | What each half of the touch screen does while driving |
 | `touch_rear_ul`, `_ur`, `_ll`, `_lr` | `none` (default), or any driving action | What each rear corner (upper / lower, left / right) does while driving |
 | `touch_rear_ul_menu`, `_ur_menu`, `_ll_menu`, `_lr_menu` | `l2_r2` (upper corners), `l3_r3` (lower corners), or any menu action of `btn_..._menu` | What each rear corner does in menus (the names of the console prompts' buttons) |
@@ -286,7 +288,6 @@ in its Options menu and are kept between starts.
 - `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing; keep the default `30` for smooth play.
 - The career: players have gone past the first boss (Kenji). An automated test played it to the end credits, with
   a boosted test car and without the free-roam parts, so later events can still hold bugs.
-- A small mouse arrow (the PC's cursor) stays in the middle of the menus.
 - Online play has been tested on one Vita so far (login, lobby, joining and playing a game on Warehouse).
 - Only the one version 1.4 `NFSC.exe` above is supported.
 

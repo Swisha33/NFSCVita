@@ -270,14 +270,10 @@ bool unpack(const std::vector<uint8_t>& vpk, const std::string& expected, std::s
         pf::logError("update: VPK sha256 %s, release says %s", hash.c_str(), expected.c_str());
         return false;
     }
-    pf::logInfo("update: sha256 OK, saving the VPK (%u bytes)", unsigned(vpk.size()));
-    sceIoMkdir(UpdateFolder, 0777);
+    // The VPK stays in memory: it is unpacked from there (up to v0.8.8 a copy was also written to the card and
+    // deleted unread, 16 MB of writing and of free space for nothing). A copy an older version left is removed.
+    pf::logInfo("update: sha256 OK (%u bytes)", unsigned(vpk.size()));
     const std::string saved = std::string(UpdateFolder) + "/NFSCVita.vpk";
-    if (!writeFile(saved, vpk.data(), vpk.size()))
-    {
-        error = "Could not save the VPK to " + saved + ".";
-        return false;
-    }
     std::vector<ZipEntry> entries;
     bool ok = zipEntries(vpk, entries);
     if (!ok)
@@ -302,7 +298,6 @@ bool unpack(const std::vector<uint8_t>& vpk, const std::string& expected, std::s
             ok = false;
         }
     }
-    // The downloaded VPK is not needed any more (the unpacked folder is what gets installed).
     sceIoRemove(saved.c_str());
     sceIoRmdir(UpdateFolder);
     if (!ok)

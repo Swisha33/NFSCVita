@@ -1102,7 +1102,7 @@ void simRatePresent(win32::WinApplication* app)
 // +0x20 is set. The screen in control decides where the pad's mouse pointer works: in the front end (game flow
 // [0xa99bbc] = 3) and, while playing, when a map or menu is in control; never while driving with only the HUD.
 // Setting fe_log (default on): logs the screens whenever they change.
-void textEntryPresent(win32::WinApplication* app, const std::string& screen);
+void textEntryPresent(win32::WinApplication* app, const std::string& screen, const std::string& loaded);
 
 bool menuScreen(const std::string& name)
 {
@@ -1349,7 +1349,7 @@ void feLogPresent(win32::WinApplication* app)
             names += ' ';
         names += inControl ? "*" + one : one;
     }
-    textEntryPresent(app, control);
+    textEntryPresent(app, control, names);
     s_screenInControl = !control.empty();
     {
         // "@roam" rules: game flow 6, no screen in control and no race parameters in the race status
@@ -1405,6 +1405,18 @@ bool s_consoleKeyboardOpen = false;   // textEntryPresent: push the keyboard at 
 bool s_consoleKeyboard = false;       // the keyboard was pushed for the current field
 int  s_keyboardPopWait = 0;           // Presents left before a left-over Keyboard.fng is popped
 bool s_keyboardPop = false;           // consoleKeyboardPresent: pop the top package (Keyboard.fng)
+// Keyboard.fng's subtitle (text object 0x59c69891 in FRONTB2.BUN) carries the language string 0x9bab6a1f, "*CHOOSE
+// YOUR CREW NAME*": right for the console builds' use of the screen, wrong for the profile name and the online login
+// here. The setup 00849e70 replaces it only when the opener passes a text in [0xbbab58] (0084a03d: 005a0910 with
+// "%s", then the script SHOW on 0xeb8b1e5a); the port passed none. Emptying the text once the screen was up did not
+// hold (run kbfix1: the scrambling reveal went on towards the old text), so the port passes an empty text, as a
+// console caller would pass its own. Setting keyboard_subtitle=game keeps the game's line.
+// (0x42adb44c, set to 0xfd5dc341 there, is the title "*KEYBOARD*".)
+bool consoleKeyboardSubtitle()
+{
+    static const bool s_empty = std::string(pf::Config::getString("keyboard_subtitle", "off")) != "game";
+    return s_empty;
+}
 
 bool consoleTextEntry()
 {
@@ -1466,7 +1478,9 @@ void consoleKeyboardPresent(win32::WinApplication* app, x86::CPU& cpu)
         app->getMemory<x86::reg32>(0x00bbab50) = maxLength;
         app->getMemory<x86::reg32>(0x00bbab4c) = type;
         app->getMemory<x86::reg32>(0x00bbab54) = text;
-        app->getMemory<x86::reg32>(0x00bbab58) = 0;
+        // The subtitle text the screen's setup puts in place of "*CHOOSE YOUR CREW NAME*" (see consoleKeyboardSubtitle):
+        // an empty one (the end of "%s" at 0x9c6b80).
+        app->getMemory<x86::reg32>(0x00bbab58) = consoleKeyboardSubtitle() ? 0x009c6b82u : 0u;
         app->getMemory<uint8_t>(0x00bbab5c) = 1;
         const x86::reg32 mask = g.call(0x00584160, fe, {});
         g.call(0x005f71c0, rc::ld32(fe), {KeyboardName, mask});
@@ -1510,13 +1524,62 @@ void consoleKeyboardPresent(win32::WinApplication* app, x86::CPU& cpu)
 // object [+0x27c] while that is set and [+0x280] >= 0x1e; the edit object (append 005836c0) has the text as 16-bit
 // characters at [+8], the longest text at [+0x10]. While a field is active, the Vita keyboard opens for it
 // (Gamepad::editText) and types the result back as WM_CHAR, then Enter as a key press.
-void textEntryPresent(win32::WinApplication* app, const std::string& screen)
+void textEntryPresent(win32::WinApplication* app, const std::string& screen, const std::string& loaded)
 {
     static bool s_editing = false;
     const auto word = [app](x86::reg32 address) -> x86::reg32
     { return win32::MemMap::isGuestRange(address, 4) ? x86::reg32(app->getMemory<x86::reg32>(address)) : 0u; };
-    const x86::reg32 edit = word(0x00a604b8 + 0x27c);
+    x86::reg32 edit = word(0x00a604b8 + 0x27c);
+    {
+        // An edit whose screen has closed. A field's edit starts 30 frames before it takes the keys ([+0x280]); a
+        // Cross on a field of the online login just as the screen is left (runs kbaccept, 2026-12-21: the user's
+        // presses beside the bot's) leaves the edit in the manager with its screen gone. The keyboard then opened
+        // over the main menu, wrote through the dead field (null writes at +0x1c / +0x64 / +0x68) and after its pop
+        // the main menu was gone from the screen: no button did anything. Such an edit is dropped here, by clearing
+        // the manager's two words: the game's own cancel 005a0030 runs a script on the edit's field object [+0x18],
+        // which belongs to the closed screen. (The 0x28-byte edit object stays allocated.)
+        static x86::reg32 s_bornEdit = 0;
+        static std::string s_bornScreen;
+        if (edit != s_bornEdit)
+        {
+            s_bornEdit = edit;
+            s_bornScreen = screen;
+        }
+        else if (edit && s_bornScreen.empty())
+            s_bornScreen = screen;
+        // "Closed": another screen is in control and the edit's own is not among the loaded packages any more.
+        if (edit && !s_consoleKeyboard && !s_consoleKeyboardOpen && !screen.empty() && !s_bornScreen.empty()
+            && screen != s_bornScreen && screen != "Keyboard.fng" && loaded.find(s_bornScreen) == std::string::npos
+            && win32::MemMap::isGuestRange(0x00a604b8 + 0x27c, 8))
+        {
+            pf::logInfo("fe: text edit %08x began on %s, which closed (now %s): dropped", unsigned(edit),
+                        s_bornScreen.c_str(), screen.c_str());
+            app->getMemory<x86::reg32>(0x00a604b8 + 0x27c) = 0;
+            app->getMemory<x86::reg32>(0x00a604b8 + 0x280) = 0;
+            edit = 0;
+            s_bornEdit = 0;
+            s_bornScreen.clear();
+        }
+    }
     const bool active = edit && x86::sreg32(word(0x00a604b8 + 0x280)) >= 0x1e;
+    {
+        // The states that decide who gets the buttons, logged when one changes (stuck menus after a text field).
+        static x86::reg32 s_seenEdit = 0;
+        static unsigned s_seenFlag = 0, s_seenLift = 0;
+        static std::string s_seenScreen;
+        const unsigned flag = win32::MemMap::isGuestRange(0x00bbab5c, 1) ? uint8_t(app->getMemory<uint8_t>(0x00bbab5c)) : 0u;
+        const unsigned lift = nfsc::g_padBackLifted ? 1u : 0u;
+        if (edit != s_seenEdit || flag != s_seenFlag || lift != s_seenLift || (edit && screen != s_seenScreen))
+        {
+            pf::logInfo("fe: text edit state: edit %08x (counter %d, owner %08x), keyboard flag %u, Back lifted %u, "
+                        "screen %s", unsigned(edit), int(word(0x00a604b8 + 0x280)), unsigned(edit ? word(edit + 0x18) : 0),
+                        flag, lift, screen.c_str());
+            s_seenEdit = edit;
+            s_seenFlag = flag;
+            s_seenLift = lift;
+            s_seenScreen = screen;
+        }
+    }
     if (s_keyboardPopWait > 0)
     {
         if (active || screen != "Keyboard.fng")

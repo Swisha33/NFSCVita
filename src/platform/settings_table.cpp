@@ -100,6 +100,7 @@ const Setting s_table[] =
     INT("rear_touch_dead_border", Controls, 0, 0, 40, 1, "Rear touch: a border this wide (percent of the panel) along its edges presses no corner, for the fingers holding the Vita.", 0),
     INT("rear_touch_dead_middle", Controls, 0, 0, 40, 1, "Rear touch: strips this wide (percent) across the middle, between the four corners, press none.", 0),
     ENUM("touch_front_menu", Controls, 0, "cursor|off", "Front touch screen in menus and maps: cursor puts the cursor where the finger is (a tap clicks, the screen's edges scroll the map).", 0),
+    INT("pointer_hide_s", Controls, 3, 0, 30, 1, "Seconds without touch or right stick after which the mouse arrow in the menus is hidden (0: always shown).", 0),
     ENUM("touch_front_left", Controls, 14, "none|gas|brake|steer_left|steer_right|handbrake|speedbreaker|nitrous|shift_down|shift_up|reset_car|crew|engage_event|camera|look_back|pause", "Front touch screen, left half, while driving.", 0),
     ENUM("touch_front_right", Controls, 13, "none|gas|brake|steer_left|steer_right|handbrake|speedbreaker|nitrous|shift_down|shift_up|reset_car|crew|engage_event|camera|look_back|pause", "Front touch screen, right half, while driving.", 0),
     ENUM("touch_rear_ul", Controls, 0, "none|gas|brake|steer_left|steer_right|handbrake|speedbreaker|nitrous|shift_down|shift_up|reset_car|crew|engage_event|camera|look_back|pause", "Rear touch, upper left corner, while driving.", 0),

@@ -1,5 +1,25 @@
 # Release notes
 
+## v0.8.9 — Loose Ends (pre-release)
+
+**A stuck main menu after the online login is fixed, and two long-standing cosmetic issues are gone.** Update from
+the launcher, or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings
+stay. Required plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **The main menu could disappear, with no button working, after leaving the online login.** A Cross on a login
+  field just as the screen was left started a text entry that outlived its screen; the keyboard then opened on top of
+  the main menu and took the menu with it when it closed. Such a text entry is now dropped.
+- **A small mouse arrow sat in the middle of every menu.** It now shows only while you use the touch screen or the
+  right stick, and hides again after 3 seconds (`pointer_hide_s`; the world map is unchanged).
+- **The on-screen keyboard always said "Choose your crew name"**, also for the profile name and the online login.
+  The line is gone (`keyboard_subtitle=game` brings it back).
+- **The updater wrote an unused 16 MB copy of the download to the memory card** and needed that space free. It now
+  unpacks straight from memory.
+
+### Known issues
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+
 ## v0.8.8 — Room to Breathe (pre-release)
 
 **Career movies play smoothly again, and the city has as much streaming memory as on PC.** Update from the launcher,

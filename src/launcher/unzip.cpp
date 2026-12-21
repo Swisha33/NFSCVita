@@ -153,7 +153,8 @@ const uint16_t DistBase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97,
 const uint8_t DistExtra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
                                 12, 13, 13 };
 
-bool codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lit, const Huffman& dist)
+// limit: the entry's unpacked size from the directory; data that unpacks to more is refused before it grows.
+bool codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lit, const Huffman& dist, size_t limit)
 {
     for (;;)
     {
@@ -161,7 +162,11 @@ bool codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lit, const Huffman
         if (sym < 0)
             return false;
         if (sym < 256)
+        {
+            if (out.size() >= limit)
+                return false;
             out.push_back(uint8_t(sym));
+        }
         else if (sym == 256)
             return true;
         else
@@ -174,7 +179,7 @@ bool codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lit, const Huffman
             if (d < 0 || d >= 30)
                 return false;
             const size_t back = DistBase[d] + b.get(DistExtra[d]);
-            if (b.bad || back > out.size())
+            if (b.bad || back > out.size() || len > limit - out.size())
                 return false;
             const size_t from = out.size() - back;
             for (size_t i = 0; i < len; ++i)
@@ -205,7 +210,7 @@ bool inflate(const uint8_t* in, size_t inSize, std::vector<uint8_t>& out, size_t
                 return false;
             const uint32_t len = in[b.pos] | in[b.pos + 1] << 8;
             b.pos += 4;
-            if (b.pos + len > inSize)
+            if (b.pos + len > inSize || len > expected - out.size())
                 return false;
             out.insert(out.end(), in + b.pos, in + b.pos + len);
             b.pos += len;
@@ -225,7 +230,7 @@ bool inflate(const uint8_t* in, size_t inSize, std::vector<uint8_t>& out, size_t
                 fixedDist.build(d, 30);
                 built = true;
             }
-            if (!codes(b, out, fixedLit, fixedDist))
+            if (!codes(b, out, fixedLit, fixedDist, expected))
                 return false;
         }
         else if (type == 2)
@@ -270,7 +275,7 @@ bool inflate(const uint8_t* in, size_t inSize, std::vector<uint8_t>& out, size_t
             Huffman lit, dist;
             lit.build(lengths, hlit);
             dist.build(lengths + hlit, hdist);
-            if (!codes(b, out, lit, dist))
+            if (!codes(b, out, lit, dist, expected))
                 return false;
         }
         else

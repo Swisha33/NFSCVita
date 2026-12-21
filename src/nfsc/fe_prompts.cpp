@@ -382,10 +382,10 @@ void sub_59a100(win32::WinApplication* app, x86::CPU& cpu)
     if (rc::ld8(0x00bbab5c) && (message == 0x406415e3 || message == 0x0c407210))
     {
         const bool keyboard = rc::ld32(cpu.ecx) == 0x009fb080;
-        static unsigned s_logged = 0;
-        if (s_logged < 16)
+        static unsigned s_logged = 0, s_held = 0;
+        if (keyboard ? s_logged < 16 : s_held < 64)
         {
-            ++s_logged;
+            ++(keyboard ? s_logged : s_held);
             pf::logInfo("fe: console keyboard: accept %08x on screen %08x (vtable %08x) %s", unsigned(message),
                         unsigned(cpu.ecx), unsigned(rc::ld32(cpu.ecx)), keyboard ? "passed on" : "held back");
         }

@@ -200,10 +200,19 @@ int installFolder(const std::string& folder, std::string& detail)
     }
     r = scePromoterUtilityPromotePkgWithRif(folder.c_str(), 1);
     int state = 0, result = 0;
-    for (int i = 0; i < 600 && scePromoterUtilityGetState(&state) >= 0 && state != 0; ++i)
+    // Up to 3 minutes (a slow card): reading the result while the installer still works gave a wrong answer.
+    int polls = 0;
+    for (; polls < 1800 && scePromoterUtilityGetState(&state) >= 0 && state != 0; ++polls)
         sceKernelDelayThread(100000);
+    if (r >= 0 && state != 0)
+    {
+        pf::logError("promote: %s: the installer is still busy after %d s", folder.c_str(), polls / 10);
+        detail = "the installer did not finish";
+        return -1;
+    }
     scePromoterUtilityGetResult(&result);
-    pf::logInfo("promote: %s -> 0x%08x, result 0x%08x", folder.c_str(), unsigned(r), unsigned(result));
+    pf::logInfo("promote: %s -> 0x%08x, result 0x%08x after %.1f s", folder.c_str(), unsigned(r), unsigned(result),
+                double(polls) / 10.0);
     if (r < 0 || result < 0)
     {
         char text[64];

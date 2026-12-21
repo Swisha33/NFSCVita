@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.8.8")
-set(VITA_VERSION  "00.88")
+set(NFSU_VERSION  "0.8.9")
+set(VITA_VERSION  "00.89")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)
@@ -311,7 +311,6 @@ vita_create_vpk(NFSCVita.vpk ${VITA_TITLEID} ${NFSC_VPK_EBOOT}
   FILE ${NFSC_ART_DIR}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE ${CMAKE_BINARY_DIR}/generated/livearea/template.xml sce_sys/livearea/contents/template.xml
   FILE ${NFSC_CONFIG_PNG} sce_sys/livearea/contents/config.png
-  FILE ${CMAKE_SOURCE_DIR}/assets/glyphs.bin glyphs.bin
 )
 if(NFSC_LAUNCHER)
   add_dependencies(NFSCVita.vpk-vpk NFSCVita.self-self NFSCUpdater.self-self NFSCUpdater-sfo)

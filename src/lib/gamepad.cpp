@@ -1,5 +1,6 @@
 #include <lib/gamepad.h>
 #include <lib/window.h>
+#include <platform/config.h>
 #include <platform/ime.h>
 #include <platform/log.h>
 #include <platform/sync.h>
@@ -74,6 +75,12 @@ const uint64_t TapMaxUs = 300000;           // a tap: lifted within this time ..
 const float TapMaxSlide = 0.04f;            // ... and moved at most this far (fraction of the panel)
 const uint64_t ClickHoldUs = 120000;        // the DirectInput mouse button reads down this long after a tap
 float                   s_pointerX = 0.5f, s_pointerY = 0.5f;
+// The game draws the PC's mouse arrow at the pointer: a small arrow in the middle of every menu for a player who
+// only uses the buttons. While the pointer has not been used for pointer_hide_s seconds (and from the start) the
+// game is told the pointer is in the screen's bottom right corner, where the arrow (its tip is its top left) is off
+// the screen; the next touch or stick move brings it back where it was. Not on a map: its edges scroll.
+uint64_t                s_pointerUsedUs;    // last touch, stick move or click; 0: never used
+bool                    s_pointerParked = true;
 uint64_t                s_pointerUs;        // last pointer update
 bool                    s_touching;         // a finger is on the front screen
 uint64_t                s_touchStartUs;
@@ -252,6 +259,13 @@ void updatePointer(const controls::PadSample& pad, uint64_t now, bool busy)
     };
     s_pointerX += stick(pad.sticks[2]) * PointerSpeed * dt;
     s_pointerY += stick(pad.sticks[3]) * PointerSpeed * dt * float(s_clientWidth) / float(s_clientHeight);
+    {
+        static const uint64_t s_hideUs = uint64_t(std::max(0, pf::Config::getInt("pointer_hide_s", 3))) * 1000000u;
+        if (pad.frontTouch || s_touching || stick(pad.sticks[2]) != 0.0f || stick(pad.sticks[3]) != 0.0f
+            || now < s_clickUntilUs)
+            s_pointerUsedUs = now;
+        s_pointerParked = s_hideUs && !s_mapScreen && (!s_pointerUsedUs || now - s_pointerUsedUs > s_hideUs);
+    }
     if (pad.frontTouch)
     {
         s_pointerX = pad.frontX;
@@ -403,6 +417,11 @@ void Gamepad::pointer(int clientWidth, int clientHeight, int* x, int* y)
     }
     *x = int(std::lround(s_pointerX * float(s_clientWidth - 1)));
     *y = int(std::lround(s_pointerY * float(s_clientHeight - 1)));
+    if (s_pointerParked && s_pointerEnabled)
+    {
+        *x = s_clientWidth - 1;
+        *y = s_clientHeight - 1;
+    }
 }
 
 void Gamepad::setPointerEnabled(bool enabled)

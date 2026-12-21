@@ -904,7 +904,7 @@ void asyncPresent()
         pf::logInfo("%s", line);
         {
             std::string v = "flush_check: views seen:";
-            char b[48];
+            char b[96];
             for (uint32_t k = 0; k < 8; ++k)
                 if (uint32_t seen = s_viewSeen[k].load())
                 {
