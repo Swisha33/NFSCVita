@@ -18,6 +18,11 @@ public:
     void lock();
     void unlock();
     bool tryLock();
+    // False when the lock did not come within that time.
+    bool lockForUs(uint32_t microseconds);
+    // Host thread that owns the lock, 0 when it is free (a system call). The kernel hands the lock to a waiter as it is
+    // released: the owner may not have run since.
+    int owner() const;
     SceUID handle() const { return m_id; }
 
 private:
@@ -139,6 +144,10 @@ public:
     static int currentId();
     static bool setCurrentPriority(int priority);
     static bool setCurrentCpuMask(int cpuMask);
+    // Another host thread's current priority (-1 if it is gone), and a change of it that logs nothing: for threads that
+    // may end at any time.
+    static int priorityOf(int hostId);
+    static bool tryPriority(int hostId, int priority);
 
 private:
     Thread(const Thread&) = delete;

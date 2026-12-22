@@ -785,12 +785,124 @@ int WinApplication::runThread(x86::CPU& cpu, x86::reg32 entryPoint, std::initial
     }
 }
 
+// Setting lock_boost (default on): the holder of the execution lock runs at the highest priority while the game thread
+// waits for it. Guest helper threads (core 3, priority 96) take the lock for short calls ~200 times a second; the Direct3D
+// queue thread (70) and the command list worker (80) on the same core preempted them inside, and the game thread waited
+// 10-27 ms for the lock after about every fourth display call (timelines tl_r72h1/h0, 2026-12-22: ~4 ms per frame on
+// average). The waiter puts the old priority back once it has the lock.
+static const uint32_t BoostAfterUs = 100;   // most waits end by themselves sooner
+static const uint32_t BoostCheckUs = 1000;  // then the lock may have a new holder
+static const int BoostPriority = pf::Thread::PriorityHigh;
+static std::atomic<bool> s_boostBusy{false};    // one waiter at a time changes priorities
+
+struct GameLockWaits
+{
+    static const int Holders = 8;
+    uint32_t count = 0, us = 0, maxUs = 0, boosted = 0;
+    uint32_t holder[Holders] = {}, holderCount[Holders] = {}, holderUs[Holders] = {};
+    uint32_t since = 0;
+};
+static GameLockWaits s_lockWaits;   // game thread only, waits from HoldMinUs on (timing_log, timeline)
+
+static void noteGameLockWait(uint32_t start, uint32_t end, uint32_t holder, bool boosted)
+{
+    GameLockWaits& w = s_lockWaits;
+    const uint32_t us = end - start;
+    if (us >= pf::timeline::HoldMinUs)
+    {
+        pf::timeline::span(pf::timeline::KindRelock, start, end, (holder & 0xffff) | (boosted ? 0x10000u : 0));
+        ++w.count;
+        w.us += us;
+        w.maxUs = std::max(w.maxUs, us);
+        w.boosted += boosted;
+        for (int i = 0; i < GameLockWaits::Holders; ++i)
+            if (!w.holderCount[i] || w.holder[i] == holder)
+            {
+                w.holder[i] = holder;
+                ++w.holderCount[i];
+                w.holderUs[i] += us;
+                break;
+            }
+    }
+    if (!w.since)
+        w.since = end;
+    if (end - w.since < 10000000u)
+        return;
+    char text[256];
+    int n = 0;
+    text[0] = 0;
+    for (int i = 0; i < GameLockWaits::Holders && w.holderCount[i] && n < int(sizeof(text)); ++i)
+        n += snprintf(text + n, sizeof(text) - n, " #%u %u/%.1f", unsigned(w.holder[i]), unsigned(w.holderCount[i]),
+                      double(w.holderUs[i]) / 1000.0);
+    pf::logInfo("exec_lock: 10 s, the game thread waited %u times, %.1f ms (max %.1f), holder raised %u times; by first "
+                "holder (guest thread count/ms):%s", unsigned(w.count), double(w.us) / 1000.0, double(w.maxUs) / 1000.0,
+                unsigned(w.boosted), text);
+    w = GameLockWaits();
+    w.since = end;
+}
+
+static void lockAsGame(Mutex* executionContext)
+{
+    if (executionContext->tryLock())
+        return;
+    static pf::LazyBool s_setting;
+    const bool boost = s_setting.get("lock_boost", true);
+    const bool timed = pf::perf::timed();
+    const uint32_t start = timed ? pf::perf::now() : 0;
+    int first = 0;              // the owner when the wait turned out to be a long one
+    bool raised = false;
+    if (!boost || s_boostBusy.exchange(true, std::memory_order_acquire))
+    {
+        if (!timed || !executionContext->lockForUs(BoostAfterUs))
+        {
+            first = timed ? executionContext->owner() : 0;
+            executionContext->lock();
+        }
+    }
+    else
+    {
+        int host = 0, base = 0;     // the raised thread and its own priority
+        const auto restore = [&]
+        {
+            // A thread that changed its priority meanwhile keeps it.
+            if (host && pf::Thread::priorityOf(host) == BoostPriority)
+                pf::Thread::tryPriority(host, base);
+            host = 0;
+        };
+        for (uint32_t wait = BoostAfterUs; !executionContext->lockForUs(wait); wait = BoostCheckUs)
+        {
+            const int holder = executionContext->owner();
+            if (!first)
+                first = holder;
+            if (!holder || holder == host)
+                continue;
+            restore();
+            base = pf::Thread::priorityOf(holder);
+            if (base > BoostPriority && pf::Thread::tryPriority(holder, BoostPriority))
+            {
+                host = holder;
+                raised = true;
+            }
+        }
+        restore();
+        s_boostBusy.store(false, std::memory_order_release);
+    }
+    if (timed)
+    {
+        const uint32_t end = pf::perf::now();
+        noteGameLockWait(start, end, end - start >= pf::timeline::HoldMinUs ? scheduler::guestOfHost(first) : 0, raised);
+    }
+}
+
 // Takes the lock, counting a waiter above the normal level so the owner yields to it (allowPreemption).
-static void acquire(Mutex* executionContext, scheduler::Level level, std::atomic<int>& preemptWaiters)
+static void acquire(Mutex* executionContext, scheduler::Level level, std::atomic<int>& preemptWaiters, bool game)
 {
     if (level == scheduler::LevelNormal)
     {
-        executionContext->lock();
+        if (game)
+            lockAsGame(executionContext);
+        else
+            executionContext->lock();
         return;
     }
     const bool timed = pf::perf::timed();
@@ -834,7 +946,9 @@ void WinApplication::lockContext(const x86::CPU& cpu)
     const scheduler::Level level = scheduler::level(control);
     const bool timed = pf::perf::timed();
     const uint32_t start = timed ? pf::perf::now() : 0;
-    acquire(executionContext, level, m_preemptWaiters);
+    // The main thread runs the game loop (host threads such as the display thread report its guest id too).
+    const bool game = cpu.efs == m_cpu.efs;
+    acquire(executionContext, level, m_preemptWaiters, game);
     ++m_contextDepth;
     s_lockHeld.store(true, std::memory_order_relaxed);
     s_holderCpu.store(&cpu, std::memory_order_relaxed);
@@ -844,7 +958,7 @@ void WinApplication::lockContext(const x86::CPU& cpu)
         s_lockHeld.store(false, std::memory_order_relaxed);
         executionContext->unlock();
         scheduler::park(control, cpu);
-        acquire(executionContext, level, m_preemptWaiters);
+        acquire(executionContext, level, m_preemptWaiters, game);
         ++m_contextDepth;
         s_lockHeld.store(true, std::memory_order_relaxed);
     }
@@ -873,6 +987,9 @@ void WinApplication::unlockContext(const x86::CPU& cpu)
             ThreadControl* control = getMemory<ThreadControl*>(cpu.efs + ThreadControlOffset);
             const pf::perf::Holder holder = scheduler::holder(control);
             pf::perf::held(holder, scheduler::holderSlot(control), released - s_heldSince);
+            if (__builtin_expect(pf::timeline::recording(), 0) && cpu.efs != m_cpu.efs
+                && released - s_heldSince >= pf::timeline::HoldMinUs)
+                pf::timeline::span(pf::timeline::KindExecHold, s_heldSince, released, cpu.ip);
             if (pf::perf::gameHolder(holder))
             {
                 s_gameReleased = true;

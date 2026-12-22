@@ -27,6 +27,9 @@ public:
     void lock();
     void unlock();
     bool tryLock();
+    // Kernel kinds only: false when the lock did not come within that time.
+    bool lockForUs(uint32_t microseconds);
+    int owner() const { return m_kernel ? m_kernel->owner() : 0; }
 
     x86::reg32 getResourceIndex() const { return m_resourceIndex; }
 

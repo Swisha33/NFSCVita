@@ -510,6 +510,13 @@ pf::perf::Holder holder(const ThreadControl* control)
     return control->holder;
 }
 
+x86::reg32 guestOfHost(int hostId)
+{
+    pf::LwLockGuard guard(s_tableMutex);
+    const ThreadIdEntry* entry = findEntry(hostId);
+    return !entry ? 0xffff : entry->guestId == 1 ? 0xfffe : entry->guestId;
+}
+
 int holderSlot(ThreadControl* control)
 {
     if (!control)

@@ -52,6 +52,9 @@ ThreadControl* currentControl();
 Level level(const ThreadControl* control);
 // Kind of thread, for the execution lock accounting of timing_log.
 pf::perf::Holder holder(const ThreadControl* control);
+// Guest thread id of a host thread, for the logs: 0xffff for one that is none, 0xfffe for a registered host thread that
+// reports the main thread's id (the display thread).
+x86::reg32 guestOfHost(int hostId);
 // Named lock holder slot of a thread, for timing_log; with the execution lock held.
 int holderSlot(ThreadControl* control);
 // Raises (never lowers) the level of the calling host thread, e.g. for a service thread running callbacks.

@@ -71,6 +71,20 @@ bool Mutex::tryLock()
     return sceKernelTryLockMutex(m_id, 1) == 0;
 }
 
+int Mutex::owner() const
+{
+    SceKernelMutexInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetMutexInfo(m_id, &info) < 0 ? 0 : info.currentOwnerId;
+}
+
+bool Mutex::lockForUs(uint32_t microseconds)
+{
+    SceUInt timeout = microseconds;
+    return waitResult(sceKernelLockMutex(m_id, 1, &timeout), "sceKernelLockMutex");
+}
+
 static SceKernelLwMutexWork* lwWork(int64_t* work)
 {
     static_assert(sizeof(SceKernelLwMutexWork) == 4 * sizeof(int64_t), "LwMutex work area size");
@@ -316,6 +330,19 @@ bool Thread::setCpuMask(int cpuMask)
 int Thread::currentId()
 {
     return sceKernelGetThreadId();
+}
+
+int Thread::priorityOf(int hostId)
+{
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetThreadInfo(hostId, &info) < 0 ? -1 : info.currentPriority;
+}
+
+bool Thread::tryPriority(int hostId, int priority)
+{
+    return sceKernelChangeThreadPriority(hostId, priority) >= 0;
 }
 
 bool Thread::setCurrentPriority(int priority)

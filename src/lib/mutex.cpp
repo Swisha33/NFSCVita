@@ -37,4 +37,12 @@ bool Mutex::tryLock()
     return m_kernel ? m_kernel->tryLock() : m_light->tryLock();
 }
 
+bool Mutex::lockForUs(uint32_t microseconds)
+{
+    if (m_kernel)
+        return m_kernel->lockForUs(microseconds);
+    m_light->lock();
+    return true;
+}
+
 }
