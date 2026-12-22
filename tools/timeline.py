@@ -16,7 +16,7 @@ import struct
 
 KINDS = {1: 'part', 2: 'lock wait', 3: 'display call', 4: 'display barrier', 5: 'critsec wait', 6: 'critsec hold',
          7: 'render', 8: 'display queue', 9: 'gpu', 10: 'flip', 11: 'slot wait', 12: 'present', 13: 'sound tick', 14: 'sleep', 15: 'movie',
-         16: 'queue run', 17: 'flush job', 18: 'drain wait', 19: 'HUD runner'}
+         16: 'queue run', 17: 'flush job', 18: 'drain wait', 19: 'HUD runner', 20: 'exec lock hold', 21: 'exec lock wait', 22: 'gpu vertex', 23: 'gpu fragment'}
 BLOCKS = {0: 'other', 1: 'sleep', 2: 'wait object', 3: 'critsec', 4: 'file', 5: 'swap', 6: 'preempt'}
 PARTS = {0x5612c0: 'sim flush', 0x5bb510: 'FEManager::Update', 0x521fe0: 'EAXSound::Update', 0x6b68d0: 'streaming',
          0x699230: 'display call', 0x726310: 'frame end', 0x696b60: 'input', 0x837210: '837210', 0x7dcd20: '7dcd20',
@@ -53,6 +53,12 @@ def span_name(kind, arg):
         return 'Sleep %d ms (caller ..%04x)' % (arg & 0xffff, arg >> 16)
     if kind == 4:
         return 'display barrier @%06x' % arg
+    if kind == 20:
+        return 'exec lock hold @%06x' % arg
+    if kind == 21:
+        return 'exec lock wait (holder #%d%s)' % (arg & 0xffff, ', raised' if arg & 0x10000 else '')
+    if kind in (22, 23):
+        return '%s %dx%d' % (k, arg >> 16, arg & 0xffff)
     if kind in (5, 6):
         return '%s %s' % (k, SECTIONS.get(arg, '%08x' % arg))
     return k

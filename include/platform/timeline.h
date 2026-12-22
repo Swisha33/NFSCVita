@@ -31,6 +31,11 @@ enum Kind : uint16_t
     KindQueueJob,           // Direct3D queue thread: one flush job (flush_offload.cpp), arg = its records
     KindDrain,              // a producer waiting for the queue thread to run its records (waitRead)
     KindHudRun,             // game thread: the HUD runner (display_thread.cpp hud_ahead)
+    KindExecHold,           // a thread other than the game's holding the execution lock (>= HoldMinUs), arg = cpu.ip
+    KindRelock,             // game thread waiting for the execution lock (>= HoldMinUs), arg = the first holder's guest
+                            // thread id, bit 16 set when its priority was raised (lock_boost)
+    KindGpuVertex = 22,     // GPU vertex work of a scene (gpu_time=on), arg = width << 16 | height
+    KindGpuFragment,        // GPU fragment work of a scene
     KindCount
 };
 

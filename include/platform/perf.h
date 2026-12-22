@@ -266,6 +266,9 @@ void preemptWait(uint32_t microseconds);
 void gpuBusy(uint32_t microseconds);
 // Any thread: the gpuBusy sum and count since the previous call (debug_skip_cycle's GPU time per group).
 void takeGpuBusyWindow(uint32_t& sumUs, uint32_t& count);
+// Any thread: mean GPU vertex and fragment time per frame since the previous call; false without gpu_time=on
+// (src/platform/gxm/gpu_time.h).
+bool takeGpuSceneWindow(float& vertexMs, float& fragmentMs, uint32_t& frames);
 // Any thread: adds to an upload counter.
 void upload(Upload counter, uint32_t value);
 // Any thread: a guest memory block of a kind was created in this many microseconds, searchUs of them finding the

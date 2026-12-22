@@ -124,6 +124,7 @@ enum FragmentProgram : uint8_t
     FpCPip,                     // Carbon picture-in-picture: scene colour + mask alpha (cpip_f.cg)
     FpCFe,                      // Carbon FE quads: texture * doubled colour (cfe_f.cg)
     FpCWorldReflect,            // Carbon world family, shader detail 2: road lighting (cworldrf_f.cg)
+    FpCVtLut,                   // FpCVt with its LUT read from the padded atlas (cvtlut_f.cg)
     FpCount
 };
 

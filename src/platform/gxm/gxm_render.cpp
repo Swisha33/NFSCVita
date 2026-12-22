@@ -1,6 +1,7 @@
 // Direct3D frames on SceGxm: GPU heaps, resources, frame slots and scene drawing (gxm_render.h).
 
 #include "gxm_render.h"
+#include "gpu_time.h"
 #include <platform/config.h>
 #include <platform/cores.h>
 #include <platform/jobs.h>
@@ -32,7 +33,8 @@
     X(csky_v) X(csky_f) X(csky_f_atest) X(cucap_v) \
     X(cworldhl_v) X(cworldhl_f) X(cworldhl_f_atest) \
     X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest) X(cpip_f) X(cpip_f_atest) \
-    X(cfe_v) X(cfe_f) X(cfe_f_atest) X(cworldrf_v) X(cworldrf_f) X(cworldrf_f_atest)
+    X(cfe_v) X(cfe_f) X(cfe_f_atest) X(cworldrf_v) X(cworldrf_f) X(cworldrf_f_atest) \
+    X(cvtlut_f) X(cvtlut_f_atest)
 
 extern "C" {
 #define NFSU_DECLARE_SHADER(name) extern const unsigned char shader_##name[];
@@ -2382,7 +2384,8 @@ FrameRenderer::Shown FrameRenderer::drawFrame(const render::Frame& frame, const 
                 draw(m_main, frame, m_order[p.firstOrder + n]);
         }
         const bool last = i + 1 == sceneCount;
-        sceGxmEndScene(m_context, nullptr, last && lastWritesDone ? &slot.done : nullptr);
+        gputime::endScene(m_context, last && lastWritesDone ? &slot.done : nullptr, p.width, p.height, p.orderCount,
+                          d != nullptr, last && lastWritesDone);
     }
     // Unbinds the precomputed states.
     sceGxmSetPrecomputedVertexState(m_context, nullptr);

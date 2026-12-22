@@ -1,0 +1,10 @@
+// blit_f with its curve (contrast curve and gamma, both per colour channel) read from a table: 256 x 1, one channel,
+// filtered (gxm_device.cpp bindBlit). blit_f computes five powers / exponentials per channel for every display pixel
+// (29 instructions, ~5 ms of GPU time per frame). At most 1 of 255 steps off blit_f. The table has one row: any second
+// coordinate reads it, so the colour's own channels serve.
+
+float4 main(float2 vTexCoord : TEXCOORD0, uniform sampler2D uTexture, uniform sampler2D uCurve) : COLOR
+{
+    float3 u = tex2D(uTexture, vTexCoord).rgb * (255.0 / 256.0) + 0.5 / 256.0;
+    return float4(tex2D(uCurve, u.rg).r, tex2D(uCurve, u.gb).r, tex2D(uCurve, u.br).r, 1.0);
+}

@@ -259,6 +259,7 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "cfe_f", FLOATS(WorldFragmentConstants), COUNT(s_worldFragment), s_worldFragment, 1, 0 },
     { "cworldrf_f", FLOATS(CWorldReflectFragmentConstants), COUNT(s_cworldReflectFragment), s_cworldReflectFragment,
       4, 0 },
+    { "cvtlut_f", FLOATS(CVtFragmentConstants), COUNT(s_cvtFragment), s_cvtFragment, 4, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {

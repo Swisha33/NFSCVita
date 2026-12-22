@@ -124,6 +124,12 @@ bool skipDraw(uint32_t frameIndex, const EffectPass* pass, bool toTexture)
                 pf::logInfo("debug_skip_cycle: without %s: gpu busy %.1f ms (%u frames timed), frame %.1f ms",
                             c.groups[c.current].c_str(), count ? double(sum) / count / 1000.0 : 0.0, count,
                             double(now - c.windowStart) / 1000.0 / double(frameIndex - c.windowFrame));
+            // gpu_time=on: the scenes' own times, in every frame.
+            float vertexMs, fragmentMs;
+            uint32_t frames;
+            if (pf::perf::takeGpuSceneWindow(vertexMs, fragmentMs, frames) && c.current >= 0)
+                pf::logInfo("debug_skip_cycle: without %s: gpu vertex %.2f ms, fragment %.2f ms (%u frames)",
+                            c.groups[c.current].c_str(), double(vertexMs), double(fragmentMs), unsigned(frames));
             c.windowStart = now;
             c.windowFrame = frameIndex;
         }

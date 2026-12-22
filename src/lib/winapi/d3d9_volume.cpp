@@ -3,8 +3,10 @@
 // DDS volume from GLOBALB.BUN (0070f670). The visual treatment samples level 0 as a 2D atlas (atlas()).
 
 #include <winapi/d3d9_internal.h>
+#include <platform/config.h>
 #include <platform/log.h>
 #include <platform/gxm.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -68,6 +70,12 @@ x86::reg32 VolumeTexture::levelAddress(uint32_t level) const
     return m_memory->getBlockStart() + m_offsets[level];
 }
 
+bool VolumeTexture::paddedAtlas()
+{
+    static const bool s_padded = pf::Config::getBool("vt_padded_lut", false);
+    return s_padded;
+}
+
 const render::TextureStorage* VolumeTexture::atlas() const
 {
     if (!m_atlasDirty)
@@ -80,8 +88,9 @@ const render::TextureStorage* VolumeTexture::atlas() const
         render::TextureDesc desc = {};
         desc.format = pf::texture::FormatARGB8888;
         desc.levels = 1;
-        desc.width = uint16_t(n * n);
-        desc.height = uint16_t(n);
+        desc.width = uint16_t(paddedAtlas() ? (n + 2) * (n + 2) : n * n);
+        desc.height = uint16_t(paddedAtlas() ? n + 2 : n);
+        desc.linear = paddedAtlas();    // no power of two
         m_atlas = pf::gxm::Device::get().createTexture(desc);
         if (!m_atlas)
             return nullptr;
@@ -132,7 +141,20 @@ const render::TextureStorage* VolumeTexture::atlas() const
                 if (opaque)
                     out[3] = 255;
             }
-    pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, pixels.data(), n * n * 4);
+    if (paddedAtlas())
+    {
+        const uint32_t m = n + 2;
+        std::vector<uint32_t> padded(size_t(m) * m * m);
+        const uint32_t* const from = reinterpret_cast<const uint32_t*>(pixels.data());
+        const auto inner = [n](uint32_t i) { return i == 0 ? 0 : std::min(i - 1, n - 1); };
+        for (uint32_t y = 0; y < m; ++y)
+            for (uint32_t z = 0; z < m; ++z)
+                for (uint32_t x = 0; x < m; ++x)
+                    padded[(size_t(y) * m + z) * m + x] = from[(size_t(inner(y)) * n + inner(z)) * n + inner(x)];
+        pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, padded.data(), m * m * 4);
+    }
+    else
+        pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, pixels.data(), n * n * 4);
     static int s_logged = 0;
     if (s_logged < 8)
     {

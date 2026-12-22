@@ -172,6 +172,7 @@ void installFlushOffload(win32::WinApplication& app);
 void installEngineAudioLod(win32::WinApplication& app);
 namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); }
 void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);
+float botPackShare();       // race_cars.cpp
 namespace sound { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
@@ -583,7 +584,8 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("bot: engine power x%.2f for the player, x%.2f for other cars", double(s_botPower),
                     double(s_botOpponentPower));
     }
-    if (player && s_botBoost && !s_botDriftRace && app->getMemory<float>(engine + 0x84) >= 0.9f)
+    const float share = nfsc::botPackShare();     // bot_pack: 0 level with the others or ahead .. 1 far behind
+    if (player && s_botBoost && !s_botDriftRace && share != 0.0f && app->getMemory<float>(engine + 0x84) >= 0.9f)
     {
         static uint32_t s_boosts = 0;
         if (app->getMemory<uint8_t>(cpu.esp + 0xc) == 0 && s_boosts++ == 0)
@@ -603,6 +605,8 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
                         double(s_botPower));
     }
     float k = player || crew ? s_botPower : s_botOpponentPower;
+    if ((player || crew) && share >= 0.0f)
+        k = 1.0f + (s_botPower - 1.0f) * share;
     if ((player || crew) && (s_botPowerGear != 0.0f || s_botPowerGearMul != 1.0f))
     {
         // bot_power_gear: the factor grows with each gear above first ([engine + 0x7c]: 0 reverse, 1 neutral,

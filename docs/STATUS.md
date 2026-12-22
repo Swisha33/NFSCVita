@@ -1940,4 +1940,80 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
 - The recompiler changed (relocation group 5): PGO profile work/pgo_1222.profdata, older ones do not fit.
 - Battery in the log ("stall: watchdog" line, "power:" lines). 2026-12-22: 85 -> 73 % in 24 min of career with the
   charger reported as connected; a possible reason for the unattended shutdowns, not proven.
-- Next lever: the SND lock 0x00bc9a50 (the EA audio thread holds it ~22 ms per frame, the game thread waits 7-9 ms).
+
+## Where the race frame waits now (2026-12-22, v0.9.0 code)
+- The SND lock 0x00bc9a50 is not a lever: ~3.6 of the game thread's ~3.9 ms per frame of waits are in EAXSound::Update,
+  beside the display call (hidden); 0.24 ms are in the event flushes (runs cmp_new1-3). The waits only reach the
+  critical path in slow frames, when the update outlasts the display call.
+- Execution lock, a priority inversion: after about every fourth display call the game thread waited 10-27 ms for the
+  lock. Helper threads (core 3, priority 96) take it for short calls; the Direct3D queue thread (70) and the command
+  list worker (80) on that core preempt them inside, or the kernel hands them the lock while they cannot run.
+  Fix tried (lock_boost: the waiting game thread raises the owner, sceKernelGetMutexInfo, to priority 64 until it has the
+  lock): waits 1100 -> 100-250 ms per 10 s.
+- FPS: no gain. Same PGO build, 3 Quick Races each, 240 s, alternating: on 28.1 28.0 27.8 (mean 28.0), off 28.7 28.0
+  27.5 (28.1). The time comes back as waits for the graphics side: relock 3.3 -> 0.8 ms per frame, frame slot waits 3.6
+  -> 4.8, drains 2.8 -> 3.6, display call 17.5 -> 19.4. Taken out again, kept as work/lock_boost.patch.
+- GPU or CPU: not settled. perf's "gpu busy" is only known for frames the display had to wait for (0 % of them in a light
+  scene, ~30 % in race windows at 29+ fps, ~80 % under 28.5 fps, there ~32 ms), so its mean says nothing about the other
+  frames. With the 60 cap about half the race windows have the GPU busy ~33 ms, the others wait for the CPU at 25-27 ms.
+  New dev setting gpu_time=on (gxm/gpu_time.cpp, with timing_log): vertex and fragment time of every scene of every
+  frame from GPU notifications; also per effect group with debug_skip_cycle (work/gt_run.sh).
+- tools for this: work/tl_gap.py (what fills the time between two display calls), tl_tail.py, tl_d3d.py, lb_ab.sh.
+
+## Races with cars around, GPU time per scene (2026-12-22 afternoon)
+- CORRECTION: the "race" fps before this section with bot_power=2 (v0.8.9 26.9 / v0.9.0 28.0, lock_boost pairs) never
+  recorded how close the other cars were, and their windows ran into the results screen. In the one such run looked at
+  (gab_new1) the bot and its crew car led, the others 10-15 s behind. Among the other cars (bot_power=1, with the new
+  graphics steps below): 25.2, 25.4, 25.7 fps, slowest 10 s 20-22 (runs near_std, trk1, trk2).
+- race_pack_log=on (race_cars.cpp): "race_pack:" every 10 s (distances) and "race_order:" every 5 s (rank, percent of the
+  race and distance of every racer; checked against the HUD's list). bot_pack=on: engine power between x1 and bot_power
+  by the gap (not tested yet). work/valid_race.py LOG gives fps only for a usable race.
+- Open: the 8th racer of the Quick Race never has a car (record without a vehicle handle, 0.0 % all race; trk1, trk2).
+- gpu_time=on, race gt_race1: fragment 28.7 ms per frame = 3D view 14.7, final step to 960x544 5.0, visual treatment +
+  HUD 4.4, car reflection face 2.7; vertex 13.7; GPU busy 85 % of the time. Standing at the start line, effects off in
+  turn: sky 3.7 ms, visual treatment 4.4, cars 2.2.
+- Final step: its curve from a 256-entry table (blitlut_f, blit_table=on; default OFF): 29 -> 13 instructions, 5.0 -> 2.8 ms, at most 1
+  of 255 steps off. Visual treatment: LUT atlas with repeated edges (cvtlut_f, vt_padded_lut=on; default OFF): 39 -> 21 instructions,
+  4.5 -> 3.0 ms; colours equal in an offline model (0.003 of 255), NOT yet compared on the device (the first
+  comparison had two different player cars). Gain in fps among other cars: runs gfx_*.
+- Pairs among the other cars (runs gfx_*, build gt6, bot_power=1, blit_table + vt_padded_lut on / off, alternating,
+  every race checked on screen and valid): on 26.9 26.8 26.5, off 26.5 25.0 26.4 fps. Per 10 s window with the cars
+  within 100 m as a covariate (work/pair_stats.py): each car costs 0.70 +- 0.15 fps; on against off +0.37 +- 0.47 fps:
+  NO measurable gain (the race is the unit: three pairs cannot resolve less than ~1 fps).
+- Two windows under 17 fps (gfx_old2, gfx_old3) each held one freeze of 2.6 / 2.8 s at race second ~10, close to a
+  timed screenshot (1.5 MB BMP to the card) while a section was loading (one with a 2.5 s load slice and a buffer-heap
+  grow). The 4.7 MB streaming read at every race start takes 0.6-1.0 s but is off the game thread (longest frame nearby
+  under 0.25 s in the 8 other runs). Screenshot as the cause: likely, not proven; measured races now take two
+  screenshots after race second ~40 (work/near.sh). Without those two windows: off 26.4 (26.5 25.7 27.1), on 26.7 fps;
+  slowest quarter of the windows 23.9 in both. Published correction (commit 57955ed, v0.9.0 release text): "about 26 fps
+  on Low among other cars, about 24 in the slowest stretches".
+- Picture check (work/pic.sh, pic_cmp.py: free roam, the game's message over a standing scene): the same settings twice
+  (pic_base, pic_base2) give 100 % identical pictures. Each new step alone gives a picture with the car's brake lights
+  dark and other small differences against base (max 88 of 255), and those two agree with each other within 2 (92.5 %
+  equal, 7.5 % off by 1): the settings move the frame timing by 1-2 frames (frames presented 136 / 138 / 137 at the same
+  tick), so the message freezes the scene in another state. With the lights lit in both (after the message), the tail
+  light pixel is (130, 44, 50) with the old and the new LUT. So: no fault found, but old against new in one identical
+  scene is NOT shown yet; that needs an A/B switch inside one run. (First read as a LUT fault, then as "the reference had
+  the lights on by chance": both said before the control was in.)
+
+## Among other cars the slow stretches are CPU-bound: the lock fix pays there (2026-12-22 evening)
+- Diagnostic race among the other cars (diag1: gpu_time + timeline, build gt8 = v0.9.0 graphics): 12 race windows, fps
+  25 27 30 20 26 24 21 26 26 23 27 26 with the GPU busy 96 87 100 58 100 91 65 69 72 78 91 80 % of the time: the slowest
+  windows have the GPU idle a third of the time. Timeline (26.0 fps): cycle 38.5 ms = display call 16.7 + gap 21.8 (sim
+  flush 10.1, SND lock wait 2.6, drains 1.8, waits for the execution lock after the call's end 2.7, streaming 1.4, FE
+  1.3). The earlier "lock_boost: no gain" (28.0 vs 28.1) came from races the bot led alone, near the cap and GPU-bound.
+- lock_boost back in the tree (work/lock_boost.patch; default on). Five pairs among the other cars, same build gt9,
+  lock_boost on / off alternating, every race checked on screen and valid (work/pairs.sh, runs lbt_*):
+  on 27.1 28.3 27.6 27.3 27.3 (mean 27.5), off 27.1 25.5 26.9 26.6 26.7 (mean 26.6) fps (all race windows); pairs +0.0
+  +2.8 +0.8 +0.6 +0.6 = +1.0 +- 0.5 with the race as the unit, +0.5 without pair 2 (its "on" race had the bot far behind,
+  2.1 cars near). With cars within 100 m and cars in front as covariates: +1.2 +- 0.2 (10 races), +1.3 +- 0.3 (140
+  windows; 0.65 fps per car near, 0.27 per car in front). The "on" races had MORE cars in front (4.1 against 2.9: the bot
+  placed worse, 5.6th against 4.0th at 60 s, not significant; its pace from 60 to 120 s was the same, 41.5 against 42.1 %
+  of the race). To say: +0.5 to +1 fps, never worse. The game thread's waits for the lock: ~290 against ~1040 ms
+  per 10 s. 0 errors, 0 differing HUDs. Audio underruns during the race per run: on 78 14 20 49 17, off 28 44 18 55 7 (no
+  clear difference); the sound service's waits of 20 ms+ for the SND lock: on 54-99, off 36-72 per run (more with the
+  fix: to listen to). Not soaked yet (career run) and not in a release.
+- Timeline with the fix on (diag2, 27.9 fps, 3.1 cars near): cycle 35.9 ms = display call 17.4 + gap 18.5 (sim flush 9.7,
+  drain waits 2.6, SND lock 1.3, FE 1.3, streaming 1.3; waits for the lock after the call's end 0.3, was 2.7). Slow
+  windows still have the GPU idle (20 fps at 59-61 % busy). Next lever: the drain waits (the game thread's
+  CreateIndexBuffer / CreateTexture while streaming: work/window_buffers.patch, needs a hand port), then the SND lock.

@@ -22,9 +22,12 @@
 #include <lib/winapp.h>
 #include <platform/config.h>
 #include <platform/log.h>
+#include <platform/time.h>
 #include <recomp.h>
 #include <x86.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 
 namespace nfsc
@@ -167,6 +170,231 @@ bool inRace()
     return status && rc::ld32(status + 0x6a14) == 1;
 }
 
+// Setting race_pack_log (development, on with bot_pack): how close the player's car is to the other racers (crew car
+// included), sampled at every AI step, one line per 10 s of race. Setting bot_pack (development, for the test bot;
+// NOT tested on the device yet, standard power already keeps the bot among them): keeps it among them: its engine runs between x1 and x bot_power, by how far the middle car of the others is ahead,
+// and it uses the nitrous only while behind (main.cpp engineUpdate).
+struct Pack
+{
+    struct Car { reg32 self; float along, distance; bool fresh; };
+    Car      cars[16] = {};
+    unsigned count = 0;
+    float    x = 0, y = 0, z = 0, dx = 0, dy = 0, dz = 0;   // player: position, unit direction of travel
+    bool     known = false, moving = false;
+    float    power = 1.0f, ahead = 0.0f;
+    reg32    race = 0;
+    // 10 s sums
+    uint32_t since = 0, samples = 0, inPack = 0;
+    double   nearest = 0, second = 0, in50 = 0, in100 = 0, middle = 0, powers = 0, leading = 0;
+};
+Pack s_pack;
+
+bool packDrive()
+{
+    static pf::LazyBool setting;
+    return setting.get("bot_pack", false);
+}
+
+bool packLog()
+{
+    static pf::LazyBool setting;
+    return setting.get("race_pack_log", false) || packDrive();
+}
+
+// race_pack_log: the order of the race every 5 s with every car's distance to the bot. GRaceStatus [0xa98284]: racer
+// records of 0x384 bytes from +0x18 (006121e0), their count +0x6a08 (00612230). Record: +0 vehicle handle (0060cba0
+// in the table [0xaa26b4], [0xaa26bc] entries -> object, +4 its simable), +8 name, +0x34 rank from 1 (006129c0 and
+// 00612200 take the record with 1 as the leader's), +0x3c percent of the race, +0x48 percent of the lap, +0x4c laps done,
+// +0x50 checkpoints (run trk1, 2026-12-22: dumps every 10 s; ranks and names equal to the HUD's list). Position: simable
+// virtual +0x54 (rigid body, 0062c3aa), its virtual +0x20 (pointer to it, 006d7ea0). The player's simable: [[0xa9ff5c]]
+// virtual +4.
+void racerOrder(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static uint32_t s_last = 0, s_start = 0;
+    static reg32 s_race = 0;
+    const uint32_t now = pf::ticksUsLow();
+    const reg32 status = rc::ld32(RaceStatus);
+    if (status != s_race || now - s_last > 30000000u)
+    {
+        s_race = status;
+        s_start = s_last = now;
+    }
+    else if (now - s_last < 5000000u)
+        return;
+    s_last = now;
+    const reg32 count = std::min<reg32>(rc::ld32(status + 0x6a08), 16);
+    const reg32 list = rc::ld32(0x00a9ff64) ? rc::ld32(rc::ld32(0x00a9ff5c)) : 0;
+    const reg32 mine = list ? guestCall(app, cpu, rc::ld32(rc::ld32(list) + 4), list, {}) : 0;
+    struct Racer { reg32 rank, handle, simable; float percent, x, y, z; bool at; char name[17]; } r[16] = {};
+    int me = -1;
+    for (reg32 i = 0; i < count && !cpu.terminate; ++i)
+    {
+        const reg32 record = status + 0x18 + i * 0x384, handle = rc::ld32(record);
+        r[i].rank = rc::ld32(record + 0x34);
+        r[i].percent = rc::ldf32(record + 0x3c);
+        r[i].handle = handle;
+        for (unsigned c = 0; c < 16; ++c)
+        {
+            const char ch = char(rc::ld8(record + 8 + c));
+            if (ch < 33 || ch > 126)
+                break;
+            r[i].name[c] = ch;
+        }
+        if (!handle)
+            continue;
+        // cdecl, three arguments: first and last entry of the handle table, the handle.
+        const reg32 table = rc::ld32(0x00aa26b4);
+        const reg32 object = guestCall(app, cpu, 0x0060cba0, 0, { table, table + rc::ld32(0x00aa26bc) * 8, handle });
+        r[i].simable = object ? rc::ld32(object + 4) : 0;
+        if (!r[i].simable)
+            continue;
+        if (r[i].simable == mine)
+            me = int(i);
+        const reg32 body = guestCall(app, cpu, rc::ld32(rc::ld32(r[i].simable) + 0x54), r[i].simable, {});
+        if (!body)
+            continue;
+        const reg32 at = guestCall(app, cpu, rc::ld32(rc::ld32(body) + 0x20), body, {});
+        if (!at)
+            continue;
+        r[i].x = rc::ldf32(at), r[i].y = rc::ldf32(at + 4), r[i].z = rc::ldf32(at + 8);
+        r[i].at = true;
+    }
+    if (cpu.terminate)
+        return;
+    char text[640];
+    int n = snprintf(text, sizeof(text), "race_order: %u s, bot %d of %u:", unsigned((now - s_start) / 1000000u),
+                     me >= 0 ? int(r[me].rank) : -1, unsigned(count));
+    for (reg32 rank = 1; rank <= count; ++rank)
+        for (reg32 i = 0; i < count && n < int(sizeof(text)) - 48; ++i)
+        {
+            if (r[i].rank != rank)
+                continue;
+            if (int(i) == me)
+                n += snprintf(text + n, sizeof(text) - n, " %u=BOT %.1f%%", unsigned(rank), double(r[i].percent));
+            else if (me >= 0 && r[i].at && r[me].at)
+            {
+                const float dx = r[i].x - r[me].x, dy = r[i].y - r[me].y, dz = r[i].z - r[me].z;
+                n += snprintf(text + n, sizeof(text) - n, " %u=%s %.1f%% %.0fm", unsigned(rank), r[i].name,
+                              double(r[i].percent), std::sqrt(double(dx * dx + dy * dy + dz * dz)));
+            }
+            else
+                n += snprintf(text + n, sizeof(text) - n, " %u=%s %.1f%% %s", unsigned(rank), r[i].name,
+                              double(r[i].percent), !r[i].handle ? "no-handle" : !r[i].simable ? "no-car" : "no-body");
+        }
+    pf::logInfo("%s", text);
+}
+
+// All cars seen once since the last call: the figures of this step.
+void packStep()
+{
+    Pack& p = s_pack;
+    float along[16], distance[16];
+    unsigned n = 0;
+    for (unsigned i = 0; i < p.count; ++i)
+        if (p.cars[i].fresh)
+        {
+            along[n] = p.cars[i].along;
+            distance[n++] = p.cars[i].distance;
+            p.cars[i].fresh = false;
+        }
+    if (!n || !p.moving)
+        return;
+    std::sort(along, along + n);
+    std::sort(distance, distance + n);
+    p.ahead = along[n / 2];
+    unsigned in50 = 0, in100 = 0, front = 0;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        in50 += distance[i] <= 50.0f;
+        in100 += distance[i] <= 100.0f;
+        front += along[i] > 0.0f;
+    }
+    // From x1 level with the middle car to the full power 80 m behind it.
+    p.power = p.ahead <= 0.0f ? 0.0f : p.ahead >= 80.0f ? 1.0f : p.ahead / 80.0f;
+    ++p.samples;
+    p.nearest += distance[0];
+    p.second += distance[n > 1 ? 1 : 0];
+    p.in50 += in50;
+    p.in100 += in100;
+    p.inPack += in100 >= 2;
+    p.middle += p.ahead;
+    p.powers += p.power;
+    p.leading += front;
+    const uint32_t now = pf::ticksUsLow();
+    if (!p.since)
+        p.since = now;
+    if (now - p.since < 10000000u)
+        return;
+    const double s = p.samples;
+    pf::logInfo("race_pack: 10 s, %u other cars: nearest %.0f m, second %.0f m; within 50 m %.1f, within 100 m %.1f cars; "
+                "two or more within 100 m %.0f %% of the time; %.1f cars in front; the middle car %.0f m ahead; extra "
+                "power %.0f %%", n, p.nearest / s, p.second / s, p.in50 / s, p.in100 / s, p.inPack * 100.0 / s,
+                p.leading / s, p.middle / s, p.powers * 100.0 / s);
+    p.samples = p.inPack = 0;
+    p.nearest = p.second = p.in50 = p.in100 = p.middle = p.powers = p.leading = 0;
+    p.since = now;
+}
+
+// One opponent's AI step.
+void packSample(win32::WinApplication* app, x86::CPU& cpu, reg32 self)
+{
+    Pack& p = s_pack;
+    const reg32 race = rc::ld32(RaceStatus);
+    if (race != p.race)
+    {
+        p = Pack();
+        p.race = race;
+    }
+    const reg32 owner = rc::ld32(self + 0x40);
+    const reg32 player = rc::ld32(0x00a9f1ec) ? rc::ld32(rc::ld32(0x00a9f1e4)) : 0;
+    if (!owner || !player)
+        return;
+    unsigned i = 0;
+    while (i < p.count && p.cars[i].self != self)
+        ++i;
+    if (i == p.count)
+    {
+        if (p.count == 16)
+            return;
+        p.cars[p.count++].self = self;
+    }
+    if (p.cars[i].fresh)    // this car again: a step is complete
+    {
+        packStep();
+        racerOrder(app, cpu);
+        if (cpu.terminate)
+            return;
+        const reg32 at = guestCall(app, cpu, rc::ld32(rc::ld32(player) + 0xc), player, {});
+        if (!at || cpu.terminate)
+            return;
+        const float x = rc::ldf32(at), y = rc::ldf32(at + 4), z = rc::ldf32(at + 8);
+        const float dx = x - p.x, dy = y - p.y, dz = z - p.z, d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!p.known || d > 1.0f)
+        {
+            if (p.known && d < 50.0f)
+            {
+                p.dx = dx / d, p.dy = dy / d, p.dz = dz / d;
+                p.moving = true;
+            }
+            p.x = x, p.y = y, p.z = z;
+            p.known = true;
+        }
+    }
+    const reg32 o = guestCall(app, cpu, rc::ld32(rc::ld32(owner) + 0xc), owner, {});
+    if (!o || cpu.terminate)
+        return;
+    const float dx = rc::ldf32(o) - p.x, dy = rc::ldf32(o + 4) - p.y, dz = rc::ldf32(o + 8) - p.z;
+    p.cars[i].along = dx * p.dx + dy * p.dy + dz * p.dz;
+    p.cars[i].distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    p.cars[i].fresh = true;
+}
+
+}
+
+// main.cpp engineUpdate: bot_pack's share (0..1) of the extra power, -1 without bot_pack.
+float botPackShare()
+{
+    return packDrive() ? s_pack.power : -1.0f;
 }
 
 namespace native
@@ -195,6 +423,8 @@ void sub_422cc0(win32::WinApplication* app, x86::CPU& cpu)
 
 void sub_4366c0(win32::WinApplication* app, x86::CPU& cpu)
 {
+    if (__builtin_expect(packLog(), 0) && rc::ld32(cpu.ecx) == RacecarVtable && inRace())
+        packSample(app, cpu, cpu.ecx);
     const int skip = aiSkip();
     if (skip == 1 || rc::ld32(cpu.ecx) != RacecarVtable || !inRace())
     {

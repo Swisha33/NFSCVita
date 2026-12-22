@@ -1,0 +1,31 @@
+// cvt_f (Carbon visual treatment) with the LUT, for the padded atlas (VolumeTexture::atlas): 34 slices of 34x34 side by
+// side, the table's edge texels and edge slices repeated around it, so that no coordinate needs a clamp.
+//   c = scene + bloom * cfBloomScale; out.rgb = LUT3D(c) * vignette.z * cvVisualTreatmentParams.x; out.a = scene.a
+// Samplers and uParams as cvt_f.cg.
+
+float4 main(
+    float2 vTex0 : TEXCOORD0,
+    uniform sampler2D uTex0,
+    uniform sampler2D uTex1,
+    uniform sampler2D uTex2,
+    uniform sampler2D uTex3,
+    uniform float4 uAlphaTest,
+    uniform float4 uParams) : COLOR
+{
+    const float N = 32.0, P = 34.0;
+    float4 scene = tex2D(uTex0, vTex0);
+    float3 s = saturate(scene.rgb + tex2D(uTex2, vTex0).rgb * uParams.y);
+    // x: across a slice, y: down, z: the slice (texel centres at 0.5; the first slice is the repeated one).
+    float3 t = s * float3(N / (P * P), N / P, N) + float3(1.0 / (P * P), 1.0 / P, 0.5);
+    float f = frac(t.z);
+    float2 uv = float2((t.z - f) * (1.0 / P) + t.x, t.y);
+    float3 a = tex2D(uTex3, uv).rgb;
+    float3 b = tex2D(uTex3, uv + float2(1.0 / P, 0.0)).rgb;
+    float vignette = tex2D(uTex1, vTex0).z * (uParams.w * uParams.x) + (1.0 - uParams.w) * uParams.x;
+    float4 o = float4(lerp(a, b, f) * vignette, scene.a);
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(o.a) < uAlphaTest.y)
+        discard;
+#endif
+    return o;
+}
