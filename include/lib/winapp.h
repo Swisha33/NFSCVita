@@ -226,7 +226,7 @@ public:
     void setLockFreeMethod(MethodPtr method) { m_lockFreeMethod = method; }
     // Direct3D methods (IDirect3D*, ID3DX*, d3d9 / d3dx9 imports) called through lockedCall go to the gate first
     // (display_thread.cpp overlap): true when it ran the method.
-    using CallGate = bool (*)(WinApplication* app, x86::CPU& cpu, MethodPtr method);
+    using CallGate = bool (*)(WinApplication* app, x86::CPU& cpu, MethodPtr method, x86::reg32 address);
     void setD3dGate(CallGate gate) { m_d3dGate = gate; }
     // For runtime code on the unlocked thread: takes the execution lock unless the thread holds it; true if taken,
     // then releaseContext gives it back.
@@ -273,7 +273,8 @@ private:
 private:
     // The unlocked threads' runtime targets and whether they run without the execution lock (lockFreeName); new
     // entries are added under a lock in winapp.cpp, read without one (an entry is complete before the count grows).
-    struct LockFreeEntry { x86::reg32 address; bool lockFree; bool d3d; };
+    // method: the import's method, kept for lock-free and Direct3D targets (imports, never replaced), else null.
+    struct LockFreeEntry { x86::reg32 address; bool lockFree; bool d3d; MethodPtr method; };
     LockFreeEntry                           m_lockFree[512];
     unsigned                                m_lockFreeCount = 0;
     uint16_t                                m_lockFreeCache[256] = {}; // direct-mapped index into m_lockFree

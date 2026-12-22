@@ -1111,7 +1111,11 @@ bool Device::init()
     }
 
     m_impl->running = true;
-    m_impl->thread = new Thread("render", &Impl::threadEntry, m_impl, Thread::PriorityHigh, 256 * 1024,
+    // render_priority (default 65): just below the overlapped display thread (64, same core: display_thread.cpp), which
+    // it preempted before, and still above the Direct3D queue thread (70, on core 1 without core 3) and every guest
+    // thread (72 and lower priorities, thread.cpp hostPriorityOf). Applications may use 64..191 (0x80028023 outside).
+    const int renderPriority = std::min(std::max(Config::getInt("render_priority", 65), 64), 191);
+    m_impl->thread = new Thread("render", &Impl::threadEntry, m_impl, renderPriority, 256 * 1024,
                                 cores::renderMask());
     m_impl->thread->start();
     logInfo("gxm device ready: %dx%d", DisplayWidth, DisplayHeight);

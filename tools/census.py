@@ -22,7 +22,7 @@ import argparse, bisect, collections, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from samples import symbols, short  # noqa: E402
 
-PARTS = ('flush1', 'flush2', 'game', 'thread')
+PARTS = ('tail', 'flush1', 'flush2', 'game', 'thread')
 
 
 def main():

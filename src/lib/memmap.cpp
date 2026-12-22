@@ -141,7 +141,9 @@ static x86::reg32 earlySetting(const char* key, x86::reg32 fallback)
 static x86::reg8* allocArena()
 {
     x86::reg32 memory = s_minMemory;
-    growMemoryBudget();
+    // debug_no_dmr=1 (test): the budget is not grown, as on a Vita without the DMR plugin.
+    if (!earlySetting("debug_no_dmr", 0))
+        growMemoryBudget();
     s_arenaShrink = std::min<x86::reg32>(earlySetting("arena_shrink_kb", 0), 64 * 1024) * 1024;
     memset(&s_freeAtStart, 0, sizeof(s_freeAtStart));
     s_freeAtStart.size = sizeof(s_freeAtStart);

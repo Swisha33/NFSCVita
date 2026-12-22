@@ -74,7 +74,9 @@ The event list (FeWorldMapQuickList) holds 87 races; `right` / `left` walk throu
 The list's position and its type filter are not fixed between runs (probe qrfilter, 2026-12-12: the list opened
 on the "Pursuit Knockout" filter), so index paths and R1 counts are unreliable. Pick the type with
 `bot_qr_filter=N` (test only) instead: the bot sets the filter before the list opens. N = -1 All Available Races,
-11 Drift (run driftwin2). Other numbers are not checked yet; in R1 order Sprint, Circuit, Checkpoint and Speedtrap
+11 Drift (run driftwin2). The other numbers follow the game's race type table 0x00a61180: 0 circuit, 1 p2p (sprint),
+2 drag, 3 knockout, 4 tollbooth, 5 speedtrap, 6 checkpoint, 7 cashgrab, 8 challenge, 12 canyon drift, 13 canyon,
+14 pursuit tag, 15 pursuit knockout. In R1 order Sprint, Circuit, Checkpoint and Speedtrap
 come before Drift, Canyon, Pursuit Tag and Pursuit Knockout after it (R1/L1 skip empty types).
 
 Drift race with the test-only win (bot_drift_win, see below):
@@ -117,6 +119,11 @@ back to FeChallengeSeries. Rows (bronze column; silver/gold unlock with the bron
 | `down down down cross` | Race Wars, Highway 142 33.4 km, Nissan 240 SX, solo |
 
 More `down` presses did not move past row 4 (probe chrows, 2026-12-12, profile 2).
+
+With the first profile the grid has 15 rows (2026-12-22): 1 Canyon Duel, 2 Canyon Race, 3 Checkpoint, 4 Canyon
+Checkpoint, 5 Canyon Drift, 6 Pursuit Evasion (a real pursuit, used by pur6), 7 Trade Paint (disable 5 police cars),
+8 Circuit, 9 Sprint, 10 Drift, 11 Speedtrap, 12 Race Wars, 13 Checkpoint (Highway 142), 14 Challenge (Pursuit Pinball),
+15 Race Wars (Highway 142).
 
 ### Career: resume and race the highlighted event
 
@@ -184,6 +191,11 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
   every race and the career stayed at 42 %. The career goes on with the map's stars (boss and territory events).
 - WorldMapMain: `cross` = the highlighted event (how the Kenji boss race was reached), `square` = legend,
   `triangle` = territory control, `start` = quick list, `l` / `r` = zoom.
+- The map cursor (user's finds, 2026-12-22): the first map after loading a career opens with it in the middle, on no
+  event, so `cross` does nothing and the bot stands there (fsoak 1730 s); after a race it is still on that race, also
+  when it was won, so `cross` repeats the same race (gsoak: one circuit race 4 times). Career runs therefore use the
+  list, one race further each time: `WorldMapMain=wait wait wait start wait wait,FeWorldMapQuickList=shot rightv shot
+  cross` (work/nfscvita_career2.cfg).
 - PC (same menus, for mapping them live): Enter accept, Esc back, Space quick list, 1 territory control, 2 legend (a held 2 minimized the window once).
   Synthetic key presses must be held ~0.25 s, a plain tap does not register on the title screen.
 

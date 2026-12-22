@@ -18,6 +18,11 @@
 // The parts of a rest access: the frame's first event flush (sim steps), its second event flush, the rest of the game
 // thread, other guest threads. Stack accesses of the game thread (its thread block's stack range) are left out: a
 // display thread would have a stack and thread block of its own.
+//
+// census_hud=1 (with census=1): D is the HUD's front-end layer (0x5915d0, called by 0x730cb0 inside the HUD effect
+// pass) and R the display call before it (3D view, post-processing; part "game"); nothing else is recorded. The R
+// map starts empty at each display call, the D map at each HUD call, so a HUD access finds this frame's view accesses
+// and a view access the last HUD's: the memory a HUD running beside the view would share with it, both orders.
 
 #include <census.h>
 #include <lib/memmap.h>
@@ -48,8 +53,15 @@ namespace nfsc
 
 void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_5612c0_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_5915d0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
-namespace display { bool call(win32::WinApplication* app, x86::CPU& cpu); }
+namespace display
+{
+bool call(win32::WinApplication* app, x86::CPU& cpu);
+bool hudProbeBegin(const x86::CPU& cpu, uint32_t& t0);
+void hudProbeEnd(uint32_t t0);
+bool hudBody(win32::WinApplication* app, x86::CPU& cpu);
+}
 // sound_update.cpp: the frame part the game thread is in (1 flush, 2 display) for its SND lock statistics.
 namespace sound
 {
@@ -74,8 +86,8 @@ volatile bool g_recording = false;
 namespace
 {
 
-enum Part : uint8_t { PartDisplay, PartFlush1, PartFlush2, PartGame, PartThread, PartCount };
-const char* const PartNames[PartCount] = { "display", "flush1", "flush2", "game", "thread" };
+enum Part : uint8_t { PartDisplay, PartFlush1, PartFlush2, PartGame, PartThread, PartTail, PartCount };
+const char* const PartNames[PartCount] = { "display", "flush1", "flush2", "game", "thread", "tail" };
 
 // Map bits per granule.
 const uint8_t BitRead = 1, BitWrite = 2;
@@ -138,6 +150,13 @@ uint32_t s_frame = 0, s_recordedFrames = 0;
 uint64_t s_accesses = 0;
 uint64_t s_lastReportUs = 0;
 int s_reportSeconds = 20;
+// census_hud=1: the game thread's depth in the HUD layer, and whether this display call's HUD has returned.
+// census_hud=2 (a HUD job on the Direct3D queue thread): D the HUD, R the game thread's code after it until the next
+// HUD (part "tail": the display call's rest; flush1 / flush2 / game: the next frame) without the next display call's
+// code before its HUD; the R map starts empty at each HUD's end, the D map at each HUD's start.
+int s_hudMode = 0;
+int t_hudDepth = 0;
+bool s_afterHud = false;
 
 inline x86::reg32 bitsAt(const uint8_t* map, x86::reg32 g)
 {
@@ -267,6 +286,7 @@ void init()
     if (cacheBits < 10 || cacheBits > 20)
         cacheBits = 17;
     s_reportSeconds = pf::Config::getInt("census_report_s", 20);
+    s_hudMode = pf::Config::getInt("census_hud", 0);
     s_granules = (win32::MemMap::arenaSize() + (1u << s_shift) - 1) >> s_shift;
     s_cacheMask = (1u << cacheBits) - 1;
     s_display = static_cast<uint8_t*>(allocBlock("census_d", s_granules / 4 + 1));
@@ -294,9 +314,33 @@ void init()
     const bool game = sceKernelGetThreadId() == s_gameThread;
     if (game && ((address >= s_stackLow && address < s_stackHigh) || address - s_threadBlock < win32::teb::Size))
         return;
+    bool display;
+    uint8_t part;
+    if (s_hudMode)
+    {
+        if (s_hudMode == 2)
+        {
+            // The HUD against the code after it: the display call's rest and the frame outside it.
+            if (!game || (t_displayDepth > 0 && t_hudDepth == 0 && !s_afterHud))
+                return;
+            display = t_hudDepth > 0;
+            part = display ? uint8_t(PartDisplay) : t_displayDepth > 0 ? uint8_t(PartTail) : s_gamePart;
+        }
+        else
+        {
+            // Only the display call up to its HUD's end: D the HUD, R the rest of it.
+            if (!game || t_displayDepth == 0 || s_afterHud)
+                return;
+            display = t_hudDepth > 0;
+            part = display ? uint8_t(PartDisplay) : uint8_t(PartGame);
+        }
+    }
+    else
+    {
+        display = game && t_displayDepth > 0;
+        part = display ? uint8_t(PartDisplay) : game ? s_gamePart : uint8_t(PartThread);
+    }
     ++s_accesses;
-    const bool display = game && t_displayDepth > 0;
-    const uint8_t part = display ? uint8_t(PartDisplay) : game ? s_gamePart : uint8_t(PartThread);
     const x86::reg32 mine = write ? BitWrite : BitRead;
     for (x86::reg32 g = first; g <= last; ++g)
     {
@@ -350,10 +394,42 @@ void displayStart(x86::CPU& cpu)
         return;
     }
     if (s_recordedFrames == 0)
-        pf::logInfo("census: game thread block 0x%08x, stack 0x%08x..0x%08x (esp 0x%08x) left out", unsigned(cpu.efs),
-                    unsigned(s_stackLow), unsigned(s_stackHigh), unsigned(cpu.esp));
-    memset(s_display, 0, s_granules / 4 + 1);
+        pf::logInfo("census: game thread block 0x%08x, stack 0x%08x..0x%08x (esp 0x%08x) left out%s", unsigned(cpu.efs),
+                    unsigned(s_stackLow), unsigned(s_stackHigh), unsigned(cpu.esp),
+                    s_hudMode == 2 ? "; HUD mode 2: D = the HUD layer 0x5915d0, R = the code after it until the next HUD"
+                    : s_hudMode ? "; HUD mode: D = the HUD layer 0x5915d0, R = the display call before it" : "");
+    if (s_hudMode == 2)
+    {
+        // The maps run from HUD to HUD (hudStart, hudEnd).
+        s_afterHud = false;
+    }
+    else if (s_hudMode)
+    {
+        // The view starts this frame's R map; the D map keeps the last HUD's accesses until this frame's HUD.
+        memset(s_rest, 0, s_granules / 4 + 1);
+        s_afterHud = false;
+    }
+    else
+        memset(s_display, 0, s_granules / 4 + 1);
     ++s_recordedFrames;
+}
+
+// Game thread, the HUD layer's start and end (census_hud).
+void hudStart()
+{
+    if (!s_enabled || !s_hudMode || sceKernelGetThreadId() != s_gameThread || t_displayDepth == 0 || t_hudDepth > 0)
+        return;
+    if (g_recording)
+        memset(s_display, 0, s_granules / 4 + 1);
+}
+
+void hudEnd()
+{
+    if (!s_enabled || !s_hudMode || sceKernelGetThreadId() != s_gameThread || t_displayDepth == 0 || t_hudDepth > 0)
+        return;
+    s_afterHud = true;
+    if (s_hudMode == 2 && g_recording)
+        memset(s_rest, 0, s_granules / 4 + 1);
 }
 
 // Game thread, display call end: the R map starts empty, the D map stays for the rest of the next frame.
@@ -363,7 +439,7 @@ void displayEnd()
         return;
     s_flushInFrame = 0;
     s_gamePart = PartGame;
-    if (g_recording)
+    if (g_recording && !s_hudMode)
         memset(s_rest, 0, s_granules / 4 + 1);
     const uint64_t now = pf::ticksUs();
     if (s_reportSeconds > 0 && s_recordedFrames && now - s_lastReportUs > uint64_t(s_reportSeconds) * 1000000)
@@ -424,6 +500,26 @@ void sub_699230(win32::WinApplication* app, x86::CPU& cpu)
     const uint32_t t0 = frameparts::begin(cpu);
     sub_699230_timed(app, cpu);
     frameparts::end(cpu, 0x699230, t0);
+}
+
+// The HUD's front-end layer (thiscall, no arguments; 0x730cb0 calls it inside the HUD effect pass): census_hud's D
+// side.
+void sub_5915d0(win32::WinApplication* app, x86::CPU& cpu)
+{
+#ifdef NFSC_CENSUS
+    census::hudStart();
+    ++census::t_hudDepth;
+    sub_5915d0_guest(app, cpu);
+    --census::t_hudDepth;
+    census::hudEnd();
+#else
+    uint32_t t0 = 0;
+    const bool probe = display::hudProbeBegin(cpu, t0);
+    if (!display::hudBody(app, cpu))
+        sub_5915d0_guest(app, cpu);
+    if (probe)
+        display::hudProbeEnd(t0);
+#endif
 }
 
 // The event flush (cdecl: one argument): the frame's sim steps, then the events they posted.

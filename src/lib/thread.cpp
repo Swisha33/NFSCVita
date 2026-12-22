@@ -403,7 +403,7 @@ Level levelOf(int windowsPriority)
 }
 
 // THREAD_PRIORITY_* to host priorities around pf::Thread::PriorityNormal (lower is more urgent). The audio output
-// and GXM render threads (PriorityHigh) stay above every guest thread.
+// thread (PriorityHigh) and the GXM render thread (65, render_priority) stay above every guest thread (72 and lower).
 int hostPriorityOf(int windowsPriority)
 {
     if (windowsPriority >= 15)

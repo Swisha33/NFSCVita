@@ -15,7 +15,8 @@ import json
 import struct
 
 KINDS = {1: 'part', 2: 'lock wait', 3: 'display call', 4: 'display barrier', 5: 'critsec wait', 6: 'critsec hold',
-         7: 'render', 8: 'display queue', 9: 'gpu', 10: 'flip', 11: 'slot wait', 12: 'present', 13: 'sound tick', 14: 'sleep', 15: 'movie'}
+         7: 'render', 8: 'display queue', 9: 'gpu', 10: 'flip', 11: 'slot wait', 12: 'present', 13: 'sound tick', 14: 'sleep', 15: 'movie',
+         16: 'queue run', 17: 'flush job', 18: 'drain wait', 19: 'HUD runner'}
 BLOCKS = {0: 'other', 1: 'sleep', 2: 'wait object', 3: 'critsec', 4: 'file', 5: 'swap', 6: 'preempt'}
 PARTS = {0x5612c0: 'sim flush', 0x5bb510: 'FEManager::Update', 0x521fe0: 'EAXSound::Update', 0x6b68d0: 'streaming',
          0x699230: 'display call', 0x726310: 'frame end', 0x696b60: 'input', 0x837210: '837210', 0x7dcd20: '7dcd20',
@@ -55,6 +56,60 @@ def span_name(kind, arg):
     if kind in (5, 6):
         return '%s %s' % (k, SECTIONS.get(arg, '%08x' % arg))
     return k
+
+
+def overlap(spans, a0, a1):
+    return sum(max(0, min(e, a1) - max(s, a0)) for s, e in spans)
+
+
+def anatomy(recs, rel, threads):
+    """Each display call: its first drain wait (BeginScene's: the queue thread finishing the previous frame), what
+    the queue thread did meanwhile, the HUD runner beside it, and where the queue thread was at the call's end."""
+    calls = sorted((rel(r[0]), rel(r[0]) + r[1], r[4]) for r in recs if r[3] == 3)
+    if not calls:
+        return
+    disp = collections.Counter(c[2] for c in calls).most_common(1)[0][0]
+    by = collections.defaultdict(list)
+    for start, length, arg, kind, thread in recs:
+        by[(kind, thread)].append((rel(start), rel(start) + length))
+    qthreads = collections.Counter(r[4] for r in recs if r[3] == 16)
+    if not qthreads:
+        print('\n(no queue spans)')
+        return
+    q = qthreads.most_common(1)[0][0]
+    runs = sorted(by[(16, q)])
+    jobs = sorted(by[(17, q)])
+    ddrains = sorted(by[(18, disp)])
+    hud = sorted(x for k, v in by.items() if k[0] == 19 for x in v)
+    rows = []
+    for i, (ds, de, _) in enumerate(calls):
+        dr = [x for x in ddrains if ds <= x[0] < de]
+        first = dr[0] if dr and dr[0][0] - ds < 3000 else None
+        fw = (first[1] - first[0]) if first else 0
+        fjobs = overlap(jobs, *first) if first else 0
+        fruns = overlap(runs, *first) if first else 0
+        h = [x for x in hud if x[1] > ds and x[0] < de]
+        hs = (h[0][0] - ds) if h else None
+        hl = (h[0][1] - h[0][0]) if h else 0
+        # The queue thread's last busy moment of this call's work: the last run ending before the next call starts.
+        nxt = calls[i + 1][0] if i + 1 < len(calls) else de
+        tail = [x for x in runs if x[0] < nxt]
+        qend = max((min(x[1], nxt) for x in tail), default=de)
+        rows.append((de - ds, fw, fjobs, fruns, sum(e - s for s, e in dr), hs, hl, qend - de,
+                     overlap(jobs, ds, de), overlap(runs, ds, de) , nxt - de))
+    n = len(rows)
+    def m(k):
+        return sum(r[k] for r in rows) / n / 1000.0
+    hudrows = [r for r in rows if r[5] is not None]
+    print('\nDisplay calls (%d, display thread %s), ms each:' % (n, threads.get(disp, ('', '?'))[1]))
+    print('  call %.2f | its first drain (BeginScene) %.2f, the queue meanwhile in flush jobs %.2f, in runs %.2f | '
+          'all drains in the call %.2f' % (m(0), m(1), m(2), m(3), m(4)))
+    print('  queue thread inside the call: flush jobs %.2f, runs %.2f (jobs included) | its last run ends %.2f after '
+          'the call (next call %.2f after)' % (m(8), m(9), m(7), m(10)))
+    if hudrows:
+        print('  HUD runner in %d calls: starts %.2f after the call start, runs %.2f' % (
+            len(hudrows), sum(r[5] for r in hudrows) / len(hudrows) / 1000.0,
+            sum(r[6] for r in hudrows) / len(hudrows) / 1000.0))
 
 
 def main():
@@ -169,6 +224,7 @@ def main():
         if us / 1000.0 / n < 0.05:
             continue
         print('%8.2f %8.2f %8.2f  %s' % (pf('all'), pf('fast'), pf('slow'), label))
+    anatomy(recs, rel, threads)
     print('\nOther threads, busy ms per frame (spans clipped to the frame; nested spans count twice):')
     for (thread, name), us in sorted(oth.items(), key=lambda x: -x[1]):
         if us / 1000.0 / n < 0.1:

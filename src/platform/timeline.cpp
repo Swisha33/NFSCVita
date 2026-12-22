@@ -70,11 +70,15 @@ uint16_t threadIndex()
     return MaxThreads - 1;
 }
 
+// Opened at boot: in a race the game keeps so many files open that a late open can fail (0x80010018).
+SceUID s_fd = -1;
+
 void write()
 {
     s_written = true;
     const uint32_t count = s_next.load() < s_capacity ? s_next.load() : s_capacity;
-    const SceUID fd = sceIoOpen(Path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    const SceUID fd = s_fd >= 0 ? s_fd : sceIoOpen(Path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    s_fd = -1;
     if (fd < 0)
     {
         logInfo("timeline: cannot write %s (0x%08x)", Path, unsigned(fd));
@@ -120,6 +124,7 @@ void configure()
         return;
     }
     s_capacity = uint32_t(events);
+    s_fd = sceIoOpen(Path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     logInfo("timeline: on, %d spans (%u KB), %u s once started", events,
             unsigned(size_t(events) * sizeof(Record) / 1024), unsigned(s_seconds));
 }

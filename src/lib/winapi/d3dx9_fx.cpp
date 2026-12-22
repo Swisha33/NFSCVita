@@ -2468,6 +2468,32 @@ void callDirect(WinApplication* app, x86::CPU& cpu)
     cpu.esp += 4 + 4 * e.args;
 }
 
+// The side producer's queued techniques (HUD ahead, bridge::sideBegin): the effects' m_queuedTechnique is the main
+// producer's, which records at the same time. A Begin of a technique the side did not set reads the effect's and
+// notes it (assumed): the splice counts those the main producer changed since.
+struct SideTechnique
+{
+    FxEffect* fx;
+    uint32_t technique;     // set by the side's SetTechnique
+    uint32_t assumed;       // read from the effect by a Begin before that
+    bool set, read;
+};
+const uint32_t SideTechniqueSlots = 16;
+SideTechnique s_sideTechniques[SideTechniqueSlots];
+uint32_t s_sideTechniqueCount = 0;
+
+SideTechnique* sideTechnique(FxEffect* fx)
+{
+    for (uint32_t i = 0; i < s_sideTechniqueCount; ++i)
+        if (s_sideTechniques[i].fx == fx)
+            return &s_sideTechniques[i];
+    if (s_sideTechniqueCount == SideTechniqueSlots)
+        return nullptr;
+    SideTechnique& t = s_sideTechniques[s_sideTechniqueCount++];
+    t = SideTechnique{ fx, 0, 0, false, false };
+    return &t;
+}
+
 // Queues entry I when the calls of cpu wait on the queue and the call can; false: it runs at once.
 template< uint32_t I >
 bool deferCall(x86::CPU& cpu)
@@ -2493,7 +2519,20 @@ bool deferCall(x86::CPU& cpu)
     {
     case DeferBegin:
     {
-        const uint32_t t = fx->m_queuedTechnique;
+        uint32_t t = fx->m_queuedTechnique;
+        if (__builtin_expect(bridge::onSideProducer(), 0))
+        {
+            SideTechnique* side = sideTechnique(fx);
+            if (!side)
+                return false;   // the side stops: runs as the main producer
+            if (side->set)
+                t = side->technique;
+            else if (!side->read)
+            {
+                side->read = true;
+                side->assumed = t;
+            }
+        }
         const uint32_t passes = t < fx->m_techniques.size() ? uint32_t(fx->m_techniques[t].passes.size()) : 0;
         if (args[0])
             st(args[0], passes);
@@ -2509,11 +2548,21 @@ bool deferCall(x86::CPU& cpu)
         const int t = fx->technique(args[0]);
         if (t < 0)
             return false;
-        fx->m_queuedTechnique = uint32_t(t);
+        uint32_t queued = uint32_t(t);
         static pf::LazyInt ucap_setting;
         const int ucap = ucap_setting.get("ucap_technique", 2);
         if (fx->family() == FamilyUcap && ucap >= 0 && uint32_t(ucap) < fx->m_techniques.size())
-            fx->m_queuedTechnique = uint32_t(ucap);
+            queued = uint32_t(ucap);
+        if (__builtin_expect(bridge::onSideProducer(), 0))
+        {
+            SideTechnique* side = sideTechnique(fx);
+            if (!side)
+                return false;
+            side->technique = queued;
+            side->set = true;
+        }
+        else
+            fx->m_queuedTechnique = queued;
         break;
     }
     default:
@@ -2624,6 +2673,49 @@ HRESULT createFxEffect(WinApplication* app, x86::CPU& cpu, reg32 device, reg32 r
     fx->describe();
     *effect = publish(app, fx);
     return D3D_OK;
+}
+
+namespace bridge
+{
+
+uint32_t sideTechniquesDiffer()
+{
+    uint32_t differs = 0;
+    for (uint32_t i = 0; i < s_sideTechniqueCount; ++i)
+        if (s_sideTechniques[i].read && s_sideTechniques[i].fx->m_queuedTechnique != s_sideTechniques[i].assumed)
+            ++differs;
+    return differs;
+}
+
+uint32_t sideTechniquesSplice()
+{
+    uint32_t differs = 0;
+    for (uint32_t i = 0; i < s_sideTechniqueCount; ++i)
+    {
+        SideTechnique& t = s_sideTechniques[i];
+        if (t.read && t.fx->m_queuedTechnique != t.assumed)
+        {
+            ++differs;
+            static int s_logged = 0;
+            if (s_logged < 8)
+            {
+                ++s_logged;
+                pf::logInfo("d3d_defer: a side Begin assumed technique %u of effect %p, the ring has %u queued",
+                            unsigned(t.assumed), static_cast<void*>(t.fx), unsigned(t.fx->m_queuedTechnique));
+            }
+        }
+        if (t.set)
+            t.fx->m_queuedTechnique = t.technique;
+    }
+    s_sideTechniqueCount = 0;
+    return differs;
+}
+
+void sideTechniquesReset()
+{
+    s_sideTechniqueCount = 0;
+}
+
 }
 
 }}

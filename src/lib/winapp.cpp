@@ -1,5 +1,6 @@
 #include <lib/winapp.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/threadmgr/eventflag.h>
 #include <algorithm>
@@ -304,9 +305,31 @@ static int watchdogRun(void* argument)
             unsigned reopens = 0;
             unsigned long long reopenUs = 0;
             File::reopenStats(reopens, reopenUs);
+            // Battery too: unattended tests run for hours, and twice the Vita went off with an empty battery. A change
+            // of the charger state and the low marks get a line of their own ("power:").
+            const int battery = scePowerGetBatteryLifePercent(), temp = scePowerGetBatteryTemp();
+            const int power = scePowerIsBatteryCharging() ? 2 : scePowerIsPowerOnline() ? 1 : 0;
+            static const char* const powerNames[] = { "on battery", "on the charger", "charging" };
+            static int s_lastPower = -1, s_lowMark = 100;
+            if (power != s_lastPower)
+            {
+                if (s_lastPower >= 0)
+                    pf::logInfo("power: %s -> %s at battery %d %%", powerNames[s_lastPower], powerNames[power], battery);
+                s_lastPower = power;
+            }
+            for (const int mark : { 15, 10, 5 })
+                if (battery >= 0 && battery <= mark && s_lowMark > mark)
+                {
+                    s_lowMark = mark;
+                    pf::logInfo("power: battery low, %d %% (%s)", battery, powerNames[power]);
+                }
+            if (battery > 20)
+                s_lowMark = 100;
             pf::logInfo("stall: watchdog alive, last frame %u ms ago, %d guest files open (%d parked, %u reopened in "
-                        "%llu ms), host heap %u KB in use", unsigned(idle / 1000), File::openCount(),
-                        File::parkedCount(), reopens, reopenUs / 1000, unsigned(host.uordblks / 1024));
+                        "%llu ms), host heap %u KB in use, battery %d %% (%s, %d.%d C)", unsigned(idle / 1000),
+                        File::openCount(), File::parkedCount(), reopens, reopenUs / 1000,
+                        unsigned(host.uordblks / 1024), battery, powerNames[power],
+                        temp / 100, (temp >= 0 ? temp : -temp) / 10 % 10);
         }
         if (tick % 15 == 0 && !s_hostReports.empty())
             logHostReports();
@@ -668,9 +691,6 @@ void WinApplication::registerMethod(x86::reg32 pointer, Method method)
         growMethodTable();
     insertMethod(pointer, method.method);
 }
-
-// The Direct3D import lockedCall passes to the gate (display_thread.cpp logs the game thread's barrier calls).
-x86::reg32 g_d3dGateAddress = 0;
 
 MethodPtr WinApplication::replaceMethod(x86::reg32 pointer, MethodPtr method)
 {
@@ -1042,8 +1062,10 @@ WinApplication::LockFreeEntry WinApplication::classifyTarget(x86::reg32 address)
     if (i < count)
         return m_lockFree[i];
     const char* name = getMethodName(address);
-    const LockFreeEntry entry = {address, pf::Config::getBool("audio_lock_free", true) && lockFreeName(name),
-                                 d3dName(name)};
+    LockFreeEntry entry = {address, pf::Config::getBool("audio_lock_free", true) && lockFreeName(name),
+                           d3dName(name), nullptr};
+    if (entry.lockFree || entry.d3d)
+        entry.method = findMethod(address);
     pf::LwLockGuard guard(s_unlockedTables);
     count = __atomic_load_n(&m_lockFreeCount, __ATOMIC_ACQUIRE);
     i = 0;
@@ -1063,11 +1085,14 @@ WinApplication::LockFreeEntry WinApplication::classifyTarget(x86::reg32 address)
 void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
 {
     const bool holds = holdsContext(cpu);
+    // Profile dprof2 (2026-12-21): ~1.3 ms of each 20 ms display call was this function's own time (~10k Direct3D
+    // and import calls): the method is now looked up once (lock-free and Direct3D targets keep it in their entry).
+    MethodPtr method = nullptr;
     if (!holds && m_lockFreeMethod)
     {
         const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
-        const MethodPtr method = entry[0].address == address ? entry[0].method
-                               : entry[1].address == address ? entry[1].method : findMethod(address);
+        method = entry[0].address == address ? entry[0].method
+               : entry[1].address == address ? entry[1].method : findMethod(address);
         if (method == m_lockFreeMethod)
         {
             method(this, cpu);
@@ -1075,19 +1100,16 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
         }
     }
     const LockFreeEntry target = classifyTarget(address);
-    if ((target.d3d && m_d3dGate) || (!holds && target.lockFree))
+    if (target.method && ((target.d3d && m_d3dGate) || (!holds && target.lockFree)))
     {
-        const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
-        const MethodPtr method = entry[0].address == address ? entry[0].method
-                               : entry[1].address == address ? entry[1].method : findMethod(address);
-        g_d3dGateAddress = address;
-        if (target.d3d && m_d3dGate && m_d3dGate(this, cpu, method))
+        if (target.d3d && m_d3dGate && m_d3dGate(this, cpu, target.method, address))
             return;
         if (!holds && target.lockFree)
         {
-            method(this, cpu);
+            target.method(this, cpu);
             return;
         }
+        method = target.method;
     }
     const bool take = static_cast<Mutex*>(getMemory<Mutex*>(cpu.efs + ThreadLockOffset)) == nullptr;
     const bool timed = take && pf::perf::timed();
@@ -1111,9 +1133,12 @@ void WinApplication::lockedCall(x86::reg32 address, x86::CPU& cpu)
         }
     }
     allowPreemption(cpu);
-    const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
-    const MethodPtr method = entry[0].address == address ? entry[0].method
-                           : entry[1].address == address ? entry[1].method : findMethod(address);
+    if (!method)
+    {
+        const MethodSlot* entry = &m_methodSlots[methodSlot(address)];
+        method = entry[0].address == address ? entry[0].method
+               : entry[1].address == address ? entry[1].method : findMethod(address);
+    }
     method(this, cpu);
     if (take)
     {

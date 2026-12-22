@@ -27,6 +27,10 @@ enum Kind : uint16_t
     KindSoundUpdate,        // audio side: one mixing tick of EA's audio thread
     KindSleep,              // Sleep, arg = requested ms (low 16 bits), caller's return address low 16 bits (high)
     KindMovie,              // a movie from its first frame to its end, arg = frames decoded
+    KindQueueRun,           // Direct3D queue thread: running published records (flush jobs inside), arg = words
+    KindQueueJob,           // Direct3D queue thread: one flush job (flush_offload.cpp), arg = its records
+    KindDrain,              // a producer waiting for the queue thread to run its records (waitRead)
+    KindHudRun,             // game thread: the HUD runner (display_thread.cpp hud_ahead)
     KindCount
 };
 

@@ -353,9 +353,10 @@ extern bool g_deferPending;
 void drainSlow(reg32 site);
 // Waits until every queued call has run (runs them with DeferInline); site: the guest method address the wait is
 // counted for (0: a native caller). Callers hold the execution lock, or no guest code runs any more.
+extern bool g_sideWindow;
 inline void drain(reg32 site = 0)
 {
-    if (__builtin_expect(g_deferPending, 0))
+    if (__builtin_expect(g_deferPending | g_sideWindow, 0))
         drainSlow(site);
 }
 // Hook run before every Direct3D and effect method a guest calls (flush offload: the game thread waits there for a
@@ -405,6 +406,37 @@ bool deferringFrame(const x86::CPU& cpu);
 bool queueUpload(const x86::CPU& cpu, reg32 buffer, uint32_t offset, uint32_t size, uint32_t flags, const void* bytes);
 // After a method that did not go through the queue: notes the bindings it left.
 void afterDirect();
+// Side producer (HUD ahead, src/nfsc/display_thread.cpp). sideBegin: the calling thread's queued calls go to a buffer
+// of their own from now on, the other threads' to the ring (false: not possible now). Bindings as the main producer
+// has them now (copyBindings) or as HUD's prelude leaves them. A call the side cannot queue (any drain, a full side
+// buffer, Present, EndScene) calls stop on that thread first: stop returns once the main producer's thread spliced
+// the side records (sideSplice), and the calling thread goes on as the main producer while that thread waits.
+// sideEnd (the side's thread): its calls go to the ring again. sideSplice (the main producer's thread, after the
+// side's last call): appends the side's records to the ring in their order and adopts the bindings they changed.
+bool sideBegin(void (*stop)(), bool copyBindings);
+void sideEnd();
+uint32_t sideSplice();
+void sideDiscard();
+// The side's thread, when its records will never be spliced (the main producer's thread is done): from now on its
+// records are dropped and its drains drain the ring (no stop).
+void sideSink();
+// The calling thread records into the side producer now.
+bool onSideProducer();
+// The last splice's Begins whose assumed technique the ring no longer had (sideTechniquesSplice).
+uint32_t sideLastTechniqueDiffers();
+// The splice's check of the side's effect Begins (d3dx9_fx.cpp): the side keeps its queued techniques apart from the
+// effects' (SetTechnique / Begin, deferCall). Splice: Begins of techniques the side did not set that the effect no
+// longer has queued (their pass counts can differ) are returned; the side's techniques become the effects' queued
+// ones. Reset: forgets them (sideBegin, sideDiscard).
+uint32_t sideTechniquesSplice();
+// The Begins of the finished side window whose assumed technique the ring no longer has (checked before a splice).
+uint32_t sideTechniquesDiffer();
+void sideTechniquesReset();
+// Since the last call: splices, stops, words spliced, splices whose start bindings differed from the ring's.
+void sideStats(uint32_t& splices, uint32_t& stops, uint32_t& words, uint32_t& bindingDiffers);
+// hud_probe (display_thread.cpp): words written to the queue so far, and drainSlow calls so far.
+uint32_t deferHead();
+uint32_t drainCalls();
 
 enum { DeferOpCount = 40, DeferSiteCount = 8 };
 

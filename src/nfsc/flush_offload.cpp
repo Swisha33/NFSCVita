@@ -24,8 +24,11 @@
 #include <platform/log.h>
 #include <platform/sync.h>
 #include <platform/time.h>
+#include <platform/timeline.h>
 #include <recomp.h>
 #include <x86.h>
+
+#include <psp2/kernel/threadmgr.h>
 
 #include "nfsc_reloc.h"
 
@@ -69,6 +72,10 @@ bool s_on = false;
 // Texture lookup 0x55cfd0 (hash cache 0xa8f208, most-recently-used pack list 0xa90084): one thread at a time while
 // flush jobs run beside the game thread.
 pf::LwMutex* s_lookupLock = nullptr;
+// HUD ahead: the thread inside a lookup (tracked while s_lookupTrack), its depth (the owner's).
+bool s_lookupTrack = false;
+std::atomic<int> s_lookupOwner{0};
+int s_lookupDepth = 0;
 
 // Setting d3d_defer (default off): the game thread's Direct3D and effect calls wait on the queue thread
 // (d3d9_native.cpp deferral, UG1VITA's flush_async) from the first flush on; Present runs at once.
@@ -281,7 +288,11 @@ void sub_55cfd0(win32::WinApplication* app, x86::CPU& cpu)
     if (!s_lookupLock)
         return sub_55cfd0_guest(app, cpu);
     s_lookupLock->lock();
+    if (__builtin_expect(s_lookupTrack, 0) && s_lookupDepth++ == 0)
+        s_lookupOwner.store(sceKernelGetThreadId(), std::memory_order_relaxed);
     sub_55cfd0_guest(app, cpu);
+    if (__builtin_expect(s_lookupTrack, 0) && s_lookupDepth > 0 && --s_lookupDepth == 0)
+        s_lookupOwner.store(0, std::memory_order_relaxed);
     s_lookupLock->unlock();
 }
 
@@ -492,6 +503,9 @@ const reg32 ViewBlocks = 0x00b47a90, ViewBlockSize = 0x1e0, ViewBlockCount = (0x
 // Caches both the job and the game thread use: forgotten on the game thread's side when a job is queued.
 const reg32 ForgetOnSubmit[] = { 0x00ab0b88, 0x00ab0b8c, 0x00a651a4, 0x00b1f2e4, 0x00b1f2e8 };
 const uint32_t TableGroup = 3;
+// Relocation groups from 5 on are the HUD runner's (display_thread.cpp): jobs use those ranges live (offset 0).
+const uint32_t JobGroups = 5;
+static_assert(reloc::GroupCount >= JobGroups, "the flush's relocation groups");
 const uint32_t MaxContexts = 4;
 
 // Setting flush_check=on (diagnostics): the 64 bytes behind each record's pointer fields are hashed when the job is
@@ -599,7 +613,7 @@ void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
     Context& c = a.contexts[index];
     x86::CPU& cpu = a.cpu;
     for (uint32_t g = 0; g < reloc::GroupCount; ++g)
-        cpu.reloc[g] = c.groupAt[g] - c.groupLo[g];
+        cpu.reloc[g] = g < JobGroups ? c.groupAt[g] - c.groupLo[g] : 0;
     cpu.fpu.init();
     cpu.fpu.control.word = uint16_t(c.fpuControl);
     cpu.terminate = false;
@@ -649,7 +663,10 @@ void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
         pf::logError("flush_offload: a flush job ended with terminate");
     c.frees = true;
     c.running.store(0, std::memory_order_release);
-    a.runUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
+    const uint32_t t1 = pf::ticksUsLow();
+    a.runUs.fetch_add(t1 - t0, std::memory_order_relaxed);
+    if (__builtin_expect(pf::timeline::recording(), 0))
+        pf::timeline::span(pf::timeline::KindQueueJob, t0, t1, index);
     queueCpu.eax = 0;
 }
 
@@ -677,7 +694,8 @@ void startAsync(win32::WinApplication& app)
     for (uint32_t g = 0; g < reloc::GroupCount; ++g)
     {
         at[g] = bytes;
-        bytes += (hi[g] - lo[g] + 15) & ~15u;
+        if (g < JobGroups)
+            bytes += (hi[g] - lo[g] + 15) & ~15u;
     }
     const uint32_t listAt = bytes, poolAt = listAt + RecordCapacity * 8;
     const uint32_t viewsAt = (poolAt + PoolHeaderBytes + 15) & ~15u;
@@ -712,7 +730,8 @@ void startAsync(win32::WinApplication& app)
     app.getMemory<reg32>(fs + win32::teb::ThreadId) = win32::Thread::currentThreadId();
     app.getMemory<win32::Mutex*>(fs + win32::teb::HostLock) = nullptr;
     app.getMemory<win32::ThreadControl*>(fs + win32::teb::HostControl) = win32::scheduler::currentControl();
-    s_lookupLock = new pf::LwMutex("nfsc_texlookup", true);
+    if (!s_lookupLock)
+        s_lookupLock = new pf::LwMutex("nfsc_texlookup", true);
     s_async = a;
     pf::logInfo("flush_offload: asynchronous flush jobs on the Direct3D queue, %u contexts of %u KB, %u relocated "
                 "ranges in %u groups", unsigned(a->count), unsigned(bytes / 1024), unsigned(reloc::RangeCount),
@@ -737,7 +756,7 @@ void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
             linkFrees(a.contexts[i]);
     // The copies: the relocated ranges, the records, the list and the pool.
     for (const reloc::Range& r : reloc::Ranges)
-        if (r.group != TableGroup)
+        if (r.group != TableGroup && r.group < JobGroups)
             memcpy(&app->getMemory<x86::reg8>(c.groupAt[r.group] + (r.lo - c.groupLo[r.group])),
                    &app->getMemory<x86::reg8>(r.lo), r.hi - r.lo);
     const auto copyOf = [&](reg32 address) -> reg32& {
@@ -1003,6 +1022,25 @@ void flushOffloadPresent(win32::WinApplication* app)
         f.frames = f.frameUs = f.beforeUs = f.flushUs = f.afterUs = f.callSum = f.freeSum = 0;
         f.sinceUs = now;
     }
+}
+
+namespace flushoffload
+{
+
+// HUD ahead (display_thread.cpp): the texture lookup takes its lock without flush jobs too (the game thread draws
+// the HUD beside the display thread), and notes the thread inside it.
+void ensureLookupLock()
+{
+    if (!s_lookupLock)
+        s_lookupLock = new pf::LwMutex("nfsc_texlookup", true);
+    s_lookupTrack = true;
+}
+
+bool lookupHeldHere()
+{
+    return s_lookupOwner.load(std::memory_order_relaxed) == sceKernelGetThreadId();
+}
+
 }
 
 void installFlushOffload(win32::WinApplication& app)

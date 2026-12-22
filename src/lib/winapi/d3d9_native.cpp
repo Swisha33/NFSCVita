@@ -9,7 +9,9 @@
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
+#include <platform/timeline.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 
 #include <atomic>
 #include <cstdio>
@@ -20,6 +22,7 @@ namespace win32 { namespace d3d9 { namespace bridge
 {
 
 bool g_deferPending = false;
+bool g_sideWindow = false;
 reg32 g_deferOwnerFs = 0;
 reg32 g_deferAliasFs[2] = {0, 0};
 int g_deferAliasThread[2] = {0, 0};
@@ -333,23 +336,21 @@ const char* opName(uint32_t op)
     }
 }
 
-struct Deferral
+// What the thread that writes records knows: where they go and the state they leave. The main producer (Deferral)
+// writes the ring; the side producer (HUD ahead, sideBegin) a linear buffer of its own whose records the main
+// producer splices into the ring later (sideSplice).
+struct Producer
 {
-    DeferMode mode = DeferOff;
-    int core = 1;
-    int priority = pf::Thread::PriorityHigh + 6;
     uint32_t* ring = nullptr;
-
-    // Callers holding the execution lock.
-    WinApplication* app = nullptr;
-    bool owned = false;                 // the calls of the guest thread with this fs base are queued
-    reg32 ownerFs = 0;
-    bool inWindow = false;
-    reg32 deviceGuest = 0;
-    Device* device = nullptr;
+    uint32_t head = 0;                  // words written
+    uint32_t roomEnd = QueueWords;      // the head may advance to here without overwriting unrun records
+    uint32_t unpublishedDraws = 0;
+    uint32_t* last = nullptr;           // the payload, its words and the operation of the last record put
+    uint32_t lastWords = 0;
+    uint32_t lastOp = 0;
+    bool inWindow = false;              // a deferral window is open (deferBegin; never on the side)
     // The device's frame, stream, indices and declaration as the queued calls leave them, for the results of draws.
     bool frameOpen = false;
-    int ownerThread = 0;                // the owner's thread id (refreshBindings)
     bool streamBound = false, indicesBound = false, declarationBound = false;
     UINT streamStride = 0;
     DWORD fvf = 0;
@@ -358,17 +359,35 @@ struct Deferral
     reg32 typesEffect = 0;
     uint32_t typesGeneration = 0;
     const uint8_t* types = nullptr;
+    uint32_t fpscr = 0;
+    bool fpscrSent = false;
+    uint32_t* records = nullptr;        // records per operation (the main producer's statistics; the side: scratch)
+    bool* pending = nullptr;            // set by put (the main producer: g_deferPending; the side: scratch)
+    bool side = false;
+    uint8_t changed = 0;                // the side: bindings its calls changed (BindStream, BindIndices, BindDeclaration)
+};
+
+enum : uint8_t { BindStream = 1, BindIndices = 2, BindDeclaration = 4 };
+
+struct Deferral : Producer
+{
+    DeferMode mode = DeferOff;
+    int core = 1;
+    int priority = pf::Thread::PriorityHigh + 6;
+
+    // Callers holding the execution lock.
+    WinApplication* app = nullptr;
+    bool owned = false;                 // the calls of the guest thread with this fs base are queued
+    reg32 ownerFs = 0;
+    reg32 deviceGuest = 0;
+    Device* device = nullptr;
+    int ownerThread = 0;                // the owner's thread id (refreshBindings)
     // Drains that waited, by guest method address (0: native callers; the last slot: the others).
     struct Site { reg32 address; uint32_t count; uint32_t us; };
     Site sites[DeferSiteCount] = {};
     bool frameScope = true;             // calls stay queued between windows
-    uint32_t head = 0;                  // words written
     uint32_t statsHead = 0;             // head at the last statistics
-    uint32_t unpublishedDraws = 0;
-    uint32_t roomEnd = QueueWords;      // the head may advance to here without overwriting unrun records
     uint32_t drained = 0;               // head at the last completed drain
-    uint32_t fpscr = 0;
-    bool fpscrSent = false;
     uint32_t boundOnly = 0;             // objects only bindings hold (countBoundOnly)
     bool ignoreBoundOnly = false;       // setting defer_bound_only: binding calls queued regardless
     std::vector<Object*> deletes;       // filled by the queue run, emptied by drains
@@ -391,10 +410,6 @@ struct Deferral
     uintptr_t stackLo = 0;
     bool presentAtOnce = false;         // Present runs on the game thread (its hook does game work)
 
-    uint32_t* last = nullptr;           // the payload, its words and the operation of the last record put
-    uint32_t lastWords = 0;
-    uint32_t lastOp = 0;
-
     // Statistics.
     DeferStats stats = {};
     std::atomic<uint32_t> runUs{0}, mismatches{0}, passes{0};
@@ -406,6 +421,56 @@ struct Deferral
 
 Deferral s_defer;
 uint32_t g_runningOp = 0;     // the record the queue thread runs (diagnostics)
+
+// ---- Side producer (HUD ahead: display_thread.cpp) ----
+//
+// While the side window is open (s_sideOn), the queued calls of one host thread (s_sideThread) go to s_side, the
+// others' to the ring as usual. A call the side cannot queue (any drain, a full side buffer, Present) stops it
+// first: s_sideStop returns once the main producer's thread spliced the side's records, and the caller goes on as
+// the main producer (the main producer's thread waits meanwhile).
+const uint32_t SideWords = 1u << 16;            // 256 KiB (a race HUD: ~19k words, at most ~26k seen)
+Producer s_side;
+std::atomic<bool> s_sideOn{false};
+uint32_t s_sideThread = 0;     // the side's thread: its thread pointer (TPIDRURO, one instruction to read)
+void (*s_sideStop)() = nullptr;
+uint32_t s_sideRecords[DeferOpCount];
+bool s_sidePending = false;
+uint32_t s_sideStops = 0, s_sideSplices = 0, s_sideWords = 0, s_sideBindingDiffers = 0, s_sideTechniqueDiffers = 0;
+uint32_t s_lastTechniqueDiffers = 0;
+// The side's records are never spliced (sideSink): it drops them when full, and its thread drains the ring as its
+// producer (the main producer's thread is idle then).
+bool s_sideSink = false;
+
+inline uint32_t threadPointer()
+{
+    uint32_t v;
+    __asm__("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
+    return v;
+}
+
+inline bool onSideThread()
+{
+    return __builtin_expect(s_sideOn.load(std::memory_order_relaxed), 0) && threadPointer() == s_sideThread;
+}
+
+// The producer of the calling thread.
+inline Producer& prod()
+{
+    if (__builtin_expect(onSideThread(), 0))
+        return s_side;
+    return s_defer;
+}
+
+// A call the side producer cannot queue: on the side thread, it goes on as the main producer once the side records
+// are spliced.
+inline void sideStopHere()
+{
+    if (__builtin_expect(onSideThread(), 0) && !s_sideSink)
+    {
+        ++s_sideStops;
+        s_sideStop();
+    }
+}
 
 // fs is the owner's thread block, or the other one of its alias pair.
 inline bool ownerBlock(reg32 fs)
@@ -432,7 +497,7 @@ inline bool deferringDevice(const x86::CPU& cpu, reg32 guest)
 
 inline bool deferringDraw(const x86::CPU& cpu, reg32 guest)
 {
-    return deferringDevice(cpu, guest) && s_defer.frameOpen;
+    return deferringDevice(cpu, guest) && prod().frameOpen;
 }
 
 // Calls that change a binding: not deferred while an object is held only by bindings.
@@ -471,9 +536,8 @@ inline bool isKind(const Object* object, Kind kind)
 }
 
 // The type of an effect parameter handle (effect::ParamNone: not one of the effect's); game thread.
-uint8_t paramType(reg32 effect, reg32 handle)
+uint8_t paramType(reg32 effect, reg32 handle, Producer& d)
 {
-    Deferral& d = s_defer;
     if (effect != d.typesEffect || d.typesGeneration != g_objectGeneration || !d.types)
     {
         d.types = effect::paramTypes(effect);
@@ -490,9 +554,8 @@ inline HRESULT typeResult(uint32_t type)
     return type >= 1 && type <= 6 ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
-inline bool drawBindings()
+inline bool drawBindings(const Producer& d)
 {
-    const Deferral& d = s_defer;
     return d.streamBound && d.indicesBound && (d.declarationBound || d.fvf) && d.streamStride;
 }
 
@@ -516,9 +579,8 @@ void refreshBindings()
 
 // The result of a queued call for its payload w, as the method's checks of arguments, handles, object kinds and
 // bindings give it; the bindings it changes are noted. Game thread, in queue order.
-HRESULT expected(uint32_t op, const uint32_t* w)
+HRESULT expected(uint32_t op, const uint32_t* w, Producer& d)
 {
-    Deferral& d = s_defer;
     const HRESULT invalid = D3DERR_INVALIDCALL;
     switch (op)
     {
@@ -546,6 +608,7 @@ HRESULT expected(uint32_t op, const uint32_t* w)
             return invalid;
         d.streamBound = b != nullptr;
         d.streamStride = w[4];
+        d.changed |= BindStream;
         return D3D_OK;
     }
     case MethodSetIndices:
@@ -554,15 +617,18 @@ HRESULT expected(uint32_t op, const uint32_t* w)
         if (b && !isKind(b, KindIndexBuffer))
             return invalid;
         d.indicesBound = b != nullptr;
+        d.changed |= BindIndices;
         return D3D_OK;
     }
     case MethodSetVertexDeclaration:
         d.declarationBound = lookup(w[1]) != nullptr;
         d.fvf = 0;
+        d.changed |= BindDeclaration;
         return D3D_OK;
     case OpSetFVF:
         d.declarationBound = false;
         d.fvf = w[1];
+        d.changed |= BindDeclaration;
         return D3D_OK;
     case OpSetRenderTarget:
     {
@@ -580,32 +646,33 @@ HRESULT expected(uint32_t op, const uint32_t* w)
         return s && s->role() != Surface::RoleDepth ? invalid : D3D_OK;
     }
     case MethodDrawIndexedPrimitive:
-    case OpDrawFrameVertices:       return drawBindings() ? typeResult(w[1]) : invalid;
+    case OpDrawFrameVertices:       return drawBindings(d) ? typeResult(w[1]) : invalid;
     case OpDrawPrimitive:
         return d.streamBound && (d.declarationBound || d.fvf) && d.streamStride ? typeResult(w[1]) : invalid;
     case MethodDrawPrimitiveUP:
     {
         d.streamBound = false;
         d.streamStride = 0;
+        d.changed |= BindStream;
         return (d.declarationBound || d.fvf) && w[4] && w[3] ? typeResult(w[1]) : invalid;
     }
     case MethodEffectSetInt:
     case MethodEffectSetFloat:
     {
-        const uint8_t t = paramType(w[0], w[1]);
+        const uint8_t t = paramType(w[0], w[1], d);
         return t == effect::ParamInt || t == effect::ParamFloat ? D3D_OK : invalid;
     }
     case MethodEffectSetVector:
     case MethodEffectSetMatrix:
-        return w[2] && paramType(w[0], w[1]) == effect::ParamFloat ? D3D_OK : invalid;
+        return w[2] && paramType(w[0], w[1], d) == effect::ParamFloat ? D3D_OK : invalid;
     case MethodEffectSetVectorArray:
     case MethodEffectSetMatrixArray:
-        return w[3] && paramType(w[0], w[1]) == effect::ParamFloat ? D3D_OK : invalid;
+        return w[3] && paramType(w[0], w[1], d) == effect::ParamFloat ? D3D_OK : invalid;
     case OpSetMatrixProduct:
-        return paramType(w[0], w[1]) == effect::ParamFloat ? D3D_OK : invalid;
+        return paramType(w[0], w[1], d) == effect::ParamFloat ? D3D_OK : invalid;
     case MethodEffectSetTexture:
     {
-        if (paramType(w[0], w[1]) != effect::ParamTexture)
+        if (paramType(w[0], w[1], d) != effect::ParamTexture)
             return invalid;
         const Object* t = lookup(w[2]);
         return !t || isKind(t, KindTexture) || isKind(t, KindCubeTexture) || isKind(t, KindVolumeTexture)
@@ -674,7 +741,7 @@ void noteResult(uint32_t op, const uint32_t* w, uint32_t length, HRESULT h, HRES
 // flush: D3D_OK, stored as NotReturned, except for calls that change what draws need bound.
 inline HRESULT queued()
 {
-    Deferral& d = s_defer;
+    Producer& d = prod();
     const uint32_t op = d.lastOp;
     if (d.inWindow && op != MethodSetStreamSource && op != MethodSetIndices && op != MethodSetVertexDeclaration
         && op != OpSetFVF && op != MethodDrawPrimitiveUP)
@@ -682,7 +749,7 @@ inline HRESULT queued()
         d.last[d.lastWords] = NotReturned;
         return D3D_OK;
     }
-    const HRESULT h = expected(op, d.last);
+    const HRESULT h = expected(op, d.last, d);
     d.last[d.lastWords] = h;
     return h;
 }
@@ -1041,8 +1108,11 @@ int queueEntry(void*)
             }
         }
         const uint32_t start = clockUs();
+        const uint32_t from = r;
         r = runRecords(r, w, true);
         const uint32_t us = clockUs() - start;
+        if (__builtin_expect(pf::timeline::recording(), 0))
+            pf::timeline::span(pf::timeline::KindQueueRun, start, start + us, r - from);
         d.runUs.fetch_add(us, std::memory_order_relaxed);
         pf::perf::event(pf::perf::EventQueueRunUs, us);
         d.read.store(r, std::memory_order_seq_cst);
@@ -1055,6 +1125,8 @@ int queueEntry(void*)
 void publish()
 {
     Deferral& d = s_defer;
+    if (__builtin_expect(onSideThread(), 0) && !s_sideSink)
+        return;
     d.unpublishedDraws = 0;
     if (d.mode != DeferThread)
         return;
@@ -1087,6 +1159,8 @@ void waitRead(uint32_t target)
     }
     std::atomic_thread_fence(std::memory_order_acquire);
     const uint32_t us = clockUs() - start;
+    if (__builtin_expect(pf::timeline::recording(), 0))
+        pf::timeline::span(pf::timeline::KindDrain, start, start + us);
     d.stats.waitUs += us;
     pf::perf::event(pf::perf::EventDrainWaits, 1);
     pf::perf::event(pf::perf::EventDrainWaitUs, us);
@@ -1114,8 +1188,24 @@ void makeRoom(uint32_t words)
 }
 
 // put when the record does not fit before the ring's end or before the unrun records.
+uint32_t* put(uint32_t op, uint32_t words);
+
 __attribute__((noinline)) uint32_t* putSlow(uint32_t op, uint32_t words)
 {
+    if (__builtin_expect(onSideThread(), 0))
+    {
+        if (s_sideSink)
+        {
+            s_side.head = 0;    // dropped
+            s_side.last = nullptr;
+            s_side.lastWords = 0;
+            s_side.lastOp = 0;
+            return put(op, words);
+        }
+        // The side buffer is full: the records so far are spliced, this one goes to the ring.
+        sideStopHere();
+        return put(op, words);
+    }
     Deferral& d = s_defer;
     const uint32_t need = words + 2;
     uint32_t at = d.head & QueueMask;
@@ -1145,7 +1235,7 @@ __attribute__((noinline)) uint32_t* putSlow(uint32_t op, uint32_t words)
 // Appends a record of words payload words and the result word, and returns its payload.
 inline uint32_t* put(uint32_t op, uint32_t words)
 {
-    Deferral& d = s_defer;
+    Producer& d = prod();
     const uint32_t need = words + 2;
     const uint32_t at = d.head & QueueMask;
     if (__builtin_expect(at + need > QueueWords || int32_t(d.head + need - d.roomEnd) > 0, 0))
@@ -1153,8 +1243,8 @@ inline uint32_t* put(uint32_t op, uint32_t words)
     uint32_t* p = d.ring + at;
     p[0] = op | (words + 1) << 8;
     d.head += need;
-    ++d.stats.records[op];
-    g_deferPending = true;
+    ++d.records[op];
+    *d.pending = true;
     d.last = p + 1;
     d.lastWords = words;
     d.lastOp = op;
@@ -1164,8 +1254,8 @@ inline uint32_t* put(uint32_t op, uint32_t words)
 // A draw was queued: the records are published every PublishDraws draws.
 inline void publishDraw()
 {
-    Deferral& d = s_defer;
-    if (++d.unpublishedDraws >= PublishDraws)
+    Producer& d = prod();
+    if (++d.unpublishedDraws >= PublishDraws && !d.side)
         publish();
 }
 
@@ -1277,6 +1367,8 @@ void configureDeferral(DeferMode mode, bool frame, int core, int priority)
     d.ignoreBoundOnly = pf::Config::getBool("defer_bound_only", true);
     d.core = core;
     d.priority = priority;
+    d.records = d.stats.records;
+    d.pending = &g_deferPending;
     if (mode != DeferOff)
         d.ring = new uint32_t[QueueWords];
 }
@@ -1284,7 +1376,7 @@ void configureDeferral(DeferMode mode, bool frame, int core, int priority)
 bool deferBegin(WinApplication* app, x86::CPU& cpu, reg32 guest)
 {
     Deferral& d = s_defer;
-    if (d.mode == DeferOff || d.inWindow || (s_anyCapture && s_captureThreads.get().capture)
+    if (d.mode == DeferOff || d.inWindow || onSideThread() || (s_anyCapture && s_captureThreads.get().capture)
         || (d.owned && !ownerBlock(cpu.efs)))
         return false;
     if (!d.device)
@@ -1385,12 +1477,26 @@ void noteNativeDrain(uintptr_t at, reg32 site, uint32_t us)
     }
 }
 
+uint32_t s_drainCalls = 0;
+
+uint32_t deferHead()
+{
+    return s_defer.head;
+}
+
+uint32_t drainCalls()
+{
+    return s_drainCalls;
+}
+
 void drainSlow(reg32 site)
 {
     Deferral& d = s_defer;
     if (d.jobRunning.load(std::memory_order_relaxed)
         && reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - d.stackLo < QueueStack)
         return;
+    sideStopHere();
+    ++s_drainCalls;
     if (d.head != d.drained)
     {
         if (d.mode == DeferInline)
@@ -1436,10 +1542,14 @@ void drainSlow(reg32 site)
         }
         d.drained = d.head;
     }
-    for (Object* object : d.deletes)
-        delete object;
-    d.stats.deletes += uint32_t(d.deletes.size());
-    d.deletes.clear();
+    // While a side producer's records wait for their splice, objects they use stay (the next drain deletes them).
+    if (!__atomic_load_n(&g_sideWindow, __ATOMIC_ACQUIRE) || onSideThread())
+    {
+        for (Object* object : d.deletes)
+            delete object;
+        d.stats.deletes += uint32_t(d.deletes.size());
+        d.deletes.clear();
+    }
     g_deferPending = false;
 }
 
@@ -1544,6 +1654,171 @@ void jobEnd()
     s_defer.jobRunning.store(false, std::memory_order_relaxed);
 }
 
+// ---- Side producer ----
+
+namespace
+{
+// The bindings the side assumed at its start (checked against the main producer's at the splice).
+struct SideStart { bool streamBound, indicesBound, declarationBound, frameOpen; UINT streamStride; DWORD fvf; };
+SideStart s_sideStart = {};
+uint32_t s_sideLogged = 0;
+}
+
+bool sideBegin(void (*stop)(), bool copyBindings)
+{
+    Deferral& m = s_defer;
+    if (m.mode != DeferThread || !m.device || !m.ring || !m.owned || s_sideOn.load(std::memory_order_relaxed))
+        return false;
+    if (!m.scratch)
+        return false;   // effect calls need it (queueGuestCall): made by the main producer's first one
+    Producer& s = s_side;
+    if (!s.ring)
+        s.ring = new uint32_t[SideWords];
+    s.head = 0;
+    // debug_side_words=N (test): a smaller side buffer, so a HUD stops part-way and is handed off (the fallback path
+    // a race HUD of ~19k words never takes).
+    static const uint32_t s_sideRoom = std::min<uint32_t>(SideWords,
+        std::max(1024, pf::Config::getInt("debug_side_words", int(SideWords))));
+    s.roomEnd = s_sideRoom;
+    s.unpublishedDraws = 0;
+    s.last = nullptr;
+    s.lastWords = 0;
+    s.lastOp = 0;
+    s.inWindow = false;
+    if (copyBindings)
+    {
+        s.frameOpen = m.frameOpen;
+        s.streamBound = m.streamBound;
+        s.indicesBound = m.indicesBound;
+        s.declarationBound = m.declarationBound;
+        s.streamStride = m.streamStride;
+        s.fvf = m.fvf;
+    }
+    else
+    {
+        // As the HUD's prelude in 0x730cb0 leaves them: in a frame, the wrapper's declaration set.
+        s.frameOpen = true;
+        s.streamBound = false;
+        s.indicesBound = false;
+        s.declarationBound = true;
+        s.streamStride = 0;
+        s.fvf = 0;
+    }
+    s_sideStart = SideStart{ s.streamBound, s.indicesBound, s.declarationBound, s.frameOpen, s.streamStride, s.fvf };
+    s.typesEffect = 0;
+    s.typesGeneration = 0;
+    s.types = nullptr;
+    s.fpscr = m.fpscr;
+    s.fpscrSent = true;
+    s.records = s_sideRecords;
+    s.pending = &s_sidePending;
+    s.side = true;
+    s.changed = 0;
+    sideTechniquesReset();
+    s_sideStop = stop;
+    s_sideThread = threadPointer();
+    __atomic_store_n(&g_sideWindow, true, __ATOMIC_SEQ_CST);
+    s_sideOn.store(true, std::memory_order_seq_cst);
+    return true;
+}
+
+void sideEnd()
+{
+    if (s_sideThread == threadPointer())
+        s_sideOn.store(false, std::memory_order_seq_cst);
+}
+
+uint32_t sideSplice()
+{
+    Deferral& m = s_defer;
+    Producer& s = s_side;
+    s_sideOn.store(false, std::memory_order_seq_cst);
+    __atomic_store_n(&g_sideWindow, false, __ATOMIC_SEQ_CST);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    s_lastTechniqueDiffers = sideTechniquesSplice();
+    s_sideTechniqueDiffers += s_lastTechniqueDiffers;
+    const SideStart& a = s_sideStart;
+    if (a.frameOpen != m.frameOpen || ((a.streamBound != m.streamBound || a.streamStride != m.streamStride)
+                                       && (s.changed & BindStream) == 0)
+        || (a.indicesBound != m.indicesBound && (s.changed & BindIndices) == 0)
+        || ((a.declarationBound != m.declarationBound || a.fvf != m.fvf) && (s.changed & BindDeclaration) == 0))
+    {
+        ++s_sideBindingDiffers;
+        if (s_sideLogged < 8)
+        {
+            ++s_sideLogged;
+            pf::logInfo("d3d_defer: side producer assumed frame %d stream %d/%u indices %d declaration %d fvf 0x%x, "
+                        "the ring had %d %d/%u %d %d 0x%x (changed by the side: 0x%x)", a.frameOpen, a.streamBound,
+                        unsigned(a.streamStride), a.indicesBound, a.declarationBound, unsigned(a.fvf), m.frameOpen,
+                        m.streamBound, unsigned(m.streamStride), m.indicesBound, m.declarationBound, unsigned(m.fvf),
+                        unsigned(s.changed));
+        }
+    }
+    const uint32_t words = s.head;
+    for (uint32_t at = 0; at < words;)
+    {
+        const uint32_t header = s.ring[at];
+        const uint32_t op = header & 0xff, length = header >> 8;     // payload words with the result word
+        uint32_t* w = put(op, length - 1);
+        memcpy(w, s.ring + at + 1, size_t(length) * 4);
+        at += 1 + length;
+    }
+    if (s.changed & BindStream)
+    {
+        m.streamBound = s.streamBound;
+        m.streamStride = s.streamStride;
+    }
+    if (s.changed & BindIndices)
+        m.indicesBound = s.indicesBound;
+    if (s.changed & BindDeclaration)
+    {
+        m.declarationBound = s.declarationBound;
+        m.fvf = s.fvf;
+    }
+    s.head = 0;
+    s.changed = 0;
+    if (words)
+        publish();
+    ++s_sideSplices;
+    s_sideWords += words;
+    return words;
+}
+
+void sideSink()
+{
+    if (onSideThread())
+        s_sideSink = true;
+}
+
+void sideDiscard()
+{
+    s_sideSink = false;
+    s_sideOn.store(false, std::memory_order_seq_cst);
+    __atomic_store_n(&g_sideWindow, false, __ATOMIC_SEQ_CST);
+    s_side.head = 0;
+    s_side.changed = 0;
+    sideTechniquesReset();
+}
+
+bool onSideProducer()
+{
+    return onSideThread();
+}
+
+uint32_t sideLastTechniqueDiffers()
+{
+    return s_lastTechniqueDiffers;
+}
+
+void sideStats(uint32_t& splices, uint32_t& stops, uint32_t& words, uint32_t& bindingDiffers)
+{
+    splices = s_sideSplices;
+    stops = s_sideStops;
+    words = s_sideWords;
+    bindingDiffers = s_sideBindingDiffers + s_sideTechniqueDiffers;
+    s_sideSplices = s_sideStops = s_sideWords = s_sideBindingDiffers = s_sideTechniqueDiffers = 0;
+}
+
 const char* runningOpName()
 {
     return opName(g_runningOp);
@@ -1556,7 +1831,7 @@ bool deferringLock(const x86::CPU& cpu)
 
 bool deferringFrame(const x86::CPU& cpu)
 {
-    return deferring(cpu) && s_defer.frameOpen;
+    return deferring(cpu) && prod().frameOpen;
 }
 
 bool queueUpload(const x86::CPU& cpu, reg32 buffer, uint32_t offset, uint32_t size, uint32_t flags, const void* bytes)
@@ -1879,6 +2154,7 @@ HRESULT beginScene(WinApplication* app, x86::CPU& cpu, reg32 guest)
 
 HRESULT endScene(WinApplication* app, x86::CPU& cpu, reg32 guest)
 {
+    sideStopHere();
     return device(guest)->EndScene(app, cpu);
 }
 
@@ -1953,6 +2229,7 @@ HRESULT drawFrameVertices(WinApplication* app, x86::CPU& cpu, reg32 guest, DWORD
 HRESULT present(WinApplication* app, x86::CPU& cpu, reg32 guest, const void* source, const void* dest, reg32 window,
                 reg32 dirtyRegion)
 {
+    sideStopHere();
     if (deferringDraw(cpu, guest) && !s_defer.presentAtOnce)
     {
         // The hook's game work runs here on the game thread; the queue thread's Present skips it.
@@ -1981,7 +2258,7 @@ HRESULT present(WinApplication* app, x86::CPU& cpu, reg32 guest, const void* sou
 HRESULT passDrawIndexed(WinApplication* app, x86::CPU& cpu, reg32 effect, UINT pass, reg32 guest, DWORD type,
                         LONG baseVertex, UINT minIndex, UINT vertices, UINT startIndex, UINT count)
 {
-    if (s_defer.inWindow && deferringDraw(cpu, guest))
+    if (prod().inWindow && deferringDraw(cpu, guest))
     {
         uint32_t* w = put(OpPassDraw, 9);
         s_defer.stats.compactCalls += 2;
@@ -2005,8 +2282,8 @@ HRESULT passDrawIndexed(WinApplication* app, x86::CPU& cpu, reg32 effect, UINT p
 // ---- CallGroup ----
 
 CallGroup::CallGroup(WinApplication* app, x86::CPU& cpu)
-    :   m_app(app), m_cpu(cpu), m_queued(s_defer.inWindow && deferring(cpu)), m_bindings(bindingsQueueable()),
-        m_device(s_defer.deviceGuest), m_fpscr(s_defer.fpscr)
+    :   m_app(app), m_cpu(cpu), m_queued(prod().inWindow && deferring(cpu)), m_bindings(bindingsQueueable()),
+        m_device(s_defer.deviceGuest), m_fpscr(prod().fpscr)
 {
 }
 
@@ -2586,7 +2863,7 @@ HRESULT effectSetMatrixProduct(WinApplication* app, x86::CPU& cpu, reg32 guest, 
         w[0] = guest;
         w[1] = handle;
         w[2] = count;
-        w[3] = s_defer.fpscr;
+        w[3] = prod().fpscr;
         copyWords(w + 4, a, 16);
         copyWords(w + 20, b, 16);
         if (c)

@@ -24,6 +24,8 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include "nfsc_reloc.h"
+
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
@@ -46,6 +48,16 @@ using x86::reg32;
 const reg32 HudVertexBuffer = 0x00b43044;
 const reg32 DevicePointer = 0x00ab0abc;
 const reg32 CurrentWrapper = 0x00ab0ba4;
+
+// A relocated word as cpu's translated code reads it (generate.py RELOC_GROUPS: the HUD runner of
+// display_thread.cpp hud_ahead reads its copy of the current wrapper).
+reg32 relocated(const x86::CPU& cpu, reg32 address)
+{
+    for (const reloc::Range& r : reloc::Ranges)
+        if (address >= r.lo && address < r.hi)
+            return address + cpu.reloc[r.group];
+    return address;
+}
 const reg32 HudWrapper = 0x00b42fd8;
 const reg32 ClipScaleX = 0x009e8f8c;    // written at run time (RDATA_WRITTEN): read per call
 const reg32 ClipScaleY = 0x009e8f88;
@@ -198,7 +210,7 @@ reg32 drawFans(win32::WinApplication* app, x86::CPU& cpu, const Args& a, uint32_
     const reg32 vb = rc::ld32(HudVertexBuffer);
     const reg32 device = rc::ld32(DevicePointer);
     call(app, cpu, method(device, 0x190), rc::ld32(device), { device, 0, vb, 0, VertexBytes });
-    const reg32 previous = rc::ld32(CurrentWrapper);
+    const reg32 previous = rc::ld32(relocated(cpu, CurrentWrapper));
     if (previous)
         call(app, cpu, WrapperEnd, previous, {});
     call(app, cpu, WrapperTexture, rc::ld32(HudWrapper), { 0x26, rc::ld32(rc::ld32(a.texture) + 0x10) });
@@ -213,7 +225,7 @@ reg32 drawFans(win32::WinApplication* app, x86::CPU& cpu, const Args& a, uint32_
         start += rc::ld8(rec + 3);
         rec += 4 + 8 * n;
     }
-    reg32 result = call(app, cpu, WrapperEnd, rc::ld32(CurrentWrapper), {});
+    reg32 result = call(app, cpu, WrapperEnd, rc::ld32(relocated(cpu, CurrentWrapper)), {});
     if (previous)
         result = call(app, cpu, WrapperBegin, previous, { 0 });
     return result;

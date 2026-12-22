@@ -1929,3 +1929,15 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   thread when the game opens the .vp6 cut the wait to ~30 ms (runs mp_1, mq_1) but crashed twice right after the
   second intro movie, as the third one's decoder thread started; not kept. To look at: the crash dumps, or open
   ahead without a second thread (e.g. on the movie thread before its buffering).
+
+## HUD ahead: the race HUD beside the 3D view (2026-12-22)
+- The game thread draws the race HUD while it would wait for the display call; the display thread splices the records in
+  at the HUD's place (setting hud_ahead, on by default; docs/HUD-AHEAD-PLAN.md has the design, reviews and runs).
+  Needed with it: display_priority 64 and render_priority 65 on core 1.
+- Against v0.8.9 (Quick Race, bot at 2x power, 3 runs each, PGO builds, 30 cap): 26.9 -> 28.0 fps (+4 %); at the 60 cap
+  28.2 (one run) against 28.3: no gain. frame_rate stays 30. Free roam at the 60 cap 33.4 fps, pursuit 26.8, career
+  28.0 (25 min, 7 races). 0 errors, 0 differing HUDs in all.
+- The recompiler changed (relocation group 5): PGO profile work/pgo_1222.profdata, older ones do not fit.
+- Battery in the log ("stall: watchdog" line, "power:" lines). 2026-12-22: 85 -> 73 % in 24 min of career with the
+  charger reported as connected; a possible reason for the unattended shutdowns, not proven.
+- Next lever: the SND lock 0x00bc9a50 (the EA audio thread holds it ~22 ms per frame, the game thread waits 7-9 ms).

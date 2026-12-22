@@ -42,19 +42,25 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include "nfsc_reloc.h"
+
 #include <psp2/kernel/threadmgr.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <string>
+#include <vector>
 
-namespace win32 { extern x86::reg32 g_d3dGateAddress; }
+
+namespace win32 { namespace d3d9 { extern x86::reg32 g_methodCaller; } }   // d3d9.cpp noteMethod
 
 namespace nfsc
 {
 
 void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_725b40_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_5915d0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace frameparts
 {
@@ -63,6 +69,12 @@ int depth();
 }
 
 void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);     // main.cpp
+
+namespace flushoffload
+{
+void ensureLookupLock();    // flush_offload.cpp
+bool lookupHeldHere();
+}
 
 namespace sound
 {
@@ -133,6 +145,9 @@ std::atomic<uint32_t> s_auditN[2];      // calls: 007a0590, 007e55e0 (game threa
 std::atomic<uint32_t> s_auditUs[2];     // time in their lock / barriers
 int s_core = 0;
 
+void hudAheadDisplayEnd();
+void hudAheadLine();
+
 int displayEntry(void* argument)
 {
     DisplayThread& d = *static_cast<DisplayThread*>(argument);
@@ -157,6 +172,7 @@ int displayEntry(void* argument)
             app.lockContext(d.cpu);
         d.lockUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
         sub_699230_guest(&app, d.cpu);
+        hudAheadDisplayEnd();
         if (!d.unlocked)
             app.unlockContext(d.cpu);
         const uint32_t t1 = pf::ticksUsLow();
@@ -199,7 +215,13 @@ DisplayThread* create(win32::WinApplication* app, const x86::CPU& caller)
     d->done = new pf::Semaphore("display_done", 0);
     const int mask = s_core == 0 ? pf::Thread::Cpu0 : s_core == 1 ? pf::Thread::Cpu1
                    : s_core == 3 ? pf::Thread::Cpu3 : pf::Thread::Cpu2;
-    const int priority = s_overlapOn ? pf::Config::getInt("display_priority", 96) : currentHostPriority();
+    // display_priority: on the render core (default) above the GXM render thread (render_priority 65), which otherwise
+    // preempted overlapped display calls (timelines tl_ha1 / tl_r72h1 with render at 72, 2026-12-21: call 18.9 -> 16.9
+    // ms; race frames per 10 s 207-221 -> 231-242 with hud_ahead, batch ab_*). On another core 96, below the audio
+    // thread (72).
+    // Applications may use 64..191 (sceKernelCreateThread fails with 0x80028023 outside).
+    const int priority = s_overlapOn ? std::min(std::max(pf::Config::getInt("display_priority", s_core == 1 ? 64 : 96), 64), 191)
+                                     : currentHostPriority();
     d->thread = new pf::Thread("display", &displayEntry, d, priority, HostStackBytes, mask);
     d->thread->start();
     d->done->wait();
@@ -254,6 +276,7 @@ namespace
 
 const reg32 GameFlowState = 0x00a99bbc;     // 6 while racing
 const reg32 SkipDisplay = 0x00a995d4;       // MainLoop skips the frame's display call when set
+const reg32 HudRenderFlag = 0x00a5e20c;     // the front end renders while set
 
 bool& s_overlap = s_overlapOn;
 int s_start = 0;                            // 0: after 0x5bb510, 1: after 0x521fe0
@@ -272,6 +295,9 @@ struct OverlapStats
     unsigned siteCount = 0;
     reg32 d3dCalls[8] = {};
     uint32_t d3dCallN[8] = {};
+    reg32 d3dCallers[8] = {};           // the guest return address of each Direct3D call that ended the window
+    reg32 d3dCallerTarget[8] = {};
+    uint32_t d3dCallerN[8] = {};
 };
 OverlapStats s_ov;
 
@@ -288,6 +314,188 @@ void noteBarrierSite(reg32 site, uint32_t us)
     }
     ++s_ov.siteN[i];
     s_ov.siteUs[i] += us;
+}
+
+// hud_probe=1 (option A measurements, 2026-12-21, Fable's review): the HUD body 0x5915d0's time on the display
+// thread, its Direct3D calls that queued no record (each would stop a HUD run on the game thread), and the game
+// thread's barrier wait per display call. Projected saving per frame if the game thread ran the HUD itself: at the
+// first barrier it reaches, when its wait there exceeds the HUD time (min(HUD, wait - HUD)); the same only at the frame
+// end 0x726310; or always right after the display call starts (min(HUD, wait - HUD), negative: a loss).
+bool s_hudProbe = false;
+bool s_inHud = false;                       // display thread: inside 0x5915d0
+std::atomic<uint32_t> s_hudUs{0};           // this display call's HUD time (display thread; read after the barrier)
+struct HudProbe
+{
+    uint32_t frames = 0, hudFrames = 0, hudUs = 0, waitUs = 0, idle2x = 0, at726 = 0;
+    int64_t saveBarrierUs = 0, save726Us = 0, saveStartUs = 0;
+};
+HudProbe s_hp;
+// Display thread counters; the game thread reads and resets them after its barrier (the display thread waits then).
+std::atomic<uint32_t> s_hudRuns{0}, s_hudCalls{0}, s_hudDirect{0}, s_hudDrains{0};
+reg32 s_hudDirectTarget[16] = {};
+uint32_t s_hudDirectN[16] = {};
+reg32 s_hudDrainTarget[16] = {};            // the HUD's calls that drained the queue (on the display thread)
+uint32_t s_hudDrainN[16] = {};
+// The HUD's other runtime calls (WinApplication call probe): by kind (0 lock-free method, 1 lock-free target, 2 lock
+// held, 3 lock taken), and the targets of kinds 2 and 3.
+
+// Every target of the HUD's Direct3D calls, with the queue words they wrote.
+reg32 s_hudAllTarget[64] = {};
+uint32_t s_hudAllN[64] = {};
+uint32_t s_hudAllWords[64] = {};
+uint32_t s_hudWords = 0, s_hudMaxWords = 0, s_hudRunWords = 0;
+
+void noteTarget(reg32* targets, uint32_t* counts, reg32 target, unsigned size = 16)
+{
+    for (unsigned i = 0; i < size; ++i)
+        if (targets[i] == target || !counts[i])
+        {
+            targets[i] = target;
+            ++counts[i];
+            break;
+        }
+}
+
+// Game thread, at the display call's barrier (wait: how long it waited there).
+void hudProbeFrame(reg32 site, uint32_t waitUs)
+{
+    const uint32_t hud = s_hudUs.exchange(0, std::memory_order_relaxed);
+    ++s_hp.frames;
+    s_hp.waitUs += waitUs;
+    if (!hud)
+        return;
+    ++s_hp.hudFrames;
+    s_hp.hudUs += hud;
+    const int64_t h = hud, w = waitUs;
+    const int64_t gain = std::min(h, w - h);
+    if (w > h)
+        s_hp.saveBarrierUs += gain;
+    if (site == 0x726310)
+    {
+        ++s_hp.at726;
+        if (w > h)
+            s_hp.save726Us += gain;
+    }
+    s_hp.saveStartUs += gain;
+    if (w >= 2 * h)
+        ++s_hp.idle2x;
+}
+
+bool onDisplayThread(const x86::CPU& cpu);
+
+// Display thread, a Direct3D or effect method inside the HUD body.
+void hudProbeCall(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method, reg32 target)
+{
+    const uint32_t head = win32::d3d9::bridge::deferHead();
+    const uint32_t drains = win32::d3d9::bridge::drainCalls();
+    method(app, cpu);
+    s_hudCalls.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t words = win32::d3d9::bridge::deferHead() - head;
+    s_hudRunWords += words;
+    for (unsigned i = 0; i < 64; ++i)
+        if (s_hudAllTarget[i] == target || !s_hudAllN[i])
+        {
+            s_hudAllTarget[i] = target;
+            ++s_hudAllN[i];
+            s_hudAllWords[i] += words;
+            break;
+        }
+    if (win32::d3d9::bridge::drainCalls() != drains)
+    {
+        s_hudDrains.fetch_add(1, std::memory_order_relaxed);
+        noteTarget(s_hudDrainTarget, s_hudDrainN, target);
+    }
+    if (win32::d3d9::bridge::deferHead() != head)
+        return;
+    s_hudDirect.fetch_add(1, std::memory_order_relaxed);
+    noteTarget(s_hudDirectTarget, s_hudDirectN, target);
+}
+
+void hudProbeLine(win32::WinApplication* app)
+{
+    if (!s_hudProbe)
+        return;
+    const HudProbe p = s_hp;
+    s_hp = HudProbe();
+    const uint32_t runs = s_hudRuns.exchange(0), calls = s_hudCalls.exchange(0);
+    const uint32_t direct = s_hudDirect.exchange(0), drains = s_hudDrains.exchange(0);
+    const double n = p.hudFrames ? double(p.hudFrames) : 1.0, f = p.frames ? double(p.frames) : 1.0;
+    pf::logInfo("hud_probe: 10 s, %u display calls (%u with a HUD, %u waited at 0x726310): HUD %.2f ms, game wait %.2f "
+                "ms; projected saving per HUD frame: at the first barrier %.2f ms, at 0x726310 only %.2f ms, at the "
+                "display start %.2f ms; wait >= 2 x HUD in %u", unsigned(p.frames), unsigned(p.hudFrames),
+                unsigned(p.at726), double(p.hudUs) / 1000.0 / n, double(p.waitUs) / 1000.0 / f,
+                double(p.saveBarrierUs) / 1000.0 / n, double(p.save726Us) / 1000.0 / n,
+                double(p.saveStartUs) / 1000.0 / n, unsigned(p.idle2x));
+    const double r = runs ? double(runs) : 1.0;
+    char text[700];
+    int c = snprintf(text, sizeof(text), "hud_probe: %u HUD runs, per run %.1f Direct3D calls, %.2f queued no record, "
+                     "%.2f drained; no record by target:", unsigned(runs), double(calls) / r, double(direct) / r,
+                     double(drains) / r);
+    for (unsigned i = 0; i < 16 && s_hudDirectN[i] && c > 0 && c < int(sizeof(text)) - 64; ++i)
+    {
+        const char* name = app ? app->getMethodName(s_hudDirectTarget[i]) : nullptr;
+        c += snprintf(text + c, sizeof(text) - c, " %s %u", name ? name : "?", unsigned(s_hudDirectN[i]));
+    }
+    pf::logInfo("%s", text);
+    c = snprintf(text, sizeof(text), "hud_probe: drained by target:");
+    for (unsigned i = 0; i < 16 && s_hudDrainN[i] && c > 0 && c < int(sizeof(text)) - 64; ++i)
+    {
+        const char* name = app ? app->getMethodName(s_hudDrainTarget[i]) : nullptr;
+        c += snprintf(text + c, sizeof(text) - c, " %s %u", name ? name : "?", unsigned(s_hudDrainN[i]));
+    }
+    pf::logInfo("%s", text);
+    // All targets, most called first: calls per run, queue words per call.
+    unsigned order[64];
+    unsigned n64 = 0;
+    for (unsigned i = 0; i < 64 && s_hudAllN[i]; ++i)
+        order[n64++] = i;
+    std::sort(order, order + n64, [](unsigned a, unsigned b) { return s_hudAllN[a] > s_hudAllN[b]; });
+    c = snprintf(text, sizeof(text), "hud_probe: queue words per run %.0f (max %u); targets per run (calls/words per "
+                 "call):", double(s_hudWords) / r, unsigned(s_hudMaxWords));
+    for (unsigned k = 0; k < n64; ++k)
+    {
+        const unsigned i = order[k];
+        const char* name = app ? app->getMethodName(s_hudAllTarget[i]) : nullptr;
+        if (c > int(sizeof(text)) - 80)
+        {
+            pf::logInfo("%s", text);
+            c = snprintf(text, sizeof(text), "hud_probe: targets (cont.):");
+        }
+        c += snprintf(text + c, sizeof(text) - c, " %s %.1f/%.1f", name ? name : "?", double(s_hudAllN[i]) / r,
+                      double(s_hudAllWords[i]) / double(s_hudAllN[i]));
+    }
+    pf::logInfo("%s", text);
+    memset(s_hudAllTarget, 0, sizeof(s_hudAllTarget));
+    memset(s_hudAllN, 0, sizeof(s_hudAllN));
+    memset(s_hudAllWords, 0, sizeof(s_hudAllWords));
+    s_hudWords = s_hudMaxWords = 0;
+    memset(s_hudDirectTarget, 0, sizeof(s_hudDirectTarget));
+    memset(s_hudDirectN, 0, sizeof(s_hudDirectN));
+    memset(s_hudDrainTarget, 0, sizeof(s_hudDrainTarget));
+    memset(s_hudDrainN, 0, sizeof(s_hudDrainN));
+}
+
+// ---- HUD ahead (docs/HUD-AHEAD-PLAN.md) ----
+// Setting hud_side=1 (test of the Direct3D side producer): the thread that draws the HUD records its calls into the
+// side producer and splices them into the ring at once, which must draw the same.
+int s_hudSide = 0;
+uint32_t s_hudSideRefused = 0;
+
+void hudSideStopSameThread()
+{
+    win32::d3d9::bridge::sideSplice();
+}
+
+void hudSideLine()
+{
+    if (!s_hudSide)
+        return;
+    uint32_t splices, stops, words, differs;
+    win32::d3d9::bridge::sideStats(splices, stops, words, differs);
+    pf::logInfo("hud_side: 10 s, %u splices (%.0f words each), %u stops, %u start bindings differed, %u refused",
+                unsigned(splices), splices ? double(words) / splices : 0.0, unsigned(stops), unsigned(differs),
+                unsigned(s_hudSideRefused));
+    s_hudSideRefused = 0;
 }
 
 void overlapLine(win32::WinApplication* s_app, uint32_t now)
@@ -326,7 +534,15 @@ void overlapLine(win32::WinApplication* s_app, uint32_t now)
             c += snprintf(text + c, sizeof(text) - c, " %s %u", name ? name : "?", unsigned(s_ov.d3dCallN[i]));
         }
         pf::logInfo("%s", text);
+        c = snprintf(text, sizeof(text), "display_overlap: their guest callers (return address, target, count):");
+        for (unsigned i = 0; i < 8 && s_ov.d3dCallerN[i] && c > 0 && c < int(sizeof(text)) - 48; ++i)
+            c += snprintf(text + c, sizeof(text) - c, " %08x->%08x %u", unsigned(s_ov.d3dCallers[i]),
+                          unsigned(s_ov.d3dCallerTarget[i]), unsigned(s_ov.d3dCallerN[i]));
+        pf::logInfo("%s", text);
     }
+    hudProbeLine(s_app);
+    hudSideLine();
+    hudAheadLine();
     s_ov = OverlapStats();
     s_ov.sinceUs = now;
 }
@@ -361,19 +577,574 @@ bool onDisplayThread(const x86::CPU& cpu)
     return s_display && cpu.efs == s_display->blockAt();
 }
 
+// ---- HUD ahead (setting hud_ahead=1; docs/HUD-AHEAD-PLAN.md) ----
+//
+// In a race frame the game thread, at its first barrier where the display call still runs, runs the HUD body
+// 0x5915d0 itself (the runner) while the display thread draws the 3D view. Its Direct3D calls go to the side producer
+// (d3d9_native.cpp sideBegin), the renderer words it shares with the 3D view to copies (relocation groups 2 and 5,
+// generate.py RELOC_GROUPS: the current wrapper, the texture and alpha caches, 0xab0aac / 0xab0ab0 / 0xab0aec). When
+// the display thread reaches 0x5915d0 (census.cpp native) it splices the side records into the ring, checks the words
+// the HUD read against their values there, writes the words the HUD changed back and skips the body. The runner runs
+// without the execution lock, as the display thread does (the HUD calls nothing but Direct3D and D3DX: hud_probe).
+// A call the side cannot queue stops the runner (hudAheadStop): once the display thread reached 0x5915d0 and
+// spliced the records so far, the runner goes on as the main producer while the display thread waits for it.
+
+enum HudState : int
+{
+    HudFree,        // this display call's HUD not claimed yet
+    HudRunning,     // the runner runs it
+    HudReady,       // the runner's records wait for the splice
+    HudDisplay,     // the display thread runs it (no runner this frame)
+    HudStopping,    // the runner waits for the splice of its records so far
+    HudHandedOff,   // spliced: the runner goes on as the main producer, the display thread waits
+    HudOrphan,      // the display call ended without reaching the HUD: the runner's records are dropped
+    HudDone         // the runner finished after a handoff
+};
+
+const reg32 HudWrapperPointer = 0x00b42fd4;     // the wrapper 0x730cb0 starts for the HUD
+const reg32 HudThis = 0x00a97a7c;               // ecx of 0x730cb0's call of 0x5915d0
+const reg32 CurrentWrapperWord = 0x00ab0ba4;
+const reg32 ForgottenCache = 0xdeadbee0;        // no texture, wrapper or state value: the HUD's first set runs
+const reg32 WrittenSentinel = 0xdeadbee1;       // words the HUD only writes: any write differs
+// Words the HUD reads as 0x730cb0 and the 3D view leave them: the runner starts with the values the display thread
+// had at the last HUD start, checked at the splice.
+const reg32 HudReads[] = { 0x00ab0aac, 0x00ab0ab0, 0x00ab0aec, 0x00ab08f4 };
+const uint32_t HudReadCount = sizeof(HudReads) / sizeof(HudReads[0]);
+// Caches the HUD compares before setting state (0x714640's texture and wrapper, 0x7141d0's alpha).
+const reg32 HudCaches[] = { 0x00ab0b8c, 0x00ab0bc8, 0x00ab0be0 };
+// Words it only writes (0x714640, 0x71c770, 0x722090).
+const reg32 HudWrites[] = { 0x00ab0bb4, 0x00ab0bcc, 0x00ab0bd0, 0x00ab0bd4, 0x00ab0bd8 };
+const uint32_t HudGroups[] = { 2, 5 };
+static_assert(reloc::GroupCount >= 6, "relocation group 5 (generate.py RELOC_GROUPS, regenerate)");
+
+namespace teb = win32::teb;
+
+bool s_hudAhead = false;
+bool s_hudStrict = true;            // hud_ahead_strict: a differing word turns hud_ahead off for the session
+bool s_hudDisabled = false;
+bool s_inRunner = false;            // game thread: it runs the HUD
+std::atomic<int> s_hudState{HudFree};
+pf::Semaphore* s_hudReady = nullptr;    // runner -> display thread: its state changed
+pf::Semaphore* s_hudGo = nullptr;       // display thread -> runner: spliced or orphaned
+win32::MemMap* s_hudCopies = nullptr;
+reg32 s_groupLo[reloc::GroupCount] = {}, s_groupHi[reloc::GroupCount] = {}, s_groupAt[reloc::GroupCount] = {};
+std::vector<uint32_t> s_hudStart;       // the copies as the runner started (by word of each group's span)
+uint32_t s_hudSnap[HudReadCount] = {};  // HudReads at the display thread's last HUD start
+uint16_t s_hudSnapControl = 0;          // its x87 control word there
+bool s_hudSnapValid = false;
+reg32 s_hudRunThis = 0;
+struct HudAheadStats
+{
+    uint32_t runs = 0, spliced = 0, handoffs = 0, orphans = 0, displayRan = 0, differs = 0, refused = 0;
+    uint32_t inLookup = 0, stopInLookup = 0, sinks = 0, outside = 0, runUs = 0, waitUs = 0, waits = 0;
+    uint32_t rejected = 0, backoffs = 0, sitOut = 0;
+};
+HudAheadStats s_ha;
+// HUDs in a row the runner drew for nothing (rejected, orphaned): after BadRunLimit it sits out BackoffFrames frames.
+std::atomic<uint32_t> s_hudBadRun{0};
+std::atomic<uint32_t> s_hudBackoff{0};
+const uint32_t BadRunLimit = 3, BackoffFrames = 120;
+
+void hudNoteBad()
+{
+    if (s_hudBadRun.fetch_add(1, std::memory_order_relaxed) + 1 < BadRunLimit)
+        return;
+    s_hudBadRun.store(0, std::memory_order_relaxed);
+    s_hudBackoff.store(BackoffFrames, std::memory_order_release);
+    ++s_ha.backoffs;
+    static int s_logged = 0;
+    if (s_logged < 4)
+    {
+        ++s_logged;
+        pf::logInfo("hud_ahead: %u HUDs in a row not used: the display thread draws the next %u", unsigned(BadRunLimit),
+                    unsigned(BackoffFrames));
+    }
+}
+uint32_t s_hudDiffLogged = 0;
+uint32_t s_hudOutsideChecks = 0;    // splices whose other relocated words were compared (the first 2000)
+reg32 s_hudOutsideLogged[16] = {};
+
+const char* hudStateName(int st)
+{
+    static const char* const names[] = { "free", "running", "ready", "display", "stopping", "handed off", "orphan",
+                                         "done" };
+    return st >= 0 && st <= HudDone ? names[st] : "?";
+}
+
+bool hudListed(reg32 address)
+{
+    for (reg32 a : HudReads)
+        if (a == address)
+            return true;
+    for (reg32 a : HudCaches)
+        if (a == address)
+            return true;
+    for (reg32 a : HudWrites)
+        if (a == address)
+            return true;
+    return address == CurrentWrapperWord;
+}
+
+// The runner's copy of a relocated word (groups 2 and 5).
+reg32 hudCopyOf(reg32 address)
+{
+    for (const reloc::Range& r : reloc::Ranges)
+        if (address >= r.lo && address < r.hi && (r.group == 2 || r.group == 5))
+            return s_groupAt[r.group] + (address - s_groupLo[r.group]);
+    pf::fatal("hud_ahead: 0x%08x is not relocated for the HUD", unsigned(address));
+}
+
+bool hudRelocated(uint32_t group, reg32 address)
+{
+    for (const reloc::Range& r : reloc::Ranges)
+        if (r.group == group && address >= r.lo && address < r.hi)
+            return true;
+    return false;
+}
+
+void hudAheadSetup()
+{
+    for (uint32_t g = 0; g < reloc::GroupCount; ++g)
+    {
+        s_groupLo[g] = 0xffffffffu;
+        s_groupHi[g] = 0;
+    }
+    for (const reloc::Range& r : reloc::Ranges)
+    {
+        s_groupLo[r.group] = std::min(s_groupLo[r.group], r.lo);
+        s_groupHi[r.group] = std::max(s_groupHi[r.group], r.hi);
+    }
+    uint32_t bytes = 0, words = 0;
+    for (uint32_t g : HudGroups)
+    {
+        bytes += (s_groupHi[g] - s_groupLo[g] + 15) & ~15u;
+        words += (s_groupHi[g] - s_groupLo[g]) / 4;
+    }
+    s_hudCopies = new win32::MemMap(bytes, win32::MemMap::Low);
+    reg32 at = s_hudCopies->getBlockStart();
+    for (uint32_t g : HudGroups)
+    {
+        s_groupAt[g] = at;
+        at += (s_groupHi[g] - s_groupLo[g] + 15) & ~15u;
+    }
+    s_hudStart.assign(words, 0);
+    for (reg32 a : HudReads)
+        hudCopyOf(a);
+    for (reg32 a : HudCaches)
+        hudCopyOf(a);
+    for (reg32 a : HudWrites)
+        hudCopyOf(a);
+    hudCopyOf(CurrentWrapperWord);
+    s_hudReady = new pf::Semaphore("hud_ahead_ready", 0);
+    s_hudGo = new pf::Semaphore("hud_ahead_go", 0);
+    pf::logInfo("hud_ahead: on (strict %d): the game thread draws the race HUD beside the 3D view; copies of %u bytes",
+                int(s_hudStrict), unsigned(bytes));
+}
+
+// Runner start: the copies as the display thread will have the words at the HUD's start.
+void hudCopiesInit(win32::WinApplication* app)
+{
+    for (uint32_t g : HudGroups)
+        memcpy(&app->getMemory<x86::reg8>(s_groupAt[g]), &app->getMemory<x86::reg8>(s_groupLo[g]),
+               s_groupHi[g] - s_groupLo[g]);
+    rc::st32(hudCopyOf(CurrentWrapperWord), rc::ld32(HudWrapperPointer));
+    for (reg32 c : HudCaches)
+        rc::st32(hudCopyOf(c), ForgottenCache);
+    for (reg32 c : HudWrites)
+        rc::st32(hudCopyOf(c), WrittenSentinel);
+    for (uint32_t i = 0; i < HudReadCount; ++i)
+        rc::st32(hudCopyOf(HudReads[i]), s_hudSnap[i]);
+    uint32_t k = 0;
+    for (uint32_t g : HudGroups)
+        for (reg32 a = s_groupAt[g]; a < s_groupAt[g] + (s_groupHi[g] - s_groupLo[g]); a += 4)
+            s_hudStart[k++] = rc::ld32(a);
+}
+
+// Display thread at the HUD start: what the next runner assumes.
+void hudSnapshot(const x86::CPU& cpu)
+{
+    for (uint32_t i = 0; i < HudReadCount; ++i)
+        s_hudSnap[i] = rc::ld32(HudReads[i]);
+    s_hudSnapControl = cpu.fpu.control.word;
+    s_hudSnapValid = true;
+}
+
+void hudDiffer(const char* what, reg32 address, uint32_t live, uint32_t runner)
+{
+    ++s_ha.differs;
+    if (s_hudDiffLogged < 12)
+    {
+        ++s_hudDiffLogged;
+        pf::logInfo("hud_ahead: %s 0x%08x is 0x%08x at the HUD start, the runner used 0x%08x", what, unsigned(address),
+                    unsigned(live), unsigned(runner));
+    }
+}
+
+// Display thread at the HUD start: what the runner assumed against the live values; the number that differ.
+uint32_t hudCompare(const x86::CPU& cpu, uint32_t techniqueDiffers)
+{
+    const uint32_t before = s_ha.differs;
+    for (uint32_t i = 0; i < HudReadCount; ++i)
+        if (rc::ld32(HudReads[i]) != s_hudSnap[i])
+            hudDiffer("word", HudReads[i], rc::ld32(HudReads[i]), s_hudSnap[i]);
+    if (rc::ld32(CurrentWrapperWord) != rc::ld32(HudWrapperPointer))
+        hudDiffer("current wrapper", CurrentWrapperWord, rc::ld32(CurrentWrapperWord), rc::ld32(HudWrapperPointer));
+    if (cpu.ecx != s_hudRunThis)
+        hudDiffer("this (ecx)", HudThis, cpu.ecx, s_hudRunThis);
+    if (cpu.fpu.control.word != s_hudSnapControl)
+        hudDiffer("x87 control word", 0, cpu.fpu.control.word, s_hudSnapControl);
+    if (techniqueDiffers)
+        hudDiffer("effect technique (Begin's pass count)", 0, techniqueDiffers, 0);
+    return s_ha.differs - before;
+}
+
+// Display thread at the HUD start after the splice: writes back the relocated words the HUD changed. checked: the
+// runner's assumptions were compared before the splice (a finished runner); after a handoff they are compared here
+// and a difference turns hud_ahead off with hud_ahead_strict (the HUD was drawn with them).
+void hudVerifyAndCopyBack(const x86::CPU& cpu, uint32_t techniqueDiffers, bool checked)
+{
+    const uint32_t differs = checked ? 0 : hudCompare(cpu, techniqueDiffers);
+    hudSnapshot(cpu);
+    // Relocated words outside the lists start with the live value of the runner's start: count those that differ
+    // from the value here (a HUD read of one would see the 3D view's value of another moment).
+    const bool outside = s_hudOutsideChecks < 2000;
+    if (outside)
+        ++s_hudOutsideChecks;
+    uint32_t k = 0;
+    for (uint32_t g : HudGroups)
+        for (reg32 a = s_groupLo[g]; a < s_groupHi[g]; a += 4, ++k)
+        {
+            if (!hudRelocated(g, a))
+                continue;
+            const uint32_t now = rc::ld32(s_groupAt[g] + (a - s_groupLo[g]));
+            if (outside && !hudListed(a) && rc::ld32(a) != s_hudStart[k])
+            {
+                ++s_ha.outside;
+                for (reg32& slot : s_hudOutsideLogged)
+                {
+                    if (slot == a)
+                        break;
+                    if (!slot)
+                    {
+                        slot = a;
+                        pf::logInfo("hud_ahead: relocated word 0x%08x (not in the lists) is 0x%08x at the HUD start, "
+                                    "0x%08x at the runner's start%s", unsigned(a), unsigned(rc::ld32(a)),
+                                    unsigned(s_hudStart[k]), now != s_hudStart[k] ? "; the HUD wrote it" : "");
+                        break;
+                    }
+                }
+            }
+            if (now != s_hudStart[k])
+                rc::st32(a, now);
+        }
+    if (differs && s_hudStrict && !s_hudDisabled)
+    {
+        s_hudDisabled = true;
+        pf::logInfo("hud_ahead: off for this session (what the HUD read differed; hud_ahead_strict=0 keeps it on)");
+    }
+}
+
+// Runner thread (the side producer's stop): waits until the display thread spliced the records so far (the runner
+// then goes on as the main producer), or the display call ended without the HUD.
+void hudAheadStop()
+{
+    // Waiting inside a texture lookup would keep its lock while the display thread may need one before the HUD start.
+    // It cannot happen: 0x55cfd0 makes no Direct3D calls (it calls only 0x558360, 0x55cbf0 and 0x732860, static
+    // disassembly 2026-12-21), and a stop is always a Direct3D call. Counted in case.
+    if (flushoffload::lookupHeldHere())
+    {
+        ++s_ha.stopInLookup;
+        static bool s_logged = false;
+        if (!s_logged)
+        {
+            s_logged = true;
+            pf::logInfo("hud_ahead: the HUD stops inside a texture lookup (the display thread must not need one now)");
+        }
+    }
+    int st = HudRunning;
+    if (!s_hudState.compare_exchange_strong(st, HudStopping, std::memory_order_acq_rel))
+    {
+        // Orphaned: the display call is over; the rest of the HUD is dropped.
+        ++s_ha.sinks;
+        win32::d3d9::bridge::sideSink();
+        return;
+    }
+    s_hudReady->post();
+    for (uint32_t slow = 1; !s_hudGo->waitFor(2000); ++slow)
+        if (slow <= 3)
+            pf::logInfo("hud_ahead: the runner waits %u s for the display thread to take its records", unsigned(slow * 2));
+    if (s_hudState.load(std::memory_order_acquire) == HudHandedOff)
+        ++s_ha.handoffs;
+    else
+    {
+        ++s_ha.sinks;
+        win32::d3d9::bridge::sideSink();        // orphaned while it waited
+    }
+}
+
+// Game thread at a barrier where the display call still runs (execution lock released): runs the HUD; true if it
+// ran.
+bool hudAheadRun(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (s_hudDisabled || !s_hudSnapValid || rc::ld32(HudRenderFlag) == 0 || cpu.terminate)
+        return false;
+    if (s_hudBackoff.load(std::memory_order_acquire))
+    {
+        ++s_ha.sitOut;
+        return false;
+    }
+    if (flushoffload::lookupHeldHere())
+    {
+        ++s_ha.inLookup;    // inside a texture lookup: the HUD's lookups would enter it again
+        return false;
+    }
+    int st = HudFree;
+    if (!s_hudState.compare_exchange_strong(st, HudRunning, std::memory_order_acq_rel))
+        return false;
+    if (!win32::d3d9::bridge::sideBegin(&hudAheadStop, false))
+    {
+        ++s_ha.refused;
+        s_hudState.store(HudFree, std::memory_order_release);
+        s_hudReady->post();
+        return false;
+    }
+    const uint32_t t0 = pf::ticksUsLow();
+    const x86::CPU saved = cpu;
+    const reg32 exceptions = app->getMemory<reg32>(cpu.efs + teb::ExceptionList);
+    // The lock is released (barrier) but the thread block still names it: cleared, lockedCall takes it for a runtime
+    // call as on the display thread.
+    win32::Mutex* const hostLock = app->getMemory<win32::Mutex*>(cpu.efs + teb::HostLock);
+    app->getMemory<win32::Mutex*>(cpu.efs + teb::HostLock) = nullptr;
+    hudCopiesInit(app);
+    cpu.fpu.init();
+    cpu.fpu.control.word = s_hudSnapControl;
+    for (uint32_t g : HudGroups)
+        cpu.reloc[g] = s_groupAt[g] - s_groupLo[g];
+    cpu.ecx = rc::ld32(HudThis);
+    s_hudRunThis = cpu.ecx;
+    cpu.esp = ((saved.esp - 0x800) & ~15u) - 4;
+    rc::st32(cpu.esp, 0);
+    s_inRunner = true;
+    sub_5915d0_guest(app, cpu);
+    s_inRunner = false;
+    win32::d3d9::bridge::sideEnd();
+    pf::timeline::span(pf::timeline::KindHudRun, t0, pf::ticksUsLow());
+    const bool terminate = cpu.terminate;
+    cpu = saved;
+    cpu.terminate = terminate;
+    app->getMemory<reg32>(cpu.efs + teb::ExceptionList) = exceptions;
+    app->getMemory<win32::Mutex*>(cpu.efs + teb::HostLock) = hostLock;
+    ++s_ha.runs;
+    s_ha.runUs += pf::ticksUsLow() - t0;
+    for (;;)
+    {
+        st = s_hudState.load(std::memory_order_acquire);
+        if (st == HudRunning)
+        {
+            if (s_hudState.compare_exchange_strong(st, HudReady, std::memory_order_acq_rel))
+            {
+                s_hudReady->post();
+                break;
+            }
+            continue;
+        }
+        if (st == HudHandedOff)
+        {
+            s_hudState.store(HudDone, std::memory_order_release);
+            s_hudReady->post();
+            break;
+        }
+        // HudOrphan: the display call is over; its records are dropped.
+        win32::d3d9::bridge::sideDiscard();
+        ++s_ha.orphans;
+        hudNoteBad();
+        break;
+    }
+    return true;
+}
+
+// Display thread at 0x5915d0: true when the runner drew the HUD (its records spliced, the body skipped: ret done).
+bool hudAheadAtHud(win32::WinApplication* app, x86::CPU& cpu)
+{
+    RC_USE(app);
+    int st = HudFree;
+    if (s_hudState.compare_exchange_strong(st, HudDisplay, std::memory_order_acq_rel))
+    {
+        ++s_ha.displayRan;
+        hudSnapshot(cpu);
+        return false;
+    }
+    const uint32_t t0 = pf::ticksUsLow();
+    bool waited = false, checked = false;
+    uint32_t techniqueDiffers = 0;
+    // Waits for the runner's next state change, logging long waits.
+    const auto waitRunner = [](const char* what) {
+        for (uint32_t slow = 1; !s_hudReady->waitFor(2000); ++slow)
+            if (slow <= 3)
+                pf::logInfo("hud_ahead: the display thread waits %u s for the runner (%s, state %s)",
+                            unsigned(slow * 2), what, hudStateName(s_hudState.load(std::memory_order_acquire)));
+    };
+    for (;;)
+    {
+        st = s_hudState.load(std::memory_order_acquire);
+        if (st == HudReady)
+        {
+            // Finished: checked before its records go into the ring; a HUD drawn from other values is dropped and
+            // drawn here (hud_ahead stays on).
+            if (hudCompare(cpu, win32::d3d9::bridge::sideTechniquesDiffer()))
+            {
+                win32::d3d9::bridge::sideDiscard();
+                s_hudState.store(HudDone, std::memory_order_release);
+                ++s_ha.rejected;
+                hudNoteBad();
+                hudSnapshot(cpu);
+                return false;
+            }
+            checked = true;
+        }
+        if (st == HudReady || st == HudStopping)
+        {
+            win32::d3d9::bridge::sideSplice();
+            techniqueDiffers = win32::d3d9::bridge::sideLastTechniqueDiffers();
+            if (st == HudReady)
+            {
+                s_hudState.store(HudDone, std::memory_order_release);
+                break;
+            }
+            s_hudState.store(HudHandedOff, std::memory_order_release);
+            s_hudGo->post();
+            while (s_hudState.load(std::memory_order_acquire) != HudDone)
+                waitRunner("handoff");
+            break;
+        }
+        if (st == HudFree)
+        {
+            // The runner could not start its side producer: drawn here.
+            if (s_hudState.compare_exchange_strong(st, HudDisplay, std::memory_order_acq_rel))
+            {
+                ++s_ha.displayRan;
+                hudSnapshot(cpu);
+                return false;
+            }
+            continue;
+        }
+        if (st != HudRunning)
+        {
+            // Not expected (0x5915d0 has one caller, 0x731138): drawn here.
+            static int s_logged = 0;
+            if (s_logged < 4)
+            {
+                ++s_logged;
+                pf::logInfo("hud_ahead: the HUD start found state %s: drawn by the display thread", hudStateName(st));
+            }
+            return false;
+        }
+        waited = true;
+        waitRunner("running");
+    }
+    if (waited)
+        ++s_ha.waits;
+    s_ha.waitUs += pf::ticksUsLow() - t0;
+    ++s_ha.spliced;
+    s_hudBadRun.store(0, std::memory_order_relaxed);
+    // After a handoff too: the runner finished (HudDone), its relocated words are final.
+    hudVerifyAndCopyBack(cpu, techniqueDiffers, checked);
+    cpu.esp += 4;   // the body's ret
+    return true;
+}
+
+// Display thread, after the display call: a runner whose HUD start never came drops its records.
+void hudAheadDisplayEnd()
+{
+    if (!s_hudAhead)
+        return;
+    for (;;)
+    {
+        int st = s_hudState.load(std::memory_order_acquire);
+        if (st == HudRunning || st == HudStopping)
+        {
+            if (!s_hudState.compare_exchange_strong(st, HudOrphan, std::memory_order_acq_rel))
+                continue;
+            if (st == HudStopping)
+                s_hudGo->post();
+        }
+        else if (st == HudFree)
+        {
+            // Closed: a barrier before the done post must not start a runner now.
+            if (!s_hudState.compare_exchange_strong(st, HudDisplay, std::memory_order_acq_rel))
+                continue;
+        }
+        else if (st == HudReady)
+        {
+            // The runner finished (its side producer ended) but the display call never reached the HUD.
+            if (!s_hudState.compare_exchange_strong(st, HudDone, std::memory_order_acq_rel))
+                continue;
+            win32::d3d9::bridge::sideDiscard();
+            ++s_ha.orphans;
+            hudNoteBad();
+        }
+        return;
+    }
+}
+
+// Game thread, before it starts a display call: the next HUD is free (a result never spliced is dropped).
+void hudAheadFrameStart()
+{
+    if (!s_hudAhead)
+        return;
+    const uint32_t backoff = s_hudBackoff.load(std::memory_order_acquire);
+    if (backoff)
+        s_hudBackoff.store(backoff - 1, std::memory_order_release);
+    const int st = s_hudState.load(std::memory_order_acquire);
+    if (st == HudReady)
+    {
+        win32::d3d9::bridge::sideDiscard();
+        ++s_ha.orphans;
+    }
+    while (s_hudReady->tryWait())
+    {
+    }
+    s_hudState.store(HudFree, std::memory_order_release);
+}
+
+void hudAheadLine()
+{
+    if (!s_hudAhead)
+        return;
+    const HudAheadStats h = s_ha;
+    s_ha = HudAheadStats();
+    pf::logInfo("hud_ahead: 10 s, %u runs (%.2f ms each), %u spliced (display thread waited in %u, %.2f ms per "
+                "splice), %u handoffs, %u orphans (%u dropping the rest), %u drawn by the display thread, %u refused, "
+                "%u in a lookup, %u stops in a lookup, %u differing (%u HUDs rejected, %u back-offs, %u sat out), "
+                "%u other words differing%s", unsigned(h.runs),
+                h.runs ? double(h.runUs) / 1000.0 / h.runs : 0.0, unsigned(h.spliced), unsigned(h.waits),
+                h.spliced ? double(h.waitUs) / 1000.0 / h.spliced : 0.0, unsigned(h.handoffs), unsigned(h.orphans),
+                unsigned(h.sinks), unsigned(h.displayRan), unsigned(h.refused), unsigned(h.inLookup),
+                unsigned(h.stopInLookup), unsigned(h.differs), unsigned(h.rejected), unsigned(h.backoffs),
+                unsigned(h.sitOut), unsigned(h.outside), s_hudDisabled ? " (off)" : "");
+}
+
+
 // lockedCall's gate for Direct3D methods (winapp.cpp): the display thread calls them without the execution lock
 // (nothing else calls Direct3D while it runs: the game thread waits for the barrier first); true when done.
-bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
+bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method, reg32 target)
 {
     if (onDisplayThread(cpu) && s_display->unlocked)
     {
-        method(app, cpu);
+        if (__builtin_expect(s_inHud, 0))
+            hudProbeCall(app, cpu, method, target);
+        else
+            method(app, cpu);
+        return true;
+    }
+    if (__builtin_expect(s_inRunner, 0) && cpu.efs == s_gameBlock)
+    {
+        method(app, cpu);   // the HUD runner (side producer, no execution lock)
         return true;
     }
     if (s_running.load(std::memory_order_acquire) && cpu.efs == s_gameBlock)
     {
         ++s_ov.d3d;
-        const reg32 target = win32::g_d3dGateAddress;
         for (unsigned i = 0; i < 8; ++i)
             if (s_ov.d3dCalls[i] == target || !s_ov.d3dCalls[i])
             {
@@ -382,10 +1153,65 @@ bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
                 break;
             }
         barrier(app, cpu, 0xd3d);
+        // The method runs here (as lockedCall would next: the game thread holds the lock again), so that its entry
+        // (d3d9.cpp noteMethod) names the guest code that called it.
+        method(app, cpu);
+        const reg32 caller = win32::d3d9::g_methodCaller;
+        for (unsigned i = 0; i < 8; ++i)
+            if ((s_ov.d3dCallers[i] == caller && s_ov.d3dCallerTarget[i] == target) || !s_ov.d3dCallerN[i])
+            {
+                s_ov.d3dCallers[i] = caller;
+                s_ov.d3dCallerTarget[i] = target;
+                ++s_ov.d3dCallerN[i];
+                break;
+            }
+        return true;
     }
     return false;
 }
 
+}
+
+// The HUD body 0x5915d0 (census.cpp native): true when it ran here (hud_side).
+bool hudBody(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (s_hudAhead)
+    {
+        if (s_display && s_display->unlocked && onDisplayThread(cpu))
+            return hudAheadAtHud(app, cpu);
+        s_hudSnapValid = false;     // the HUD ran elsewhere: the next runner waits for a new snapshot
+    }
+    if (s_hudSide != 1)
+        return false;
+    if (!win32::d3d9::bridge::sideBegin(&hudSideStopSameThread, true))
+    {
+        ++s_hudSideRefused;
+        return false;
+    }
+    sub_5915d0_guest(app, cpu);
+    win32::d3d9::bridge::sideEnd();
+    win32::d3d9::bridge::sideSplice();
+    return true;
+}
+
+// The HUD body 0x5915d0 (census.cpp native) on the display thread: hud_probe's timing and call counts.
+bool hudProbeBegin(const x86::CPU& cpu, uint32_t& t0)
+{
+    if (!s_hudProbe || !onDisplayThread(cpu))
+        return false;
+    s_inHud = true;
+    t0 = pf::ticksUsLow();
+    return true;
+}
+
+void hudProbeEnd(uint32_t t0)
+{
+    s_inHud = false;
+    s_hudWords += s_hudRunWords;
+    s_hudMaxWords = std::max(s_hudMaxWords, s_hudRunWords);
+    s_hudRunWords = 0;
+    s_hudUs.fetch_add(std::max<uint32_t>(1, pf::ticksUsLow() - t0), std::memory_order_relaxed);
+    s_hudRuns.fetch_add(1, std::memory_order_relaxed);
 }
 
 // Present hooks (main.cpp): true on the display thread of the overlap, where the test bot's guest calls must not run
@@ -397,7 +1223,7 @@ bool presentOnDisplayThread(const x86::CPU& cpu)
 
 void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 {
-    if (!s_running.load(std::memory_order_acquire) || cpu.efs != s_gameBlock)
+    if (s_inRunner || !s_running.load(std::memory_order_acquire) || cpu.efs != s_gameBlock)
         return;
     DisplayThread& d = *s_display;
     const uint32_t t0 = pf::ticksUsLow();
@@ -409,6 +1235,8 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         int depth;
         pf::perf::blocking(pf::perf::BlockOther);
         releaseAll(app, cpu, depth);
+        if (s_hudAhead)
+            hudAheadRun(app, cpu);
         for (uint32_t slow = 1; !d.done->waitFor(2000); ++slow)
             if (slow <= 3)
                 pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
@@ -428,6 +1256,8 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         s_ov.maxUs = us;
     s_ov.runUs += d.runUs.exchange(0, std::memory_order_relaxed);
     noteBarrierSite(site, us);
+    if (s_hudProbe)
+        hudProbeFrame(site, us);
     if (s_releaseDeferred)
     {
         s_releaseDeferred = false;
@@ -446,6 +1276,7 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
         || app->contextDepth() != 1 || cpu.terminate)
     {
         ++s_ov.notStarted;
+        s_hudSnapValid = false;     // hud_ahead: values of another flow (menus, loading, a new race)
         return;
     }
     namespace teb = win32::teb;
@@ -469,6 +1300,7 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
     d.cpu.esp = d.stackTop() - 16;
     rc::st32(d.cpu.esp, 0x006b7bae);    // MainLoop's return address from its display call
     d.fpscr = readFpscr();
+    hudAheadFrameStart();
     s_gameBlock = cpu.efs;
     // The game thread's calls to runtime code go through lockedCall's gate while the call runs.
     app->setUnlocked(cpu.efs, true);
@@ -515,7 +1347,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
 // The sound sites and loading callbacks (sound_thread.cpp, load_trace.cpp): the game thread waits for a running call.
 void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 {
-    if (!s_overlap)
+    if (!s_overlap || s_inRunner)
         return;
     if (onDisplayThread(cpu))
     {
@@ -563,6 +1395,15 @@ void configure()
     s_on = mode == "on";
     s_overlapOn = mode == "overlap";
     s_auditOn = pf::Config::getBool("overlap_audit", true);
+    s_hudProbe = s_overlapOn && pf::Config::getBool("hud_probe", false);
+    s_hudSide = pf::Config::getInt("hud_side", 0);
+    s_hudAhead = s_overlapOn && pf::Config::getBool("hud_ahead", true);
+    s_hudStrict = pf::Config::getBool("hud_ahead_strict", true);
+    if (s_hudAhead)
+    {
+        hudAheadSetup();
+        flushoffload::ensureLookupLock();
+    }
     s_core = pf::Config::getInt("display_core", s_overlapOn ? 1 : 0);
     if (s_core < 0 || s_core > 3)
         s_core = 0;

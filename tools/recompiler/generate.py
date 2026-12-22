@@ -76,6 +76,7 @@ NATIVE_OVERRIDES = [0x8AD305, 0x8AD12E, 0x89F363, 0x89F4F6, 0x8AA340, 0x8B6844, 
                     0x742DF0,  # hud_natives.cpp (HUD map line mesh draw)
                     0x7A03E0, 0x7A04A0, 0x7A0590,  # display_thread.cpp (track region list lookups under one lock)
                     0x699230, 0x5612C0,  # census.cpp (frame part markers: display call, event flush)
+                    0x5915D0,  # census.cpp (the HUD's front-end layer: census_hud, the HUD beside the 3D view)
                     0x521FE0, 0x8CF74B,
                     # sound_thread.cpp: the bank loader, barrier sites, slot pool changes, allocators
                     0x521860,
@@ -374,12 +375,17 @@ def sync_output(stage, out_dir):
 # thread): the job reads a copy made when it was queued. Ranges: globals the game thread changes between flushes that
 # the flush reads, caches both write (71e660's texture and material, 7234a0's, the flush's render-state words), the
 # pool and list pointers, and the record table (flush_globals probe, docs/STATUS.md 2026-12-02).
+# HUD ahead (src/nfsc/display_thread.cpp, docs/HUD-AHEAD-PLAN.md): the game thread runs the HUD body 0x5915d0 while
+# the display thread still draws the 3D view, with offsets for group 2 (the current wrapper 0xab0ba4, texture and
+# alpha caches) and group 5 (0xab0aac, 0xab0ab0, 0xab0aec, which the HUD reads as 0x730cb0 leaves them). Groups from 5
+# on are the HUD runner's only: flush jobs keep offset 0 for them (live).
 RELOC_GROUPS = [
     [(0xa62f04, 0xa62f08), (0xa650e0, 0xa650e8), (0xa651a4, 0xa651a8), (0xa6523c, 0xa65240)],
     [(0xa996f8, 0xa996fc), (0xa99c3c, 0xa99c40), (0xa99c60, 0xa99c64)],
     [(0xab08f4, 0xab08f8), (0xab09ac, 0xab09b0), (0xab0b88, 0xab0c00)],
     [(0xab2780, 0xb1a780)],
     [(0xb1db90, 0xb1db94), (0xb1df44, 0xb1df68), (0xb1f2e4, 0xb1f2ec)],
+    [(0xab0aac, 0xab0ab4), (0xab0aec, 0xab0af0)],
 ]
 RELOC_ROOTS = [
                0x727230, 0x71E030, 0x71E660, 0x71E9B0, 0x72756C, 0x72C2C0, 0x72C950, 0x73D3D0, 0x73D420, 0x73D480,
@@ -392,6 +398,8 @@ RELOC_ROOTS = [
                0x73E0B0, 0x73E0E0, 0x73E0F0, 0x73E150, 0x73E170, 0x73E180, 0x73E1F0, 0x73E200, 0x73E270, 0x73E300,
                0x73E310, 0x73E320, 0x73E330, 0x73E340, 0x73E3B0, 0x73E4A0, 0x73E4B0, 0x748A70, 0x748AB0, 0x748AE0,
                0x748B50, 0x748DB0, 0x749790, 0x7497F0, 0x7498C0, 0x87EB48,
+               # HUD ahead: the HUD body and the helpers its front-end objects call through their vtables.
+               0x5915D0, 0x713920, 0x7141D0, 0x714640, 0x71C770, 0x71E4E0, 0x721F40, 0x722090, 0x742DF0, 0x714140,
 ]
 
 RDATA_WRITTEN = [0x009e8f8c, 0x009c778c, 0x009d5f3c, 0x009d0584, 0x009ec0a8, 0x009ebb6c, 0x009db360]
