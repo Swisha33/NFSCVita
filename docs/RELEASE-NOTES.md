@@ -2,15 +2,21 @@
 
 ## v0.9.0 — Side by Side (pre-release)
 
-**Races run a little faster: about 28 fps instead of 27 on average in the same test race.** Update from the launcher,
-or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required
-plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+**The race display is now drawn beside the 3D view, which made our test race a little faster.** Update from the
+launcher, or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay.
+Required plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+**Correction (2026-12-22).** These notes first said races run at "about 28 fps instead of 27". Both figures came from a
+test race with the test car at double engine power, and that test did not record how close the other cars were.
+Measured with the test car among the other cars (standard engine power, two or more cars within 100 m for most of the
+race), v0.9.0 runs at about 26 fps on Low in our test race, about 24 in the slowest stretches. Whether v0.9.0 is faster
+than v0.8.9 among other cars has not been measured.
 
 ### Improved
 - **The race display (minimap, position, speedometer) is now prepared while the 3D view is being drawn**, on another
-  processor core, instead of after it. Measured in a Quick Race on Low, three races with each version: 26.9 fps before,
-  28.0 now. If you ever see something wrong with the display, `hud_ahead=off` in `nfscvita.cfg` brings the old way
-  back; please report it.
+  processor core, instead of after it. In the first test (Quick Race on Low, test car at double engine power, three
+  races with each version) the average rose from 26.9 to 28.0 fps; see the correction above. If you ever see something
+  wrong with the display, `hud_ahead=off` in `nfscvita.cfg` brings the old way back; please report it.
 - **The log shows the battery level and whether the charger is connected.** If your Vita turns off while playing, the
   end of the log now tells whether the battery was empty.
 
