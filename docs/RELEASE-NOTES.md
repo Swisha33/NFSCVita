@@ -1,5 +1,27 @@
 # Release notes
 
+## v0.9.0 — Side by Side (pre-release)
+
+**Races run a little faster: about 28 fps instead of 27 on average in the same test race.** Update from the launcher,
+or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required
+plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Improved
+- **The race display (minimap, position, speedometer) is now prepared while the 3D view is being drawn**, on another
+  processor core, instead of after it. Measured in a Quick Race on Low, three races with each version: 26.9 fps before,
+  28.0 now. If you ever see something wrong with the display, `hud_ahead=off` in `nfscvita.cfg` brings the old way
+  back; please report it.
+- **The log shows the battery level and whether the charger is connected.** If your Vita turns off while playing, the
+  end of the log now tells whether the battery was empty.
+
+### Fixed
+- **The High preset with `racing_resolution=manual` at 1024x768** used to run out of memory. The same test now keeps
+  running, thanks to the memory changes of v0.8.8.
+
+### Known issues
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- `frame_rate=60` makes races no faster; it only helps where the game already runs above 30 fps (free roam).
+
 ## v0.8.9 — Loose Ends (pre-release)
 
 **A stuck main menu after the online login is fixed, and two long-standing cosmetic issues are gone.** Update from

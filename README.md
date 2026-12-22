@@ -26,8 +26,8 @@
 
 </div>
 
-> **Version 0.8.9, pre-release: a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
-> game can update itself.** Quick Races with a full field of AI cars run at about 27 fps on Low (0.7.1: about 19-20) and
+> **Version 0.9.0, pre-release: races run a little faster (the race display is drawn beside the 3D view), a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> game can update itself.** Quick Races with a full field of AI cars run at about 28 fps on Low (0.7.1: about 19-20) and
 > about 24 on High. **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
 > have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its
@@ -141,7 +141,7 @@ Login, the lobby with its chat, creating and joining games work. `online=off` ke
 
 ### Updates
 
-From the next release on, the game looks for a newer release on GitHub when it starts (only with Wi-Fi on; without a
+The game looks for a newer release on GitHub when it starts (only with Wi-Fi on; without a
 connection it starts as usual). If there is one, it asks: Cross downloads it (about 16 MB) and Circle plays the
 current version. The download is checked against the SHA-256 GitHub lists for it. Because an app cannot replace its
 own files, a small second app, **NFSC Updater**, does the install: the game installs it the first time it is needed
@@ -225,7 +225,7 @@ in its Options menu and are kept between starts.
 | Setting | Values | Effect |
 |---------|--------|--------|
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
-| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps; Quick Race with AI cars about 27 fps on Low, 24 on High (High uses Medium's world detail, which keeps it within memory) |
+| `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps; Quick Race with AI cars about 28 fps on Low, 24 on High (High uses Medium's world detail, which keeps it within memory) |
 | `motion_blur` | `off` (default), `game` | Motion blur (High preset) costs about a quarter of the speed in races; `game` keeps the Video options' choice |
 | `shader_detail` | `game` (default), `vita` | `game` keeps the Video options' choice (Medium and High draw per-pixel road lighting); `vita` keeps the Low preset's level |
 | `racing_resolution` | `640x480` (default), `960x544`, `manual` | Resolution races are drawn in. `640x480` and `960x544` (the Vita's screen) are fixed, the Video options cannot change them; `manual` takes the Video options' choice. `960x544` is sharper but runs at about 25 fps in free roam where `640x480` holds 30; High picks 800x600, which nearly halves the speed |
@@ -275,7 +275,7 @@ in its Options menu and are kept between starts.
 
 ## Known issues
 
-- Below 30 fps in races with AI cars (about 27 on Low) and some short stutters while new city sections load (the CPU is the limit; see
+- Below 30 fps in races with AI cars (about 28 on Low) and some short stutters while new city sections load (the CPU is the limit; see
   [docs/STATUS.md](docs/STATUS.md) for the work on it).
 - Depth of field is not drawn, and motion blur (`motion_blur=game`) uses a simple stand-in. The colour grading and glow are drawn on every preset. Up to v0.6.0 night scenes were darker than on PC (an earlier version of this README said they were as dark as on PC; a side-by-side test showed that was wrong); v0.7.0 and later fix the causes.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
@@ -284,8 +284,8 @@ in its Options menu and are kept between starts.
 - Memory is tight. Since v0.8.8 the track streaming pool has the PC's size (70 MB with DMR); the car pool is
   still smaller, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
-- High preset with `racing_resolution=manual` at 1024x768 runs out of memory (the default 640x480 is fine).
-- `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing; keep the default `30` for smooth play.
+- `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing (about 29 to 38 fps in free roam, no gain in
+  races); keep the default `30` for smooth play.
 - The career: players have gone past the first boss (Kenji). An automated test played it to the end credits, with
   a boosted test car and without the free-roam parts, so later events can still hold bugs.
 - Online play has been tested on one Vita so far (login, lobby, joining and playing a game on Warehouse).
