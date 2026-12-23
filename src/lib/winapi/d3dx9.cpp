@@ -565,7 +565,7 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
         return slot < (effect.pad[0] == 1 ? 4u : 3u) ? int(slot) : -1;
     // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp); pass 4
     // (headlight combine) stages 0-1: reflection, headlight.
-    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3 || effect.pass == 6))
         return slot < 4 ? int(slot) : -1;
     if (effect.kind == EffectKindCarbonScreen && effect.pass == 4)
         return slot < 2 ? int(slot) : -1;
@@ -750,7 +750,7 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
         b.vertexProgram = render::VpCScreen;
         b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass == 4 ? render::FpCHeadlightCombine
                           : effect.pass == 5 ? render::FpCPip
-                          : effect.pass == 2 && gradeWithLut() && VolumeTexture::paddedAtlas() ? render::FpCVtLut
+                          : effect.pass == 6 && gradeWithLut() ? render::FpCVtLut   // 6: 2 with the padded LUT
                           : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
         b.samplerCount = effect.pass == 4 || effect.pass == 5 ? 2 : effect.pass >= 2 ? 4 : 1;
         for (uint32_t i = 0; i < b.samplerCount; ++i)
@@ -1007,13 +1007,13 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(c.mode, own + s_offsets[PTextureOffset], sizeof(c.mode));
         return;
     }
-    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3 || effect.pass == 6))
     {
         render::CVtFragmentConstants& c = *reinterpret_cast<render::CVtFragmentConstants*>(out);
         memcpy(c.params, own + s_offsets[PTextureOffset], sizeof(c.params));
         // debug_post_lut / debug_post_vignette (development, default on): off leaves that step out.
         static pf::LazyBool vignette_setting;
-        c.params[2] = effect.pass == 2 && gradeWithLut() ? 1.0f : 0.0f;
+        c.params[2] = effect.pass != 3 && gradeWithLut() ? 1.0f : 0.0f;
         if (!vignette_setting.get("debug_post_vignette", true))
             c.params[3] = 0.0f;
         return;

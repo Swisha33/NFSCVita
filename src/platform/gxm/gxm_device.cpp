@@ -461,6 +461,10 @@ struct Device::Impl
     SceGxmTexture           curveTexture;
     uint32_t                blitTableTextureUnit = 0, blitTableCurveUnit = 0;
     void                    bindBlit();
+    bool                    blitTableOn = false;    // setting blit_table
+    bool                    blitAb = false;         // debug_ab=blit / both: the other path every second 150 frames
+    bool                    blitTableNow = false;   // the path bindBlit chose for this frame
+    uint32_t                blitFrame = 0;          // the frame being presented
     const SceGxmProgramParameter* clearColorParam = nullptr;
     unsigned int            blitTextureUnit = 0;
 
@@ -680,7 +684,10 @@ bool Device::Impl::initPrograms()
         logError("blit fragment program creation failed: 0x%08x", result);
         return false;
     }
-    if (Config::getBool("blit_table", false))
+    const std::string ab = Config::getString("debug_ab", "");
+    blitAb = ab == "blit" || ab == "both";
+    blitTableOn = Config::getBool("blit_table", false);
+    if (blitTableOn || blitAb)
     {
         result = sceGxmShaderPatcherCreateFragmentProgram(patcher, blitTableFId, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                                                           SCE_GXM_MULTISAMPLE_NONE, nullptr, blitVProgram, &blitTableF);
@@ -871,7 +878,7 @@ void Device::Impl::drawQuad(const Rect& display, float u0, float v0, float u1, f
     quadNext += 4;
     quad(v, display, u0, v0, u1, v1);
     if (textured)
-        sceGxmSetFragmentTexture(context, blitTableF ? blitTableTextureUnit : blitTextureUnit, texture);
+        sceGxmSetFragmentTexture(context, blitTableNow ? blitTableTextureUnit : blitTextureUnit, texture);
     sceGxmSetVertexStream(context, 0, v);
     sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 }
@@ -901,6 +908,7 @@ int Device::Impl::updateLayer(uint32_t width, uint32_t height)
 void Device::Impl::present(const Present& image, uint32_t frameIndex)
 {
     frameShown = false;
+    blitFrame = frameIndex;
     const bool showLayer = !image.area.empty() && image.width && image.height;
     const int layerBuffer = showLayer ? updateLayer(image.width, image.height) : -1;
     const Rect box = Device::windowRect(image.width, image.height);
@@ -981,7 +989,8 @@ void Device::Impl::bindBlit()
     float gamma;
     memcpy(&gamma, &bits, sizeof(gamma));
     const float invGamma = gamma > 0.0f ? 1.0f / gamma : 1.0f;
-    if (!blitTableF)
+    blitTableNow = blitTableF && (blitTableOn != (blitAb && (((blitFrame + 75) / 150) & 1)));
+    if (!blitTableNow)
     {
         sceGxmSetFragmentProgram(context, blitF);
         void* uniforms = nullptr;
@@ -1037,6 +1046,7 @@ static bool usesDepth(const render::Frame& frame)
 void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
 {
     frameShown = true;
+    blitFrame = frameIndex;
     // A stretched back buffer without gamma and without the console curve can be drawn to the display directly.
     // (Before 2026-12-09 the console curve was not checked: Brightness exactly in the middle, ramp = identity, skipped
     // it and the picture jumped brighter there than on either side.)

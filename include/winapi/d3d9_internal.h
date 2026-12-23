@@ -702,6 +702,7 @@ public:
     // checked against cvt_f inside one run.
     static bool paddedAtlas();
     const render::TextureStorage* atlas() const;
+    const render::TextureStorage* atlas(bool padded) const;
 
     HRESULT GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device);
     DWORD SetPriority(WinApplication* app, x86::CPU& cpu, DWORD priority);
@@ -725,8 +726,8 @@ private:
     MemMap*                 m_memory = nullptr;
     std::vector<uint32_t>   m_offsets;      // per level, into m_memory
     std::vector<bool>       m_locked;
-    mutable render::TextureStorage* m_atlas = nullptr;
-    mutable bool            m_atlasDirty = true;
+    mutable render::TextureStorage* m_atlas[2] = {};    // [padded]
+    mutable bool            m_atlasDirty[2] = { true, true };
 };
 
 // IDirect3DQuery9 (Carbon): an event query is always finished, an occlusion query always sees QueryVisiblePixels

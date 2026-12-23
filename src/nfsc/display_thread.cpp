@@ -1266,9 +1266,23 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 }
 
 // Game thread, after a call MainLoop made (frame_parts.cpp natives; depth 0): starts the frame's display call.
+// The test bot's guest calls (main.cpp botFrame) run outside every MainLoop part, at depth 0. One of them, JumpToSafeHouse
+// 0x64b800, runs the game's loading pump 0x6b7890, which calls FEManager::Update and then the frame render 0x7311b0
+// itself: a display call started from that FEManager::Update drew the same frame beside the pump's own render, and the
+// display thread called through the cleared current wrapper [0xab0ba4] in 0x722090 (career run lsoak 2026-12-22, core
+// dump). The game's own uses of the pump are inside a part (depth 1 or more) and never start a call.
+int s_holdStarts = 0;       // game thread
+
+void holdStarts(int delta)
+{
+    s_holdStarts += delta;
+}
+
 void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
 {
     if (!s_overlap || address != (s_start == 0 ? 0x5bb510u : 0x521fe0u))
+        return;
+    if (s_holdStarts > 0)
         return;
     if (s_started || s_running.load(std::memory_order_acquire) || !frameparts::isGame(cpu) || frameparts::depth() != 0)
         return;

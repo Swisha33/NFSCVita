@@ -170,7 +170,7 @@ void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
 void installEngineAudioLod(win32::WinApplication& app);
-namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); }
+namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); void holdStarts(int delta); }
 void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);
 float botPackShare();       // race_cars.cpp
 namespace sound { void configure(); }
@@ -1747,6 +1747,12 @@ void botShortcutsPresent(win32::WinApplication* app, x86::CPU& cpu)
 
 void botFrame(win32::WinApplication* app, x86::CPU& cpu)
 {
+    // No overlapped display call starts from inside the bot's guest calls (display_thread.cpp holdStarts).
+    struct Hold
+    {
+        Hold() { nfsc::display::holdStarts(1); }
+        ~Hold() { nfsc::display::holdStarts(-1); }
+    } hold;
     if (s_aiDrive)
         aiDrivePresent(app, cpu);
     if (s_botCrew)

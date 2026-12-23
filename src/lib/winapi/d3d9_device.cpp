@@ -627,6 +627,27 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
                 r.effect.pass = 0;
             else if (!r.textures[3])
                 r.effect.pass = 3;
+            if (r.effect.pass == 2)
+            {
+                // Pass 6: the LUT from the padded atlas (cvtlut_f, setting vt_padded_lut). debug_ab=lut / both
+                // (development): the other LUT path in every second run of 150 frames, for screenshot pairs of a
+                // standing scene (screenshot_every=150: the shots at frames 150n are in the middle of each run).
+                static const std::string s_ab = pf::Config::getString("debug_ab", "");
+                static const bool s_flips = s_ab == "lut" || s_ab == "both";
+                bool padded = VolumeTexture::paddedAtlas();
+                if (s_flips && (((f->index + 75) / 150) & 1))
+                {
+                    padded = !padded;
+                    const int stage = effectSamplerStage(r.effect, 3);
+                    const Object* lut = stage >= 0 ? m_state.textures[stage] : nullptr;
+                    r.textures[3] = lut && lut->kind() == KindVolumeTexture
+                                  ? static_cast<const VolumeTexture*>(lut)->atlas(padded) : nullptr;
+                }
+                if (!r.textures[3])
+                    r.effect.pass = 3;
+                else if (padded)
+                    r.effect.pass = 6;
+            }
         }
     }
     else

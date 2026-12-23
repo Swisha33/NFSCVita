@@ -2017,3 +2017,39 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   drain waits 2.6, SND lock 1.3, FE 1.3, streaming 1.3; waits for the lock after the call's end 0.3, was 2.7). Slow
   windows still have the GPU idle (20 fps at 59-61 % busy). Next lever: the drain waits (the game thread's
   CreateIndexBuffer / CreateTexture while streaming: work/window_buffers.patch, needs a hand port), then the SND lock.
+- window_buffers (the solid loader's buffer calls without waiting for the display call; work/window_buffers_full_1222.patch
+  holds it complete, display part ported by hand; not in the tree). Five pairs among the other cars on build gt10, lock_boost
+  on in both (runs lbw_*): on 27.9 28.1 27.4 28.0 28.3 (mean 27.95), off 27.3 28.2 27.9 28.1 27.3 (27.75) fps; pairs +0.6
+  -0.1 -0.5 -0.1 +1.0 = +0.2 +- 0.3; with both traffic covariates +0.4 +- 0.3: NOT measurable. It does what it should
+  (~7200 buffers per race without waiting, drain waits 560 against 1040 ms per 10 s, 0 errors, 0 differing HUDs), but
+  the frame is not shorter: the game thread then waits longer for the display call. Left out.
+- Battery 2026-12-22 evening: 47 % "on the charger" at 19:50, 35 % "on battery" at 20:05 with the game closed in between;
+  the charger state changed four times today (charging / on the charger / on battery).
+- Career run with lock_boost (lsoak, build gt9): 5 different races fine, then "dynamic_call: address 0" and a hang after the
+  bot's 5th JumpToSafeHouse (20 min). Core dump (work/dumps/lsoak.psp2dmp, work/dump_host_stack.py names host stacks):
+  display thread in 699230 -> 7311b0 -> 72eba0 -> 72e5b0 -> 79d6a0 -> 79d5a0 -> 798db0 -> 722090 calling through
+  [0xab0ba4] = 0 at 0x722269; game thread in botFrame -> 64b800 -> 6715d0 -> 66e300 -> 6b7890 -> 7311b0, waiting at its
+  first Direct3D call. The loading pump 6b7890 calls FEManager::Update, then renders the frame itself (7311b0); called by
+  the bot at depth 0, its FEManager::Update started an overlapped display call of the same frame. The game's own uses
+  of the pump are nested in a frame part (depth >= 1: no start), so this is the test bot's fault, not lock_boost and not
+  a player-facing path. Fix: display::holdStarts around the bot's guest calls (main.cpp botFrame). 30+ such jumps in
+  earlier soaks did not crash: the window is narrow.
+- Career run again with the bot fix (lsoak2, build gt13, lock_boost on): 25 min, 7 different races, 7 JumpToSafeHouse, 0
+  errors, 28.6 fps, 0 differing HUDs.
+- debug_ab=lut|blit|both (development): the other path of a graphics step in every second run of 150 frames (the switch
+  75 frames before each screenshot frame), for old against new in ONE run. Standing at the start line with the handbrake
+  held (work/ab_pic.sh, ab_cmp.py, ab_noise.py), ~50,000 distinct colours up to 244: colour grading (vt_padded_lut) 99.0 %
+  of the standing pixels identical, 0.8 % off by 1, 0.08 % by 3 or more (the scene itself, same state 300 frames apart:
+  2.6 %); final step from the table (blit_table) 90.7 % identical, 8.3 % off by 1, 0.8 % by 3 or more (scene itself 1.2 %).
+  Both as designed. (A cross-run comparison cannot show this: any setting shifts the frame timing.)
+- The two GPU steps again, now with lock_boost on in both arms (runs gfy_*, build gt14, five pairs among the other cars):
+  on 28.0 28.6 28.5 27.9 27.8 (mean 28.2), off 27.5 26.7 26.9 27.4 27.2 (27.2) fps; pairs +0.5 +1.9 +1.6 +0.4 +0.6 = +1.0
+  +- 0.3; with both traffic covariates +0.85 +- 0.29 (10 races), +0.75 +- 0.27 (140 windows); slowest quarter 25.1 against
+  23.7. With the lock waits gone, the GPU side shows: the slowest cycles hold 13-17 ms of frame slot wait. Both steps on
+  by default now (build gt15).
+- A system dump (psp2core-SceKernelProcess) was written on the Vita at 23:08 between two test runs; for ~4 min the game
+  did not launch and one FTP read failed, then it worked again. Cause unknown.
+- Career run with everything on (asoak, build gt15: lock_boost, blit_table, vt_padded_lut): 25 min, 7 different races
+  loaded, 6 JumpToSafeHouse, 0 crash lines, 0 differing HUDs; the only error lines are the start-screen movie's "frame 192
+  did not decode" (also in older logs, to look at). Among other cars against v0.9.0's code: ~26.4 -> ~28.2 fps (series
+  gfx_* off arm and gfy_* on arm; not one paired series), slowest quarter of the windows ~23.9 -> ~25.1.

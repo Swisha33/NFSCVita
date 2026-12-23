@@ -58,15 +58,16 @@ VolumeTexture::VolumeTexture(Device* device, UINT width, UINT height, UINT depth
 
 VolumeTexture::~VolumeTexture()
 {
-    if (m_atlas)
-        pf::gxm::Device::get().release(m_atlas);
+    for (render::TextureStorage* atlas : m_atlas)
+        if (atlas)
+            pf::gxm::Device::get().release(atlas);
     delete m_memory;
 }
 
 x86::reg32 VolumeTexture::levelAddress(uint32_t level) const
 {
     // Every writer (LockBox, D3DXFillVolumeTexture, the DDS loader) gets the texels from here.
-    m_atlasDirty = true;
+    m_atlasDirty[0] = m_atlasDirty[1] = true;
     return m_memory->getBlockStart() + m_offsets[level];
 }
 
@@ -78,24 +79,30 @@ bool VolumeTexture::paddedAtlas()
 
 const render::TextureStorage* VolumeTexture::atlas() const
 {
-    if (!m_atlasDirty)
-        return m_atlas;
+    return atlas(paddedAtlas());
+}
+
+// padded: the layout cvtlut_f reads; the other one is built too when debug_ab asks for it.
+const render::TextureStorage* VolumeTexture::atlas(bool padded) const
+{
+    if (!m_atlasDirty[padded])
+        return m_atlas[padded];
     if (!m_memory || pixelBytes(m_format) != 4)
         return nullptr;
     const uint32_t n = AtlasSize;
-    if (!m_atlas)
+    if (!m_atlas[padded])
     {
         render::TextureDesc desc = {};
         desc.format = pf::texture::FormatARGB8888;
         desc.levels = 1;
-        desc.width = uint16_t(paddedAtlas() ? (n + 2) * (n + 2) : n * n);
-        desc.height = uint16_t(paddedAtlas() ? n + 2 : n);
-        desc.linear = paddedAtlas();    // no power of two
-        m_atlas = pf::gxm::Device::get().createTexture(desc);
-        if (!m_atlas)
+        desc.width = uint16_t(padded ? (n + 2) * (n + 2) : n * n);
+        desc.height = uint16_t(padded ? n + 2 : n);
+        desc.linear = padded;    // no power of two
+        m_atlas[padded] = pf::gxm::Device::get().createTexture(desc);
+        if (!m_atlas[padded])
             return nullptr;
     }
-    m_atlasDirty = false;
+    m_atlasDirty[padded] = false;
     const uint8_t* src = g_guestBase + m_memory->getBlockStart() + m_offsets[0];
     const uint32_t w = width(0), h = height(0), d = depth(0), row = rowPitch(0), slice = slicePitch(0);
     const bool opaque = m_format == D3DFMT_X8R8G8B8;
@@ -141,20 +148,20 @@ const render::TextureStorage* VolumeTexture::atlas() const
                 if (opaque)
                     out[3] = 255;
             }
-    if (paddedAtlas())
+    if (padded)
     {
         const uint32_t m = n + 2;
-        std::vector<uint32_t> padded(size_t(m) * m * m);
+        std::vector<uint32_t> texels(size_t(m) * m * m);
         const uint32_t* const from = reinterpret_cast<const uint32_t*>(pixels.data());
         const auto inner = [n](uint32_t i) { return i == 0 ? 0 : std::min(i - 1, n - 1); };
         for (uint32_t y = 0; y < m; ++y)
             for (uint32_t z = 0; z < m; ++z)
                 for (uint32_t x = 0; x < m; ++x)
-                    padded[(size_t(y) * m + z) * m + x] = from[(size_t(inner(y)) * n + inner(z)) * n + inner(x)];
-        pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, padded.data(), m * m * 4);
+                    texels[(size_t(y) * m + z) * m + x] = from[(size_t(inner(y)) * n + inner(z)) * n + inner(x)];
+        pf::gxm::Device::get().writeTexture(m_atlas[padded], 0, 0, texels.data(), m * m * 4);
     }
     else
-        pf::gxm::Device::get().writeTexture(m_atlas, 0, 0, pixels.data(), n * n * 4);
+        pf::gxm::Device::get().writeTexture(m_atlas[padded], 0, 0, pixels.data(), n * n * 4);
     static int s_logged = 0;
     if (s_logged < 8)
     {
@@ -186,7 +193,7 @@ const render::TextureStorage* VolumeTexture::atlas() const
         }
         pf::logInfo("d3d9: LUT grey diagonal (in:R/G/B)%s", line);
     }
-    return m_atlas;
+    return m_atlas[padded];
 }
 
 HRESULT VolumeTexture::GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device)
@@ -307,7 +314,7 @@ HRESULT VolumeTexture::UnlockBox(WinApplication* app, x86::CPU& cpu, UINT level)
     if (level >= m_levels || !m_locked[level])
         return D3DERR_INVALIDCALL;
     m_locked[level] = false;
-    m_atlasDirty = true;
+    m_atlasDirty[0] = m_atlasDirty[1] = true;
     return D3D_OK;
 }
 
