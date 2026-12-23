@@ -27,8 +27,10 @@
 #include <x86.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <string>
 
 namespace nfsc
 {
@@ -41,6 +43,93 @@ namespace
 {
 
 using x86::reg32;
+
+// The game's rigid bodies: count [0xaaa248] and table 0xaaa148 (64 slots, filled at 007071a9, cleared at 00709561).
+// The vehicle creator 006daa80 gives up (00761270: count < 0x40 fails) when all 64 are taken. The text lists the
+// count and how many bodies each kind of owner ([body + 0x2c], by its vtable) has.
+std::string bodyText()
+{
+    reg32 kinds[8] = {};
+    unsigned each[8] = {}, used = 0, other = 0;
+    for (reg32 slot = 0; slot < 64; ++slot)
+    {
+        const reg32 body = rc::ld32(0x00aaa148 + slot * 4);
+        if (!body || !win32::MemMap::isGuestRange(body, 0x100))
+            continue;
+        ++used;
+        const reg32 owner = rc::ld32(body + 0x2c);
+        const reg32 kind = owner && win32::MemMap::isGuestRange(owner, 4) ? rc::ld32(owner) : 0;
+        unsigned k = 0;
+        while (k < 8 && each[k] && kinds[k] != kind)
+            ++k;
+        if (k == 8)
+        {
+            ++other;
+            continue;
+        }
+        kinds[k] = kind;
+        ++each[k];
+    }
+    char text[256];
+    int n = snprintf(text, sizeof(text), "bodies %u (table %u):", unsigned(rc::ld32(0x00aaa248)), used);
+    for (unsigned k = 0; k < 8 && each[k]; ++k)
+        n += snprintf(text + n, sizeof(text) - n, " %08x x%u", unsigned(kinds[k]), each[k]);
+    if (other)
+        snprintf(text + n, sizeof(text) - n, " other x%u", other);
+    return text;
+}
+
+// The car memory budget of the vehicle creator (006d86f0): every vehicle in the list at 0xa9e728 (link at +0xd0)
+// counts its car's size [+0x1a8] (type [+0x1a4]); a type whose kind [[0xb74ccc] + type * 0xd0 + 0x94] is 1 or 2
+// counts once however many cars use it (006d41d0). A new car that would push the sum over the capacity [0xb77084]
+// (the car sub-pool, stream_subpool_kb) is not created when no unused car can go: the racer then has no car.
+// Also the car sub-pool's own free list (game pool [0xa7974c]): what is really free.
+std::string carBudgetText()
+{
+    reg32 seen[40];
+    unsigned seenCount = 0, cars = 0;
+    uint64_t sum = 0;
+    char list[400];
+    int n = 0;
+    list[0] = 0;
+    const reg32 types = rc::ld32(0x00b74ccc);
+    for (reg32 node = rc::ld32(0x00a9e728); node && node != 0x00a9e728 && cars < 40; ++cars)
+    {
+        if (!win32::MemMap::isGuestRange(node - 0xd0, 0x1b0))
+            break;
+        const reg32 vehicle = node - 0xd0, type = rc::ld32(vehicle + 0x1a4), size = rc::ld32(vehicle + 0x1a8);
+        const reg32 kind = types && type < 0x5f ? rc::ld32(types + type * 0xd0 + 0x94) : 0xff;
+        bool known = false;
+        for (unsigned k = 0; k < seenCount; ++k)
+            known = known || seen[k] == type;
+        const bool shared = known && (kind == 1 || kind == 2);
+        if (!shared)
+            sum += size;
+        if (!known && seenCount < 40)
+            seen[seenCount++] = type;
+        if (n < int(sizeof(list)) - 24)
+            n += snprintf(list + n, sizeof(list) - n, " %u:%u%s", unsigned(type), unsigned(size >> 10),
+                          shared ? "s" : kind == 1 || kind == 2 ? "t" : "");
+        node = rc::ld32(vehicle + 0xd0);
+    }
+    const reg32 poolId = rc::ld32(0x00a7974c);   // the pool 007e4910 makes of the car loader's block
+    const reg32 pool = poolId < 16 ? rc::ld32(0x00a84c20 + poolId * 4) : 0;
+    reg32 largest = 0, total = 0, blocks = 0;
+    if (pool && win32::MemMap::isGuestRange(pool, 16))
+        for (reg32 at = rc::ld32(pool + 4); at && at != pool + 4 && blocks < 100000; at = rc::ld32(at), ++blocks)
+        {
+            if (!win32::MemMap::isGuestRange(at, 12))
+                break;
+            const reg32 size = rc::ld32(at + 8);
+            largest = std::max(largest, size);
+            total += size;
+        }
+    char text[640];
+    snprintf(text, sizeof(text), "car_budget: capacity %u KB, counted %u KB in %u vehicles (type:KB, t shared kind, s "
+             "not counted):%s | sub-pool free %u KB in %u blocks, largest %u KB", unsigned(rc::ld32(0x00b77084) >> 10),
+             unsigned(sum >> 10), cars, list, unsigned(total >> 10), unsigned(blocks), unsigned(largest >> 10));
+    return text;
+}
 
 const reg32 RaceStatus = 0x00a98284;
 const reg32 GameFlow = 0x00a99bbc;
@@ -261,6 +350,33 @@ void racerOrder(win32::WinApplication* app, x86::CPU& cpu)
     }
     if (cpu.terminate)
         return;
+    // Once per race and again 20 s in: every record's own words (which racer has no car, and what kind it is).
+    static reg32 s_listed = 0;
+    static unsigned s_lists = 0;
+    if (s_listed != status)
+    {
+        s_listed = status;
+        s_lists = 0;
+    }
+    if (s_lists < 2 && (s_lists == 0 || now - s_start >= 20000000u))
+    {
+        ++s_lists;
+        for (reg32 i = 0; i < count; ++i)
+        {
+            const reg32 record = status + 0x18 + i * 0x384;
+            pf::logInfo("race_record %u %-10s handle %08x simable %08x index %d +2c %d kind %d rank %d +38 %d percent %.1f "
+                        "+41 %02x +1c8 %08x +1d0 %08x", unsigned(i), r[i].name, unsigned(r[i].handle),
+                        unsigned(r[i].simable), int(rc::ld32(record + 0x28)), int(rc::ld32(record + 0x2c)),
+                        int(rc::ld32(record + 0x30)), int(rc::ld32(record + 0x34)), int(rc::ld32(record + 0x38)),
+                        double(r[i].percent), unsigned(rc::ld8(record + 0x41)), unsigned(rc::ld32(record + 0x1c8)),
+                        unsigned(rc::ld32(record + 0x1d0)));
+        }
+        pf::logInfo("race_record: %u records, %u players [0xa9f1ec], handle table %u entries, opponents wanted "
+                    "[status+0x6a0c] %d, +0x6a14 %d, +0x6a18 %d | %s", unsigned(rc::ld32(status + 0x6a08)),
+                    unsigned(rc::ld32(0x00a9f1ec)), unsigned(rc::ld32(0x00aa26bc)), int(rc::ld32(status + 0x6a0c)),
+                    int(rc::ld32(status + 0x6a14)), int(rc::ld32(status + 0x6a18)), bodyText().c_str());
+        pf::logInfo("%s", carBudgetText().c_str());
+    }
     char text[640];
     int n = snprintf(text, sizeof(text), "race_order: %u s, bot %d of %u:", unsigned((now - s_start) / 1000000u),
                      me >= 0 ? int(r[me].rank) : -1, unsigned(count));
@@ -494,10 +610,10 @@ void sub_7da590(win32::WinApplication* app, x86::CPU& cpu)
     if (rc::ld32(GameFlow) <= 3 || ++s_count > 400)   // front end (flow <= 3): menu cars, not logged
         return;
     pf::logInfo("race_lod: RideInfo %08x setup from %08x: type %d usage %d args %08x %08x %08x, flow %u race %d -> "
-                "lod %d..%d fe %d..%d",
+                "lod %d..%d fe %d..%d | %s",
                 unsigned(self), unsigned(caller), int(a1), int(a2), unsigned(a3), unsigned(a4), unsigned(a5),
                 unsigned(rc::ld32(GameFlow)), inRace() ? 1 : 0, int(rc::ld32(self + 8)), int(rc::ld32(self + 0xc)),
-                int(rc::ld32(self + 0x10)), int(rc::ld32(self + 0x14)));
+                int(rc::ld32(self + 0x10)), int(rc::ld32(self + 0x14)), bodyText().c_str());
 }
 
 }

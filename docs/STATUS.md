@@ -2053,3 +2053,62 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   loaded, 6 JumpToSafeHouse, 0 crash lines, 0 differing HUDs; the only error lines are the start-screen movie's "frame 192
   did not decode" (also in older logs, to look at). Among other cars against v0.9.0's code: ~26.4 -> ~28.2 fps (series
   gfx_* off arm and gfy_* on arm; not one paired series), slowest quarter of the windows ~23.9 -> ~25.1.
+- The 8th racer of the Quick Race (run rec1, "race_record" lines of race_pack_log): 8 records; record 7 is an ordinary
+  opponent (kind +0x30 = 0; 1 = the player, 4 = the crew car) with vehicle handle 0 from race second 0, while the handle
+  table holds exactly 7 vehicles then. So its car is never created (not removed later). Racers are registered by
+  0x624f80 / 0x6250d0 (record +0 = [simable + 8]), called from 0x651040 (<- 0x65dfd1, player / crew path) and 0x6510c0
+  (<- 0x668d63, opponents). Each race loads 3-4 opponent car models for 5 opponent cars. No error or memory line at the
+  race load.
+- The 8th racer, cause (2026-12-23, runs rec2-rec8, builds gt17-gt20): the game's car memory budget. The race set-up
+  0x668a10 adds the opponents' records (0x6475f0) and then creates each car in 0x6298c0 (record = this): RideInfo on the
+  stack (the "usage 2" set-up of race_lod_trace), then the vehicle factory 0x41f920("PVehicle") -> creator 0x6daa80.
+  The creator gives up without a message at several checks; the one that fires is 0x6d86f0: counted car memory (0x6d41d0:
+  every vehicle in the list 0xa9e728 counts its car's size [+0x1a8], shared kinds once) plus the new car against the
+  capacity 0x7b11e0 = [0xb77084], the car sub-pool (stream_subpool_kb; a real block the car loader 0x7e4910 takes from
+  the streaming pool, pool id [0xa7974c]). A car's size is a flat figure per class from the table 0xa77440 (0x7b1240;
+  KB at +0x10): Player / Racing / SplitScreen 6397, RacingLite 1600, Cop 1023; traffic = 15 KB + its file size (~720-870
+  KB, once per model). 7 racers = 44779 KB fit the Vita's 46000 KB, the 8th (51176) does not: no car, record stays with
+  handle 0. Only ~1.2 MB are left for traffic then: one traffic model per race. Not the rigid-body limit (0x761270,
+  64 bodies): 7 in use at that moment. Log lines "car_budget:" and "bodies" (race_pack_log / race_lod_trace).
+  Control: stream_subpool_kb=65000 (PC's value; stream_track_kb=45000 to keep the total): 8 records with a car in 3 of 3
+  runs (rec4, rec6, rec8), 7 in 5 of 5 runs at 46000. PC: 65000 >= 51176 by the code (the PC run through the SkipFE
+  start has no racer list, so no measured comparison).
+  Really used in the sub-pool (free list of the pool) with the bot's low-tier cars: ~13.5 MB for 7 racers / 4 models
+  (rec7), ~15.5 MB for 8 racers / 4 models (rec8): the count is far above the use here. Top-tier cars not measured yet:
+  the note in main.cpp (run 299) has ~10 MB per car and a race load that waits forever when the pool is short.
+  Tier 3 (profile 2, the finished career: the Quick Race starts on a tier 3 Camaro; QR_PROFILE=2 in work/near.sh,
+  bot_qr_filter=0 for a circuit, without it the list opened on a solo checkpoint race: run top1, seen in the picture):
+  run top2 (53000 / track 57000 + 6000): 8 racers with a car, counted 51176 KB, really used ~14.4 MB (free 38633 of
+  53000; 4 models), 0 errors, valid at 27.2 fps. Control top3 at the old sizes: 7 cars ("without a car: BAKER"),
+  ~14.9 MB used. (Measured at the race start with a Camaro field; not the peak during the load, and not the exotics of
+  issue #1, whose ~10 MB per car note is therefore not refuted.)
+  The line "d3d9: guest memory exhausted, ~2200 kept texture levels (12 MB) dropped" (the kept-texture fallback at the
+  race load) is in top2 AND top3, in rec5 (old sizes) and rec9 (new), not in rec2/3/7 (old) or rec4/6/8 (65000 /
+  51000): not tied to the eighth car.
+  The game's own "lite" racers: 0x668af3 sets a flag when the race has more than 6 opponents; then every opponent's
+  record +0x40 is 1 (0x669853), the creator gets flag 0x20, the size is the RacingLite row (1600 KB) and no crew car
+  is made (0x668e08). The Quick Race here has 6 opponents plus the crew car: full-size racers.
+  Fix (build gt21, not committed yet): defaults stream_subpool_kb 46000 -> 53000 (8 racers 51176 + two traffic
+  models), stream_track_kb 64000 -> 57000 (+6000 with DMR = 63000): the pool's total is unchanged. A track part set by
+  hand keeps the cars' default within the old total; city_packs=off keeps 46000 / 46000. Settings table and README
+  follow. The other way (lower the 6397 in the table 0x00a77440 with a write at boot, no memory moved) was left: the
+  count is the only thing that keeps the loader from running out of real room, and that case is a race load that
+  never ends. Run rec9 (defaults, profile 1): 8 cars, 0 errors, valid at 27.4 fps, 36.7 of 53 MB of the car part free.
+  Career run on the new sizes (psoak, build gt21, 25 min, career3 cfg): 0 errors, 0 crash lines, no "track_stream: out
+  of track pool memory" line, 28.4 fps in 3D (asoak 28.x), 7 races loaded. By the race_order lines every one of its six
+  8-racer races has eight cars; the run at the old sizes (asoak) has one racer without a car in 4 of 4 such races (its
+  12-racer race, the game's lite racers, has all). Kept-texture fallback lines: 25 (asoak 20, lsoak2 18; other races).
+  The "race_record" / "car_budget" lines come once per race status address, so mostly for a run's first race only.
+  Speed, new sizes (8 cars) against old (7 cars), three pairs among the other cars (runs epr_*, build gt21, all six
+  valid): new 27.2 27.9 27.2 (27.46), old 26.1 27.7 28.5 (27.45) fps; pairs +1.1 +0.2 -1.3 = +0.0 +- 0.7: not
+  measurable at that width (the covariate figures are left out: "cars near" would absorb the extra car itself);
+  slowest quarter 24.9 / 24.3.
+  Kept-texture fallback: 2 of 3 races in each arm. 0 errors in all six. Old arm: "without a car" in 3 of 3, new: 0 of 3.
+  Closing checks: no "memory: guest exhausted" report, no "track_stream: out of track pool memory" and no "city_packs:
+  no room" line in psoak, asoak, lsoak2, the six epr races, rec9 and top2; 7 city section loads and 20 large heap
+  blocks in each of the three career runs. psoak's "7 races loaded, 6 different" is the watcher counting race
+  parameter addresses: one address came twice (races 3 and 5), the bot won both. Free-roam city run on the new sizes
+  (froam8, 240 s, the release test's settings): 29.9 fps in 3D, 0 errors, none of the lines above, pictures normal.
+  Open: the peak during a race load with the heaviest cars; a longer free-roam drive across the city at 63 MB.
+  A settings file with a hand-set track part of 58000 or more keeps the old 46000 for cars (seven racers), while the
+  start-up screen shows the default 53000: the log line has the real value.

@@ -2251,9 +2251,6 @@ int main(int, char**)
         // more than 36 MB (run 299: 33.7 MB taken, still loading); with too little the car loader 0xb77018 waits
         // for room forever and the race never starts (runs 294-299, issue #1). The extra 22 MB: 10 MB more arena
         // (memmap.cpp), the rest from the reclaimable buffer and texture copies.
-        const int subPoolKb = pf::Config::getInt("stream_subpool_kb", 46000);
-        app.getMemory<x86::reg32>(0x00a62c48) = x86::reg32(subPoolKb);
-        pf::logInfo("memory: streaming sub-pool [0xa62c48] %d KB (PC: 65000)", subPoolKb);
         // Track part of that pool: 0x445c000 / 0x441c000 in the PC code (006b6ef2, 00699a68), patched by
         // generate.py PATCHES to read the slot 0x00c2b400.
         // Run 78: 20 MB left the free roam waiting 8-9 s for track sections at every new area (frozen picture,
@@ -2261,17 +2258,33 @@ int main(int, char**)
         // 46 MB since 2026-11-18: with 50 MB the career load after the intro race lacked ~300 KB of main heap
         // (stopgap until the 74 MB city section is handled; confirmed by the user).
         // With the DMR plugin the arena is 8 MB larger and 6 MB of that go to the track pool, on top of the setting.
-        // 64 MB since the city's 74 MB texture section loads pack by pack (city_packs.cpp): 72.6 MB of the arena no
-        // longer stay empty for it. A settings file that still holds the old default 46000 gets the new one.
+        // 64 MB from v0.8.8 on, since the city's 74 MB texture section loads pack by pack (city_packs.cpp): 72.6 MB
+        // of the arena no longer stay empty for it. A settings file that still holds the old default 46000 gets
+        // the new one.
+        // 57 MB (and 53 MB of cars, below) since the eighth racer: the vehicle creator counts a flat 6397 KB per
+        // racing car (table 0x00a77440, 007b1240) against the car part and creates no car that would not fit
+        // (006d86f0, without a message): 7 racers = 44779 KB fitted the old 46000 KB, the eighth (51176 KB) did not
+        // and stood in the results without a car; ~1.2 MB were left for traffic models (one). 53000 KB hold 8
+        // racers and two traffic models. The 7 MB come from the track part, so the pool's total stays the same.
+        // (What the cars really take there is far less, ~14-15 MB for 8 tier 3 racers of 4 models, runs top2 /
+        // rec8: but the game's count is what decides, and a loader out of real room waits forever, see above.)
         const int dmrBonusKb = win32::MemMap::dmrTrackBonusKb();
-        // With city_packs=off the 72.6 MB reservation is back, and the old 46 MB pool with it.
-        int trackSetting = nfsc::citypacks::enabled() ? 64000 : 46000;
+        // With city_packs=off the 72.6 MB reservation is back, and the old pools with it (46 MB each).
+        const bool pieces = nfsc::citypacks::enabled();
+        const int trackDefault = pieces ? 57000 : 46000;
+        int trackSetting = trackDefault;
         const bool trackSet = pf::Config::tryGetInt("stream_track_kb", &trackSetting);
-        if (trackSet && trackSetting == 46000 && nfsc::citypacks::enabled())
+        if (trackSet && trackSetting == 46000 && pieces)
         {
-            trackSetting = 64000;
-            pf::logInfo("memory: stream_track_kb=46000 (the default until v0.8.7) read as the new default 64000");
+            trackSetting = trackDefault;
+            pf::logInfo("memory: stream_track_kb=46000 (the default until v0.8.7) read as the new default %d",
+                        trackDefault);
         }
+        // A track part set by hand keeps the cars' default within the old total (46000 + 64000).
+        const int subPoolDefault = pieces ? std::max(46000, std::min(53000, 110000 - trackSetting)) : 46000;
+        const int subPoolKb = pf::Config::getInt("stream_subpool_kb", subPoolDefault);
+        app.getMemory<x86::reg32>(0x00a62c48) = x86::reg32(subPoolKb);
+        pf::logInfo("memory: streaming sub-pool [0xa62c48] %d KB (PC: 65000)", subPoolKb);
         const int trackKb = trackSetting + dmrBonusKb;
         app.getMemory<x86::reg32>(0x00c2b400) = x86::reg32(trackKb) * 1024u;
         pf::logInfo("memory: streaming track part [0xc2b400] %d KB (PC: 70000; +%d KB with DMR)", trackKb, dmrBonusKb);
