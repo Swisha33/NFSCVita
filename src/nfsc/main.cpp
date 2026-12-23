@@ -967,6 +967,27 @@ void shaderDetailPresent(win32::WinApplication* app, x86::CPU& cpu)
 // (table 0xa84c20, 00470d80; free list at pool + 4: [node] next, [node + 8] size, as 00476560 walks it). The audio
 // pool is pool [0xa59958] (0051f7c1), [0xa8c2c0] bytes: how much of its 32 MB the sound banks really take, to size
 // audio_pool_kb (guest memory for the city section's 74 MB load buffer, run 253).
+// pool_log, the track part: the track streamer plans against pool 7 (007a7147: 004750c0(7), bytes free), which is not
+// in the table 0xa84c20 but an entry of the override table ([0xa84b24 + 7 * 16]: +8 base, +0xc size, +0x18 the free
+// call). Asked through the game's own call once a frame on the bot's path; pool [0xa7974c] is the CAR part.
+x86::reg32 s_trackFree = 0, s_trackLow = 0xffffffffu, s_trackOther = 0, s_trackOtherLow = 0xffffffffu, s_trackReads = 0;
+void trackPoolSample(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyInt setting;
+    if (setting.get("pool_log", 0) <= 0 || !rc::ld32(0x00a84b24 + 7 * 16))
+        return;
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    s_trackFree = g.call(0x004750c0, 0, {7});
+    s_trackOther = g.call(0x004750f0, 0, {7});
+    s_trackLow = std::min(s_trackLow, s_trackFree);
+    s_trackOtherLow = std::min(s_trackOtherLow, s_trackOther);
+    ++s_trackReads;
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
+}
+
 void poolLogPresent(win32::WinApplication* app)
 {
     static pf::LazyInt s_every_setting;
@@ -974,16 +995,44 @@ void poolLogPresent(win32::WinApplication* app)
     static uint64_t s_next = 0;
     if (!s_every)
         return;
-    const uint64_t now = sceKernelGetProcessTimeWide();
-    if (now < s_next)
-        return;
-    s_next = now + s_every;
     const auto word = [](x86::reg32 address) {
         x86::reg32 value = 0;
         if (win32::MemMap::isGuestRange(address, 4))
             memcpy(&value, win32::g_guestBase + address, 4);
         return value;
     };
+    // The car part (pool id [0xa7974c], stream_subpool_kb) is read every frame: its lowest free figure between two
+    // lines. The track part is pool 7 (trackPoolSample above).
+    static x86::reg32 s_low = 0xffffffffu, s_lowLargest = 0, s_lowest = 0xffffffffu;
+    static uint32_t s_reads = 0;
+    const x86::reg32 streamId = word(0x00a7974c), streamPool = streamId < 64 ? word(0x00a84c20 + streamId * 4) : 0;
+    x86::reg32 streamFree = 0, streamLargest = 0, streamBlocks = 0;
+    if (streamPool)
+    {
+        for (x86::reg32 node = word(streamPool + 4); node && node != streamPool + 4 && streamBlocks < 4000; node = word(node))
+        {
+            const x86::reg32 size = word(node + 8);
+            streamLargest = std::max(streamLargest, size);
+            streamFree += size;
+            ++streamBlocks;
+        }
+        if (streamFree < s_low)
+            s_low = streamFree, s_lowLargest = streamLargest;
+        s_lowest = std::min(s_lowest, streamFree);
+        ++s_reads;
+    }
+    // The track streamer's own sums (0xb70650; 007a43a0 returns [+0x734] - [+0x738], recomputed by 007a2700 when its
+    // section table changed): what it holds against what it wants, as it stood at each frame.
+    static x86::reg32 s_wantHigh = 0;
+    s_wantHigh = std::max(s_wantHigh, word(0x00b70650 + 0x738));
+    // [+0x208]: the room 007a7060 found left after everything it wants (free of pool 7 - still to load - given up +
+    // what it could still unload), written at 007a7218 each time it plans.
+    static int32_t s_roomLow = 0x7fffffff;
+    s_roomLow = std::min(s_roomLow, int32_t(word(0x00b70650 + 0x208)));
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (now < s_next)
+        return;
+    s_next = now + s_every;
     const x86::reg32 audioPool = word(0x00a59958);
     char line[512];
     int length = 0;
@@ -1009,6 +1058,32 @@ void poolLogPresent(win32::WinApplication* app)
     }
     pf::logInfo("pool_log: audio pool %u KB; [a85384] %u [a4e298] %u; pools%s", unsigned(word(0x00a8c2c0) / 1024),
                 unsigned(word(0x00a85384)), unsigned(word(0x00a4e298)), line);
+    if (streamPool)
+        pf::logInfo("pool_log: car pool %u: %u KB free in %u blocks, largest %u KB; lowest since the last line %u KB "
+                    "(largest then %u KB, %u reads); lowest so far %u KB; game flow %u; streamer +0x734 %u KB, +0x738 %u "
+                    "KB (highest %u KB), not loaded %u sections / %u KB; streamer's room +0x208 %d KB (lowest %d KB)",
+                    unsigned(streamId),
+                    unsigned(streamFree / 1024), unsigned(streamBlocks), unsigned(streamLargest / 1024),
+                    unsigned(s_low / 1024), unsigned(s_lowLargest / 1024), unsigned(s_reads), unsigned(s_lowest / 1024),
+                    unsigned(word(0x00a99bbc)), unsigned(word(0x00b70650 + 0x734) / 1024),
+                    unsigned(word(0x00b70650 + 0x738) / 1024), unsigned(s_wantHigh / 1024),
+                    unsigned(word(0x00b70650 + 0x214)), unsigned(word(0x00b70650 + 0x210) / 1024),
+                    int(int32_t(word(0x00b70650 + 0x208)) / 1024), int(s_roomLow / 1024));
+    s_wantHigh = 0;
+    s_roomLow = 0x7fffffff;
+    if (const x86::reg32 info = word(0x00a84b24 + 7 * 16))
+    {
+        pf::logInfo("pool_log: track pool 7: base %08x, %u KB; free %u KB (lowest since the last line %u KB), 004750f0(7) "
+                    "%u KB (lowest %u KB), %u reads", unsigned(word(info + 8)), unsigned(word(info + 0xc) / 1024),
+                    unsigned(s_trackFree / 1024), unsigned(s_trackLow / 1024), unsigned(s_trackOther / 1024),
+                    unsigned(s_trackOtherLow / 1024), unsigned(s_trackReads));
+        s_trackLow = s_trackOtherLow = 0xffffffffu;
+        s_trackReads = 0;
+        win32::MemMap::logMap("pool_log", false);
+    }
+    s_low = 0xffffffffu;
+    s_lowLargest = 0;
+    s_reads = 0;
 }
 
 // Setting pool_fill (default on = the game): the game's free 004758e0 fills every freed block with 0xeeeeeeee (rep stosd at
@@ -1729,6 +1804,30 @@ void botShortcutsPresent(win32::WinApplication* app, x86::CPU& cpu)
     const x86::reg32 simable = g.call(rc::ld32(rc::ld32(player) + 4), player, {});
     const x86::reg32 vehicle = simable ? g.call(0x0060cb50, rc::ld32(simable + 4), {0x004036a0}) : 0;
     const x86::reg32 nav = vehicle ? g.call(rc::ld32(rc::ld32(vehicle) + 0x4c), vehicle, {}) : 0;
+    // race_pack_log: where the bot's car is, every 10 s (free roam has no racer list to take it from). The position as
+    // race_cars.cpp racerOrder reads it: simable virtual +0x54 (rigid body), its virtual +0x20.
+    static pf::LazyBool s_positionSetting;
+    static uint32_t s_positionCalls = 0;
+    if (simable && s_positionSetting.get("race_pack_log", false) && s_positionCalls++ % 10 == 0)
+    {
+        const x86::reg32 body = g.call(rc::ld32(rc::ld32(simable) + 0x54), simable, {});
+        const x86::reg32 at = body ? g.call(rc::ld32(rc::ld32(body) + 0x20), body, {}) : 0;
+        if (at)
+        {
+            static float s_x = 0, s_y = 0, s_z = 0;
+            static double s_total = 0;
+            static bool s_known = false;
+            const float x = rc::ldf32(at), y = rc::ldf32(at + 4), z = rc::ldf32(at + 8);
+            const double step = s_known ? std::sqrt(double(x - s_x) * (x - s_x) + double(y - s_y) * (y - s_y) +
+                                                    double(z - s_z) * (z - s_z)) : 0.0;
+            if (step < 2000.0)      // a warp or a new race is not driven distance
+                s_total += step;
+            s_x = x, s_y = y, s_z = z;
+            s_known = true;
+            pf::logInfo("bot_pos: %.0f %.0f %.0f, %.0f m in the last 10 calls, %.0f m driven in all", double(x), double(y),
+                        double(z), step, s_total);
+        }
+    }
     static uint32_t s_seen = 0;
     if (s_seen++ < 6 || s_seen % 120 == 0)
         pf::logInfo("bot_shortcuts: simable %08x vehicle %08x navigation %08x type %d", unsigned(simable),
@@ -1739,6 +1838,118 @@ void botShortcutsPresent(win32::WinApplication* app, x86::CPU& cpu)
         if (s_switched++ < 5 || s_switched % 50 == 0)
             pf::logInfo("bot_shortcuts: the bot's navigation %08x switched from racer (4) to type %d (%u times)",
                         unsigned(nav), s_botShortcuts, unsigned(s_switched));
+    }
+    cpu.eax = eax;
+    cpu.ecx = ecx;
+    cpu.edx = edx;
+}
+
+// Setting bot_sweep (development; default off): in free roam the track streamer is sent to one point after another
+// of ux0:data/NFSCVITA/sweep.txt (lines "label x y" in the coordinates of the section tables; made by
+// work/sweep_points.py from the game's own tables, never part of the repository), the way the GPS warp preloads the
+// world at its target: 0079a3e0, 00764d40(&position, 0) (which turns a simulation position (x, up, z) into the
+// tables' (z, -x)), then the loading pump 006b7890 while 007a7e80 says the streamer loads. One log line per point:
+// what the track part (pool 7, 004750c0(7)) had free at its lowest, and the sections the streamer gave up for lack
+// of room ([+0x214] count, [+0x210] bytes, [+0x218..] sections, as load_trace.cpp logs them), taken at their highest
+// during the loading. Checks a size of the track part against every place of the city in one run. The whole list
+// is worked off inside one frame (the game's own frame would send the streamer back to the camera after every
+// point, and each point would load from nothing): the picture stands until the list is done, and the stall
+// watchdog is told a frame passed at every point. LIMIT: this sets position slot 0 without a velocity; the game's
+// frame update 0079a170 also passes velocity and direction, and 007a44b0 looks ahead with them. Whether the sweep
+// sees what driving sees is decided by a control at a track part that is known to give up sections (52 MB).
+void sweepPresent(win32::WinApplication* app, x86::CPU& cpu)
+{
+    static pf::LazyBool on_setting;
+    if (!on_setting.get("bot_sweep", false))
+        return;
+    struct Point { char label[16]; float x, y; };
+    static std::vector<Point> s_points;
+    static size_t s_next = 0;
+    static unsigned s_frames = 0, s_dropPoints = 0;
+    static bool s_read = false, s_done = false, s_inside = false;
+    // The loading pump presents frames, and each of them comes back here (run sweepc2: 84 nested sweeps).
+    if (s_inside)
+        return;
+    if (!s_read)
+    {
+        s_read = true;
+        if (FILE* file = fopen("ux0:data/NFSCVITA/sweep.txt", "r"))
+        {
+            Point point;
+            while (fscanf(file, "%15s %f %f", point.label, &point.x, &point.y) == 3)
+                s_points.push_back(point);
+            fclose(file);
+        }
+        pf::logInfo("bot_sweep: %u points read from sweep.txt", unsigned(s_points.size()));
+    }
+    if (s_done || s_points.empty() || app->getMemory<x86::reg32>(0x00a99bbc) != 6 || s_screenInControl)
+    {
+        s_frames = 0;
+        return;
+    }
+    if (++s_frames < 300)
+        return;
+    const x86::reg32 eax = cpu.eax, ecx = cpu.ecx, edx = cpu.edx;
+    GuestCall g{app, cpu, (cpu.esp - 0x200) & ~0xfu};
+    const x86::reg32 pos = g.at;
+    g.at -= 0x20;
+    const x86::reg32 streamer = 0x00b70650;
+    pf::logInfo("bot_sweep: starting, the game's own frame does not run until the list is done");
+    s_inside = true;
+    while (s_next < s_points.size())
+    {
+        app->noteFrame();
+        const Point& point = s_points[s_next++];
+        const uint64_t start = pf::ticksUs();
+        app->getMemory<float>(pos) = -point.y;
+        app->getMemory<float>(pos + 4) = 0.0f;
+        app->getMemory<float>(pos + 8) = point.x;
+        g.call(0x0079a3e0, streamer, {});
+        g.call(0x00764d40, 0, {pos, 0});
+        unsigned pumps = 0;
+        x86::reg32 lowest = 0xffffffffu, dropBytes = 0, dropCount = 0, dropped[8] = {};
+        bool more = true;
+        while (more && pumps < 20000)
+        {
+            more = (g.call(0x007a7e80, streamer, {}) & 0xff) != 0;
+            if (more)
+            {
+                g.call(0x006b7890, 0, {});
+                ++pumps;
+            }
+            lowest = std::min<x86::reg32>(lowest, g.call(0x004750c0, 0, {7}));
+            const x86::reg32 count = rc::ld32(streamer + 0x214), bytes = rc::ld32(streamer + 0x210);
+            if (count && bytes >= dropBytes)
+            {
+                dropBytes = bytes;
+                dropCount = count;
+                for (x86::reg32 i = 0; i < 8; ++i)
+                    dropped[i] = i < count ? rc::ld32(streamer + 0x218 + i * 4) : 0;
+            }
+        }
+        char ids[96];
+        int at = 0;
+        ids[0] = 0;
+        for (x86::reg32 i = 0; i < 8 && at < int(sizeof(ids)) - 12; ++i)
+        {
+            if (dropped[i])
+                at += snprintf(ids + at, sizeof(ids) - size_t(at), " %d", int(int16_t(rc::ld16(dropped[i] + 8))));
+        }
+        if (dropCount)
+            ++s_dropPoints;
+        pf::logInfo("bot_sweep: %u/%u %s (%.0f %.0f): %u pumps, %u ms, track part lowest free %u KB, now %u KB; "
+                    "%u wanted, %u loaded; given up %u section(s) %u KB:%s", unsigned(s_next),
+                    unsigned(s_points.size()), point.label, point.x, point.y, pumps,
+                    unsigned((pf::ticksUs() - start) / 1000), unsigned(lowest / 1024),
+                    unsigned(g.call(0x004750c0, 0, {7}) / 1024), unsigned(rc::ld32(streamer + 0x32c)),
+                    unsigned(rc::ld32(streamer + 0x24) + rc::ld32(streamer + 0x28)), unsigned(dropCount),
+                    unsigned(dropBytes / 1024), dropCount ? ids : " none");
+    }
+    s_inside = false;
+    if (s_next >= s_points.size())
+    {
+        s_done = true;
+        pf::logInfo("bot_sweep: done, %u points, %u with sections given up", unsigned(s_points.size()), s_dropPoints);
     }
     cpu.eax = eax;
     cpu.ecx = ecx;
@@ -1762,6 +1973,8 @@ void botFrame(win32::WinApplication* app, x86::CPU& cpu)
     if (s_botShortcuts > 0)
         botShortcutsPresent(app, cpu);
     gpsWarpPresent(app, cpu);
+    trackPoolSample(app, cpu);
+    sweepPresent(app, cpu);
 }
 
 void framePresent(win32::WinApplication* app, x86::CPU& cpu)
@@ -2261,17 +2474,19 @@ int main(int, char**)
         // 64 MB from v0.8.8 on, since the city's 74 MB texture section loads pack by pack (city_packs.cpp): 72.6 MB
         // of the arena no longer stay empty for it. A settings file that still holds the old default 46000 gets
         // the new one.
-        // 57 MB (and 53 MB of cars, below) since the eighth racer: the vehicle creator counts a flat 6397 KB per
-        // racing car (table 0x00a77440, 007b1240) against the car part and creates no car that would not fit
-        // (006d86f0, without a message): 7 racers = 44779 KB fitted the old 46000 KB, the eighth (51176 KB) did not
-        // and stood in the results without a car; ~1.2 MB were left for traffic models (one). 53000 KB hold 8
-        // racers and two traffic models. The 7 MB come from the track part, so the pool's total stays the same.
-        // (What the cars really take there is far less, ~14-15 MB for 8 tier 3 racers of 4 models, runs top2 /
-        // rec8: but the game's count is what decides, and a loader out of real room waits forever, see above.)
+        // The eighth racer: the vehicle creator counts a flat 6397 KB per racing car (table 0x00a77440, 007b1240)
+        // against the car part and creates no car that would not fit (006d86f0, without a message): 7 racers =
+        // 44779 KB fitted 46000 KB, the eighth (51176 KB) did not and stood in the results without a car. What the
+        // cars really take is far less (14-15 MB for 8 tier 3 racers of 4 models; the car part's use peaked at
+        // 32 MB in career runs). First fix (2026-12-23 morning): car part 53000 KB, taken from the track part (63
+        // instead of 70 MB). But the old 52 MB track part gave up 12-22 MB of sections while driving from one
+        // section of the casino district into the next, and those amounts fit two sections' sets at full size
+        // (206 + 221 = 69.7 MB): 63 MB would give up ~7 MB there. So the pools stay as released (cars 46000, track
+        // 64000 + 6000) and the COUNT gets smaller instead: see racerKb below.
         const int dmrBonusKb = win32::MemMap::dmrTrackBonusKb();
         // With city_packs=off the 72.6 MB reservation is back, and the old pools with it (46 MB each).
         const bool pieces = nfsc::citypacks::enabled();
-        const int trackDefault = pieces ? 57000 : 46000;
+        const int trackDefault = pieces ? 64000 : 46000;
         int trackSetting = trackDefault;
         const bool trackSet = pf::Config::tryGetInt("stream_track_kb", &trackSetting);
         if (trackSet && trackSetting == 46000 && pieces)
@@ -2280,11 +2495,31 @@ int main(int, char**)
             pf::logInfo("memory: stream_track_kb=46000 (the default until v0.8.7) read as the new default %d",
                         trackDefault);
         }
-        // A track part set by hand keeps the cars' default within the old total (46000 + 64000).
-        const int subPoolDefault = pieces ? std::max(46000, std::min(53000, 110000 - trackSetting)) : 46000;
-        const int subPoolKb = pf::Config::getInt("stream_subpool_kb", subPoolDefault);
+        const int subPoolKb = pf::Config::getInt("stream_subpool_kb", 46000);
         app.getMemory<x86::reg32>(0x00a62c48) = x86::reg32(subPoolKb);
         pf::logInfo("memory: streaming sub-pool [0xa62c48] %d KB (PC: 65000)", subPoolKb);
+        // The count per racing car: the table's entries "Player" (0x00a77440) and "Racing" (0x00a77460) hold 6397
+        // KB at +0x10, which 007b1240 returns for a car of that use (its only reader). Eight racers are counted so
+        // that they fit the car part with 1824 KB left for traffic models (what 53000 KB left after 8 x 6397), but
+        // never as less than the 5522 KB of the default 46000 KB: a smaller car part holds fewer racers, as before,
+        // and does not count cars into room they do not have (their real use peaked at 32 MB in career runs).
+        // Setting car_count_kb sets the number by hand (0 = this rule; 6397 = the game's own).
+        int racerKb = pf::Config::getInt("car_count_kb", 0);
+        if (racerKb <= 0)
+            racerKb = std::max(5522, std::min(6397, (subPoolKb - 1824) / 8));
+        if (app.getMemory<x86::reg32>(0x00a77450) == 6397 && app.getMemory<x86::reg32>(0x00a77470) == 6397)
+        {
+            app.getMemory<x86::reg32>(0x00a77450) = x86::reg32(racerKb);
+            app.getMemory<x86::reg32>(0x00a77470) = x86::reg32(racerKb);
+            pf::logInfo("memory: a racing car counts %d KB against the car part (the game's table: 6397): eight are "
+                        "%d of %d KB", racerKb, racerKb * 8, subPoolKb);
+        }
+        else
+        {
+            pf::logError("memory: the car size table does not hold 6397 KB (%u, %u): left alone",
+                         unsigned(app.getMemory<x86::reg32>(0x00a77450)),
+                         unsigned(app.getMemory<x86::reg32>(0x00a77470)));
+        }
         const int trackKb = trackSetting + dmrBonusKb;
         app.getMemory<x86::reg32>(0x00c2b400) = x86::reg32(trackKb) * 1024u;
         pf::logInfo("memory: streaming track part [0xc2b400] %d KB (PC: 70000; +%d KB with DMR)", trackKb, dmrBonusKb);

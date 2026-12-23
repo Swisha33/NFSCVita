@@ -80,8 +80,8 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
   at 500). The port sets the bus and GPU clocks itself but leaves the CPU clock to you (see `cpu_clock` under
   [Settings](#settings)).
 - [DMR](https://github.com/GrapheneCt/DMR) (required, firmware 3.65): it raises the memory a game may use from 365 to
-  381 MiB. The port keeps it free for the graphics heaps and the video decoder, and gives 6 MB more to the track
-  streaming pool (63 MB; the PC has 70).
+  381 MiB. The port keeps it free for the graphics heaps and the video decoder, and makes the track streaming pool
+  as large as on PC (70 MB).
 
 ## Install
 
@@ -267,8 +267,8 @@ in its Options menu and are kept between starts.
 | `touch_rear_ul_menu`, `_ur_menu`, `_ll_menu`, `_lr_menu` | `l2_r2` (upper corners), `l3_r3` (lower corners), or any menu action of `btn_..._menu` | What each rear corner does in menus (the names of the console prompts' buttons) |
 | `ug2_layout` | `on` (default), `off` | With `button_layout=game`: the Vita button layout above for a new profile, or the game's generic controller layout |
 | `use_core3` | `on` (default), `off` | Use the fourth core when CapUnlocker opens it |
-| `stream_track_kb` | `57000` (default) | Size of the track streaming pool in KB (6000 more with the DMR plugin) |
-| `stream_subpool_kb` | `53000` (default) | Car part of the streaming pool in KB; the game counts 6397 per racing car, so under 52000 the eighth racer of a race gets no car |
+| `stream_track_kb` | `64000` (default) | Size of the track streaming pool in KB (6000 more with the DMR plugin, which makes the PC's 70000) |
+| `stream_subpool_kb` | `46000` (default) | Car part of the streaming pool in KB; smaller can stop a race with top-tier cars from loading |
 | `load_slice` | `on` (default), `off` | Loads streamed track sections over several frames while driving, so the game hitches less |
 | `race_traffic` | `0`-`100` (default `100`) | Traffic in races, in percent of the race's own traffic setting; free roam is not changed |
 | `race_ai_skip` | `1`-`4` (default `1`) | Far race opponents think only every Nth frame; their physics still runs every frame |
@@ -286,8 +286,8 @@ in its Options menu and are kept between starts.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
   them they play at full speed (intro movies 30 fps, the start-screen movie 20 fps); only the first movie (the EA
   logo) starts with a short pause of about 0.3 s.
-- Memory is tight. The streaming pool is split 63 MB for the track (with DMR; PC 70) and 53 MB for cars (PC 65):
-  enough for all eight racers of a race, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
+- Memory is tight. The track streaming pool has the PC's size (70 MB with DMR); the car pool is smaller (46 MB, PC
+  65), which is enough for all eight racers of a race, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
 - `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing (about 29 to 38 fps in free roam, no gain in
   races); keep the default `30` for smooth play.

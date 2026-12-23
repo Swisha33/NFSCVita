@@ -2112,3 +2112,138 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   Open: the peak during a race load with the heaviest cars; a longer free-roam drive across the city at 63 MB.
   A settings file with a hand-set track part of 58000 or more keeps the old 46000 for cars (seven racers), while the
   start-up screen shows the default 53000: the log line has the real value.
+- **Track part at 63 MB: what it has to hold (2026-12-23 morning, commit b6beb0a = the new sizes; not finished).**
+  Last night's runs at 63 MB never entered the district that ran short at 52 MB: none of psoak, epr_*, rec9, top2,
+  froam8 read section B41 (241) or B44 (244). Old logs at 52 MB (12-19 / 12-20, before the city loaded in pieces)
+  dropped 17-22 MB of needed sections 181-190 / 244-261 in ONE district (a casino-district circuit: vita_gear1 3rd
+  career race, vita_challenge_medium_1219 9th race; B41 alone in free roam, vita_psoak4_1); at 70 MB msoak3 and hsoak1
+  read B41 five times each without a drop.
+  - The game's own tables (TRACKS/L5RA.BUN; work/sections_static.py): 0x34110 = 962 streamed sections of 0x5c bytes
+    (name, number +8, file offset +0x14, size +0x18, perm size +0x20 = what stays after the load, centre +0x28,
+    radius +0x30); 0x34153 = 572 drivable sections with their visible lists; 0x34155 = 94 loading sections (0x4c:
+    name +8, drivable numbers +0x1a, extra numbers +0x3c); 0x34152 = boundary polygons (number +8, point count +0xa,
+    box +0x18, centre +0x28, points +0x30). Every streamed section is in some visible list except X0 / Y0 / Z0
+    (2400 / 2500 / 2600: 13.5 MB that stay for the whole track). A logged position (sim x, up, z) is the tables'
+    (z, -x): 59 of 59 logged positions fall inside a drivable polygon.
+  - Model, NOT proven: resident = 13.5 MB + the perm sizes of everything visible from the drivable section (with its
+    loading section). Heaviest section 206: 39.8 MB by perm sizes, 54.6 MB by full sizes; median 26 MB. Two mutually
+    visible sections together: at most 51.8 MB by perm sizes (209 + 218), 73.5 MB by full sizes. The ten heaviest
+    are all 2xx / 1xx / 3xx: the district of the old drops. What the old drop lines say: each names sections that
+    only ONE drivable section sees together (206, 218 or 201, the three heaviest), and the amounts fit two sections'
+    sets at full size against the 52000 KB part (206 + 221: 69737 - 52000 + 16 = 17753 KB; the line says 17758 KB;
+    209 + 218: 21487 against 22609). But the 32 MB runs (PGO recording) dropped only 1-5 MB where that rule would
+    drop far more, so the rule is not "everything wanted at full size" in general: unknown whether loaded sections
+    count at their perm size and only waiting ones at full size. Until the device says otherwise, "63 MB is enough
+    there" is NOT shown, by model or by run. If the full-size reading holds, 63 MB drops about 7 MB more in that
+    district than 70 MB does (which would itself drop a little at 209 + 218).
+  - The streamer's own arithmetic (007a7060): unload what is loaded and not wanted (lowest priority +0x38 first),
+    then while "still to load (0079ea00) + 0x4000 > free of pool 7 (004750c0(7))": give up one wanted section (007a2b30
+    picks, 007a2a90 adds its full size [+0x18] to [+0x210] and the count [+0x214]); at the end [+0x208] = free - still
+    to load - given up + what it could still unload. Pool 7 is not in the pool table 0xa84c20 but an override entry
+    ([0xa84b24 + 7 * 16]: +8 base, +0xc size, +0x18 the free call). Not read to the end (0079ea00, 007a2700).
+  - CORRECTION: run tour1's "streaming pool" figures (33.7 MB lowest free) were the CAR part: pool [0xa7974c] is the
+    cars' pool (never above 53000 KB free, the same numbers as last night's car_budget lines). tour1 says nothing
+    about the track part. What it does show: Quick Race circuit 1 of profile 2, 8 cars, five races: the cars use at
+    most 19.3 of the 53 MB, 0 dropped sections, 0 fallback lines, 27-28 fps.
+  - Tools (dev, main.cpp, NOT committed): pool_log=N prints "pool_log: car pool" (read every frame, lowest between
+    two lines; with the streamer's [+0x734], [+0x738], not-loaded count and its own room figure [+0x208]) and
+    "pool_log: track pool 7" (base, size, free by the game's own call once a frame, lowest between two lines);
+    race_pack_log=on prints "bot_pos:" every ~10 s (free roam too). work/tour_eval.py LOG [PNG]: per race the cars,
+    both pools' lowest free, dropped sections, the sections driven through. Build work/gt26.self; NONE of the new
+    lines after gt22's has run on the device yet: read the first "track pool 7" line at the early screen check.
+  - Two runs were useless and stopped by the screen check: tight1 (bot_run.sh loads the USER's finished career: the
+    old WorldMapMain path finds no event there; career runs need career_soak.sh with a SOAK_DIR) and tour1's list
+    step ("right" pressed while FeWorldMapQuickList was still fading in: the same circuit five times).
+  - The Vita stopped answering at 07:53 (ports open, no reply, ping fine) while screenshots were fetched after
+    tour1 was stopped with the game still racing. No reboot command sent. It still holds the test build and cfg.
+  - NEXT, when the Vita is back: restore it; career run from the state gear1 started with (work/soak_save9 =
+    soak_save/hist/ATurbo_power3) and from msoak3's start (work/soak_save10 = soak_save2/hist/ATurbo_msoak2) on gt26
+    with work/nfscvita_tight1.cfg (gear1's settings + pool_log=10 + race_pack_log=on): B41 must load, no drop line,
+    and the track pool's lowest free figure and the game's own room figure say how much is left. A drop line = same run at stream_track_kb=64000;
+    stream_subpool_kb=46000 before anything is blamed on the split.
+
+## Crash at a race load: the city loader's 11.2 MB buffer; freeze of 07:53; sound gaps (2026-12-23, 08:45-11:30)
+- Vita back at 08:43 (restarted by the user), restored (release v0.9.0, user cfg, saves = work/soak_backup_1220).
+- **Freeze 07:53 (run tour1, gt22, 997 s in):** the log says "stall: no frame for 8 s, execution lock held" by guest
+  thread 0x7 (entry 0094c740: `while ([0xbcbfbc]) { 0097ea10(); Sleep(50); }`; 0097ea10 runs a callback list
+  under EA's mutex 0094c800 / 0094c8f0). The watchdog kept writing for 49 min while vitacompanion accepted
+  connections and never answered. It fell together with my bulk FTP fetch of screenshots during a race. Cause not
+  known, no control. Safety added (src/lib/winapp.cpp): lock_boost takes its priority raise back once the game
+  thread has waited 200 ms (line "exec_lock: the game thread has waited ..."; ~20 of them in a 20 min career run,
+  mostly at loading), and the stall report prints the wait state. Rule: never fetch files in bulk while a race runs.
+- **Crash (run tight3, gt27, 20:30, sixth race load):** "[fatal] guest memory exhausted (requested 11492480 bytes)":
+  arena 243712 KB, 48532 KB free in 40 ranges, the largest 10400 KB. The block is the piece buffer of city_packs
+  (city_packs.cpp, since v0.8.8): taken and released at every load of section 2500, normally at 0x03a9d000. Nothing
+  keeps a range for it, so release v0.9.0 can crash the same way. Seen once in about 60 logged race loads. The
+  repeat from the same start (tight4, gt28, 7 loads) did not crash: before each load ~42 MB free in 10-12 ranges,
+  the largest 18.2 MB, the second 13.4 MB = 7 MB of headroom. What took 7.8 MB of that range in tight3 is NOT
+  identified. The reclaim stages (kept texture levels dropped, guest copies of static buffers freed: 45-48 MB once
+  per run) also run in older logs: normal.
+  - Fix (uncommitted): the piece buffer is taken once and kept (`city_buffer_keep`, default on). No other block
+    after boot is 8 MB or more (largest blocks of seven long runs: the two pools, 14.3 and 9.4 MB at boot, this one).
+    Proof by construction: one "large block of 11492480" and one "is kept for later loads" line per run. Cost: 11.2
+    MB less arena for kept texture levels and static buffer copies: to be read from run tight5 against tight4.
+  - Diagnostics (memmap.cpp): the exhaustion report and `MemMap::logMap` print the arena in address order (each
+    free range and what lies behind it per kind); a line for every block of 8 MB or more ("block of N KB wanted:
+    ... largest ..., second ..."); with pool_log a map at every city load and a one-line summary per tick.
+- **Sound (user, 09:13: "The sound is doubling in this run rn"):** matches audio underruns of 3.3-4.5 k frames per
+  10 s at 14:00-14:20 of tight3, 20-30 s after the start of an event type 5 race; the same after other race starts
+  (pack close, 20-22 fps). work/underruns.py, underrun frames per minute of driving: without lock_boost vsoak 2304,
+  hsoak1 1963, gsoak 389; with it lsoak2 1571, asoak 2994, psoak 3201, tight3 2421, tight4 3001. The gaps are in
+  0.8.9 too; whether lock_boost adds to them is NOT settled (spread 389-3201): needs an A/B inside one race.
+- **Track part at 63 MB, casino district:** career runs tight3 / tight4 (same start as gear1) never went there.
+  New dev tool `bot_sweep` (main.cpp sweepPresent; points from work/sweep_points.py): sends the streamer to a point
+  inside every drivable section and logs the track part's lowest free and the sections given up. Casino district
+  (84 points of sections 1xx-3xx, B41 read 4 times), standing still: at 63 MB (run sweepc3) nothing given up, lowest
+  free 17.5 MB (section 218); at 52 MB (sweepc4, `stream_track_kb=46001`: 46000 is read as the new default) also
+  nothing given up, lowest free 8.0 MB. So the old drop lines at 52 MB (12-22 MB, from logs before city-in-pieces)
+  are NOT reproduced standing in a section, and a standing sweep is no pass for 63 MB. The arithmetic of
+  the old lines (two sections' sets at full size: 206+221 = 69737 KB, logged 17758 against 17753 predicted) says
+  63 MB gives up ~6.7 MB there and ~10.5 MB at 209+218, the PC's 70 MB 0 and ~3.5 MB. Not shown on the device.
+  - Streamer facts: two position slots of 0x90 bytes at [streamer + 0xd0] (active byte +0x48); 0079a0b0 sets a
+    position alone, the frame update 0079a170(slot, position, velocity, direction, flag) from 004908db sets all;
+    007a4850 picks one section per slot (007a44b0, looks ahead by the velocity; counter for hysteresis), 007a7f10
+    builds the wanted list from the two numbers.
+  - Way out to weigh: the eighth racer needed only the vehicle creator's COUNT (006d86f0: sum against 007b11e0 =
+    [0xb77084], its only caller 006d87c4) to pass; the car part's real use peaks at ~32 MB of 53. Letting the count
+    read its own number (a slot in the padding, like [0xc2b400]; generate.py patch = one regeneration) would allow
+    car part 46 MB + track part 70 MB with eight racers.
+- Mistakes of the morning, for the next runs: tight1 / tight2 used the old world-map path (career runs:
+  work/nfscvita_tight3.cfg with career_soak.sh and SOAK_DIR, re-copy the save first); sweepc sat on the free-roam
+  message (docs/MENU-PATHS.md "Free roam: the message at every start"); sweepc2 nested 84 sweeps (the loading pump
+  presents frames: guard added).
+
+## Eighth racer without taking from the track: the count gets smaller, the pools stay (2026-12-23 noon)
+- The vehicle creator's count per racing car is data: table 0x00a77440, five entries of 0x20 bytes (name pointer,
+  ..., KB at +0x10): Player 6397, Racing 6397, RacingLite 1600, Cop 1023, SplitScreen 6397; [0xa774ec] = 160 KB for
+  traffic. 007b1240 (its only reader, called from 006c0964 and 007d7314) returns the KB << 10 that 006d86f0 sums
+  against 007b11e0 = [0xb77084]. main.cpp now writes `min(6397, (car part - 1824) / 8)` into Player and Racing
+  (5522 KB at 46000, never less: a smaller car part holds fewer racers as before; setting `car_count_kb` by hand;
+  the only references into the table are 007b1297, 007b12b4 and 007b12cb, all in 007b1240), and the defaults are back to the released ones: car part
+  46000 KB, track part 64000 + 6000 = 70000 KB. The 53000 / 57000 split of this morning (b6beb0a) is gone again.
+- Why: the standing sweep proved nothing for 63 MB, the arithmetic of the old drop lines (two sections' sets at
+  full size; a reading, not shown on the device) says 63 MB gives up ~7-10 MB in the casino district, and every
+  soak run before today ran at 70 MB. With the count
+  changed there is nothing to prove: the track part is what v0.8.8-v0.9.0 shipped.
+- Run top5 (gt36, Quick Race circuit, valid race: 8 cars, bot mid-pack): "car_budget: capacity 46000 KB, counted
+  44176 KB in 8 vehicles", 8 racer bodies, no racer without a car; car part lowest free 26.2 MB (use <= 19.8 MB);
+  track part lowest free 30.1 MB of 70; no drop line, no error; 26.7 fps; battery 83 % on the charger.
+  NOT yet run: a career soak and the heaviest car set on this layout (the real use of the car part at 46000 with
+  eight top-tier cars; at 53000 the career runs peaked at 32 MB used).
+- Crash fix checked (run tight5, gt33, 13 min, 4 city loads; the live watch ended it when the bot lost a canyon
+  event twice): one "large block of 11492480", one "is kept for later loads", no city_packs error, the section loads
+  in 8.3-8.5 s as before. Arena at each later load: 30.9 MB free in 5-7 ranges, largest 21.6 MB (tight4 without
+  the fix: 42.1 MB, largest 18.2). Reclaim lines in the same 13 minutes: 7 (32 MB of kept levels dropped) against
+  12 (77 MB) in tight4; the last stage (static buffer copies freed) ran 2 times against 1. The two runs drove
+  different races after the first, so these are numbers, not a measured cost.
+  The first map also shows what sits above the low block: "texlock" blocks placed from the top (kept texture
+  levels), a few KB each, between free ranges of 4 MB and less.
+- Sound, lock_boost on against off inside one run (`lock_boost_ab=N` ms, frames counted per phase in audio.cpp):
+  - snd1 (career, 20 s windows, by log lines): on 3840, off 2530 frames per minute, but it flips per race (race 1:
+    16832 on / 3712 off; race 9: 0 on / 13184 off): the bursts are as long as the windows. Says nothing.
+  - top5 (one Quick Race, 2 s windows, 58 each): on 12480 frames, off 14592. No immediate effect of lock_boost
+    (a 2 s window cannot show a slow one).
+  Together with the 0.8.9 logs (gaps at a similar rate before lock_boost existed) this supports "not the lock
+  change"; the user's ear on a lock_boost=off run would confirm it. The cause of the gaps is open:
+  bursts 20-40 s after race starts, frame rate 20-22 fps, the mixer thread holding the sound lock 3-5 s of every 10.
+- vita_test.sh now refuses a cfg with boot_race=on that closes no FeSmsMessage (user, after run sweepc).

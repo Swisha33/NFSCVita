@@ -213,6 +213,8 @@ int AudioDevice::threadEntry(void* self)
 // buffers' play cursors advance in real time.
 // Underrun counters (AudioBuffer::noteWrite / mixInto), logged by run().
 std::atomic<x86::reg32> g_underrunEvents{0}, g_underrunFrames{0}, g_minAheadFrames{~0u};
+// Every underrun frame since the start (never reset): winapp.cpp lock_boost_ab takes the difference per phase.
+std::atomic<x86::reg32> g_underrunFramesTotal{0};
 // Per buffer (size and rate), to tell EA's mixer buffer from streams that run out at a cue's end.
 struct UnderrunSlot { std::atomic<x86::reg32> key{0}, events{0}, writes{0}; };
 UnderrunSlot g_underrunSlots[4];
@@ -485,6 +487,7 @@ bool AudioBuffer::mixInto(x86::sreg32* accumulator, x86::reg32 frames, x86::reg3
                 slot->events.fetch_add(1);
             g_underrunEvents.fetch_add(1);
             g_underrunFrames.fetch_add(consumed - x86::reg32(m_aheadFrames));
+            g_underrunFramesTotal.fetch_add(consumed - x86::reg32(m_aheadFrames));
             m_aheadFrames = -1;     // until the next write: count each starvation once
         }
         else

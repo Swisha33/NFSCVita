@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace win32
@@ -368,6 +369,34 @@ bool MemMap::place(x86::reg32 size, Placement placement)
     const bool searchTimed = pf::perf::enabled();
     const uint32_t start = timed ? pf::perf::now() : 0;
     uint32_t searchUs = 0;
+    // The margin a large block has (8 MB and more: the 11.2 MB block of every race load): the free ranges before it
+    // is placed and before anything is reclaimed for it.
+    if (m_blockCount >= 2048)
+    {
+        x86::reg32 freeBlocks = 0, runs = 0, largestRun = 0, second = 0;
+        s_lock->lock();
+        for (x86::reg32 b = nextBlock(0, s_blockCount, true); b < s_blockCount; )
+        {
+            const x86::reg32 end = nextBlock(b, s_blockCount, false);
+            freeBlocks += end - b;
+            if (end - b > largestRun)
+            {
+                second = largestRun;
+                largestRun = end - b;
+            }
+            else
+            {
+                second = std::max(second, end - b);
+            }
+            ++runs;
+            b = nextBlock(end, s_blockCount, true);
+        }
+        const size_t live = s_memMaps.size();
+        s_lock->unlock();
+        pf::logInfo("memory: block of %u KB wanted: %u KB free in %u ranges, largest %u KB, second %u KB, %u blocks "
+                    "live", unsigned(m_blockCount * 4), unsigned(freeBlocks * 4), unsigned(runs),
+                    unsigned(largestRun * 4), unsigned(second * 4), unsigned(live));
+    }
     // Outside the soft reservation first, then after the reclaim (the texture cache) outside again, and only then
     // inside it.
     bool intrude = false;
@@ -515,6 +544,85 @@ int MemMap::dmrTrackBonusKb()
 #endif
 }
 
+// The arena in address order: each free range, and what lies between it and the next one (blocks and KB per
+// kind). Shows what splits the free memory when a large block no longer fits (2026-12-23: 48 MB free, the
+// largest range 10.4 MB, 11.2 MB wanted).
+// The caller holds s_lock.
+std::vector<std::string> MemMap::mapLines()
+{
+    std::vector<std::string> map;
+    {
+        std::vector<const MemMap*> sorted(s_memMaps.begin(), s_memMaps.end());
+        std::sort(sorted.begin(), sorted.end(), [](const MemMap* a, const MemMap* b) { return a->m_block < b->m_block; });
+        size_t next = 0;
+        const auto between = [&](x86::reg32 from, x86::reg32 to)
+        {
+            x86::reg32 counts[pf::perf::AllocCount] = {}, blocks[pf::perf::AllocCount] = {};
+            while (next < sorted.size() && sorted[next]->m_block < from)
+                ++next;
+            for (; next < sorted.size() && sorted[next]->m_block < to; ++next)
+            {
+                const int kind = sorted[next]->m_kind >= 0 && sorted[next]->m_kind < pf::perf::AllocCount
+                                 ? sorted[next]->m_kind : 0;
+                ++counts[kind];
+                blocks[kind] += sorted[next]->m_blockCount;
+            }
+            std::string text;
+            char part[64];
+            for (int kind = 0; kind < pf::perf::AllocCount; ++kind)
+            {
+                if (!counts[kind])
+                    continue;
+                snprintf(part, sizeof(part), " %s %u/%u KB", pf::perf::allocName(pf::perf::Alloc(kind)),
+                         unsigned(counts[kind]), unsigned(blocks[kind] * 4));
+                text += part;
+            }
+            return text.empty() ? std::string(" nothing tracked") : text;
+        };
+        x86::reg32 used = 0;
+        for (x86::reg32 b = nextBlock(0, s_blockCount, true); b < s_blockCount && map.size() < 96; )
+        {
+            const x86::reg32 end = nextBlock(b, s_blockCount, false);
+            const x86::reg32 after = nextBlock(end, s_blockCount, true);
+            char head[96];
+            if (!map.size() && b > used)
+            {
+                snprintf(head, sizeof(head), "memory: map 0x%08x used %u KB:", unsigned(s_addressOffset),
+                         unsigned(b * 4));
+                map.push_back(head + between(0, b));
+            }
+            snprintf(head, sizeof(head), "memory: map 0x%08x free %u KB, then used %u KB:",
+                     unsigned(s_addressOffset + b * 4096), unsigned((end - b) * 4), unsigned((after - end) * 4));
+            map.push_back(head + (after > end ? between(end, after) : std::string(" end of the arena")));
+            b = after;
+        }
+    }
+    return map;
+}
+
+void MemMap::logMap(const char* when, bool ranges)
+{
+    x86::reg32 freeBlocks = 0, runs = 0, largestRun = 0;
+    s_lock->lock();
+    for (x86::reg32 b = nextBlock(0, s_blockCount, true); b < s_blockCount; )
+    {
+        const x86::reg32 end = nextBlock(b, s_blockCount, false);
+        freeBlocks += end - b;
+        largestRun = std::max(largestRun, end - b);
+        ++runs;
+        b = nextBlock(end, s_blockCount, true);
+    }
+    const size_t live = s_memMaps.size();
+    std::vector<std::string> map;
+    if (ranges)
+        map = mapLines();
+    s_lock->unlock();
+    pf::logInfo("memory: map %s: %u KB free in %u ranges, largest %u KB, %u blocks live", when, unsigned(freeBlocks * 4),
+                unsigned(runs), unsigned(largestRun * 4), unsigned(live));
+    for (const std::string& text : map)
+        pf::logInfo("%s", text.c_str());
+}
+
 void MemMap::report(x86::reg32 requested)
 {
     static const int Largest = 8;
@@ -549,6 +657,7 @@ void MemMap::report(x86::reg32 requested)
         }
     }
     live = s_memMaps.size();
+    std::vector<std::string> map = mapLines();
     char line[512];
     int length = 0;
     for (int i = 0; i < Largest && largest[i]; ++i)
@@ -571,6 +680,8 @@ void MemMap::report(x86::reg32 requested)
                         kindCounts[kind], kindBlocks[kind] * 4);
     }
     pf::logInfo("memory: largest blocks:%s", line);
+    for (const std::string& text : map)
+        pf::logInfo("%s", text.c_str());
     logFreeMemory("now");
     for (MemMap::Report r : s_reports)
     {

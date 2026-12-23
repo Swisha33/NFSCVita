@@ -1,6 +1,7 @@
 #ifndef LIB_MEMMAP_H
 #define LIB_MEMMAP_H
 
+#include <string>
 #include <x86.h>
 #include <vector>
 
@@ -64,6 +65,9 @@ public:
     static void reserveTop(x86::reg32 size);
     // Logs the free ranges, the live blocks per kind, the largest blocks and the added reports.
     static void report(x86::reg32 requested);
+    // Logs the arena in address order: each free range and what lies between it and the next (blocks and KB per
+    // kind), under a line with the free total. For diagnostics at chosen moments.
+    static void logMap(const char* when, bool ranges = true);
     // KB to add to the track streaming pool: 6000 when the DMR plugin grew the memory budget by its 16 MB and the
     // arena has its full size, else 0.
     static int dmrTrackBonusKb();
@@ -71,6 +75,7 @@ public:
     static void fillDebugGraph(x86::reg16* graph);
     static void fillDebugGraph(x86::reg32* graph);
 private:
+    static std::vector<std::string> mapLines();
     struct Unplaced {};
     MemMap(x86::reg32 size, pf::perf::Alloc kind, Unplaced);
     // Takes a free range, after the reclaim if needed; false when none fits.

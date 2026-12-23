@@ -117,14 +117,14 @@ const Setting s_table[] =
 
     // ---- Performance ----
     BOOL("use_core3", Performance, 1, "Use the Vita's fourth CPU core when CapUnlocker opens it.", 0),
-    INT("stream_track_kb", Performance, 57000, 30000, 64000, 1000, "Track streaming pool in KB (6000 more with the DMR plugin). Together with stream_subpool_kb at most 110000.", 0),
+    INT("stream_track_kb", Performance, 64000, 30000, 64000, 1000, "Track streaming pool in KB (6000 more with the DMR plugin, which makes the PC's 70000).", 0),
     BOOL("load_slice", Performance, 1, "Spread loading of streamed track sections over several frames while driving (fewer hitches).", 0),
     INT("load_slice_ms", Performance, 4, 1, 50, 1, "Loading time per frame in ms for load_slice (between chunks, so single frames can take longer).", 0),
     INT("race_traffic", Performance, 100, 0, 100, 10, "Traffic in races, in percent of the race's own traffic setting (free roam is not changed).", 0),
     INT("race_ai_skip", Performance, 1, 1, 4, 1, "Far race opponents think only every Nth frame (1 = every frame); their physics still runs every frame.", 0),
     INT("race_ai_near", Performance, 50, 0, 500, 10, "race_ai_skip leaves opponents closer than this many metres alone.", 0),
     INT("race_car_lod", Performance, 0, 0, 2, 1, "Race opponents use car models this many detail levels lower (0 = off).", 0),
-    INT("stream_subpool_kb", Performance, 53000, 30000, 60000, 1000, "Car part of the streaming pool in KB. The game counts 6397 per racing car: under 52000 the eighth racer of a race gets no car.", 0),
+    INT("stream_subpool_kb", Performance, 46000, 30000, 60000, 1000, "Car part of the streaming pool in KB; smaller can stop a race with top-tier cars from loading.", 0),
     INT("audio_pool_kb", Performance, 32768, 16384, 32768, 1024, "Audio pool in KB; smaller frees memory but sounds may drop.", 0),
     INT("texture_cache_mb", Performance, 12, 0, 64, 1, "Memory for kept texture levels in MB.", 0),
 

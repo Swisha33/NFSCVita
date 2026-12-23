@@ -65,6 +65,24 @@ static const uint32_t SpinClockMask = 15;
 static std::atomic<const x86::CPU*> s_holderCpu{nullptr};
 static std::atomic<uint64_t> s_lastFrameUs{0};
 static pf::Thread* s_watchdog = nullptr;
+// The game thread's wait for the execution lock (lockAsGame), for the stall report: since when (pf::ticksUs, 0 = not
+// waiting), the host thread it raised and that thread's own priority, and how often a raise was taken back.
+static std::atomic<uint64_t> s_gameLockWaitSince{0};
+static std::atomic<int> s_raisedHost{0}, s_raisedBase{0};
+static std::atomic<uint32_t> s_raiseGiveUps{0};
+static void logGameLockWait()
+{
+    const uint64_t since = s_gameLockWaitSince.load(std::memory_order_relaxed);
+    if (!since)
+        pf::logInfo("stall: the game thread is not waiting for the execution lock (%u raises taken back so far)",
+                    unsigned(s_raiseGiveUps.load(std::memory_order_relaxed)));
+    else
+        pf::logInfo("stall: the game thread has waited %llu ms for the execution lock; raised host thread 0x%x (own "
+                    "priority %d), %u raises taken back so far", (unsigned long long)((pf::ticksUs() - since) / 1000),
+                    unsigned(s_raisedHost.load(std::memory_order_relaxed)), s_raisedBase.load(std::memory_order_relaxed),
+                    unsigned(s_raiseGiveUps.load(std::memory_order_relaxed)));
+}
+
 static const uint64_t StallUs = 8000000;
 
 // Setting debug_watch: guest values the watchdog logs every 10 s when they change, e.g.
@@ -352,6 +370,7 @@ static int watchdogRun(void* argument)
         const x86::CPU* holder = s_holderCpu.load(std::memory_order_relaxed);
         pf::logInfo("stall: no frame for %u s, execution lock %s", unsigned(idle / 1000000),
                     s_lockHeld.load(std::memory_order_relaxed) ? "held" : "free");
+        logGameLockWait();
         logGuestStack(holder == mainCpu ? "lock holder (main thread)" : "lock holder", holder);
         // The memory picture at the stall (run 39: a loader that found no room in a game pool froze instead of
         // stopping: its assert is a write to address 0, which is plain guest memory here).
@@ -792,6 +811,9 @@ int WinApplication::runThread(x86::CPU& cpu, x86::reg32 entryPoint, std::initial
 // average). The waiter puts the old priority back once it has the lock.
 static const uint32_t BoostAfterUs = 100;   // most waits end by themselves sooner
 static const uint32_t BoostCheckUs = 1000;  // then the lock may have a new holder
+// No raise lasts longer than this: measured waits end within 10-27 ms. A holder that never lets go (a hang) must not
+// keep the highest priority, which would take its core from everything else on the Vita.
+static const uint32_t BoostMaxUs = 200000;
 static const int BoostPriority = pf::Thread::PriorityHigh;
 static std::atomic<bool> s_boostBusy{false};    // one waiter at a time changes priorities
 
@@ -841,16 +863,51 @@ static void noteGameLockWait(uint32_t start, uint32_t end, uint32_t holder, bool
     w.since = end;
 }
 
+extern std::atomic<x86::reg32> g_underrunFramesTotal;     // audio.cpp
+
 static void lockAsGame(Mutex* executionContext)
 {
     if (executionContext->tryLock())
         return;
     static pf::LazyBool s_setting;
-    const bool boost = s_setting.get("lock_boost", true);
+    bool boost = s_setting.get("lock_boost", true);
+    // Setting lock_boost_ab=N (test, default 0 = off): lock_boost only in every second window of N milliseconds.
+    // The audio underrun frames of each window (audio.cpp g_underrunFramesTotal) are added up per phase and logged
+    // every 30 s: with and without it inside one run, finer than the 20-30 s bursts the underruns come in.
+    static pf::LazyInt s_ab;
+    const int ab = s_ab.get("lock_boost_ab", 0);
+    if (ab > 0 && boost)
+    {
+        static int s_phase = -1;
+        static uint32_t s_seen = 0, s_frames[2] = {}, s_windows[2] = {};
+        static uint64_t s_logged = 0;
+        const uint64_t now = pf::ticksUs();
+        const int phase = int((now / 1000 / uint64_t(ab)) & 1);
+        if (phase != s_phase)
+        {
+            const uint32_t total = g_underrunFramesTotal.load(std::memory_order_relaxed);
+            if (s_phase >= 0)
+            {
+                s_frames[s_phase] += total - s_seen;
+                ++s_windows[s_phase];
+            }
+            s_seen = total;
+            s_phase = phase;
+            if (now - s_logged >= 30000000)
+            {
+                s_logged = now;
+                pf::logInfo("lock_boost_ab: underrun frames so far with lock_boost on %u in %u windows, off %u in %u "
+                            "windows (%d ms each)", unsigned(s_frames[0]), unsigned(s_windows[0]),
+                            unsigned(s_frames[1]), unsigned(s_windows[1]), ab);
+            }
+        }
+        boost = !phase;
+    }
     const bool timed = pf::perf::timed();
     const uint32_t start = timed ? pf::perf::now() : 0;
     int first = 0;              // the owner when the wait turned out to be a long one
     bool raised = false;
+    s_gameLockWaitSince.store(pf::ticksUs(), std::memory_order_relaxed);
     if (!boost || s_boostBusy.exchange(true, std::memory_order_acquire))
     {
         if (!timed || !executionContext->lockForUs(BoostAfterUs))
@@ -858,6 +915,7 @@ static void lockAsGame(Mutex* executionContext)
             first = timed ? executionContext->owner() : 0;
             executionContext->lock();
         }
+        s_gameLockWaitSince.store(0, std::memory_order_relaxed);
     }
     else
     {
@@ -869,11 +927,27 @@ static void lockAsGame(Mutex* executionContext)
                 pf::Thread::tryPriority(host, base);
             host = 0;
         };
+        uint32_t waited = 0;
+        bool gaveUp = false;
         for (uint32_t wait = BoostAfterUs; !executionContext->lockForUs(wait); wait = BoostCheckUs)
         {
+            waited += wait;
             const int holder = executionContext->owner();
             if (!first)
                 first = holder;
+            if (gaveUp)
+                continue;
+            if (waited >= BoostMaxUs)
+            {
+                gaveUp = true;
+                const int was = host, own = base;
+                restore();
+                if (s_raiseGiveUps.fetch_add(1, std::memory_order_relaxed) < 20)
+                    pf::logInfo("exec_lock: the game thread has waited %u ms for the execution lock (holder 0x%x): the "
+                                "raise of host thread 0x%x is taken back (own priority %d)", unsigned(waited / 1000),
+                                unsigned(holder), unsigned(was), own);
+                continue;
+            }
             if (!holder || holder == host)
                 continue;
             restore();
@@ -882,9 +956,13 @@ static void lockAsGame(Mutex* executionContext)
             {
                 host = holder;
                 raised = true;
+                s_raisedHost.store(host, std::memory_order_relaxed);
+                s_raisedBase.store(base, std::memory_order_relaxed);
             }
         }
         restore();
+        s_raisedHost.store(0, std::memory_order_relaxed);
+        s_gameLockWaitSince.store(0, std::memory_order_relaxed);
         s_boostBusy.store(false, std::memory_order_release);
     }
     if (timed)

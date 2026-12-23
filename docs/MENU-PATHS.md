@@ -227,3 +227,11 @@ fe_bot=DEMO_SPLASH=cross,MC_List=cross,FeDialog=cross,FeMainMenu.fng=right right
 
 Screens: FeMainMenu -> FeOnlineGameType (Quick Match / Custom Match) -> login and lobby (needs the Warehouse server,
 docs/STATUS.md "Online").
+
+### Free roam: the message at every start
+
+Every free-roam start (a `boot_race=on` run, the drive after a race, leaving the safehouse) opens `FeSmsMessage.fng`
+(a text message such as the discount offer). It holds control until a button closes it: the bot does not drive, and
+bot tools that wait for free roam (`bot_sweep`, `bot_warp_gps`, `bot_safehouse_s`) wait with it. Every free-roam
+cfg needs `fe_log=on` and `fe_bot=FeSmsMessage=cross,FeDialog=cross,@roam=wait` (or `auto_input=30-90:cross:tap`).
+Lost a run to it on 2026-12-23 (sweepc).

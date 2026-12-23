@@ -29,6 +29,7 @@
 #include <lib/file.h>
 #include <lib/guest.h>
 #include <lib/heap.h>
+#include <lib/memmap.h>
 #include <lib/winapp.h>
 #include <platform/config.h>
 #include <platform/log.h>
@@ -111,6 +112,42 @@ reg32 callDirect(win32::WinApplication* app, x86::CPU& cpu, Function function, s
     function(app, cpu);
     cpu.esp = esp;
     return cpu.eax;
+}
+
+// The piece buffer (the largest pack, 11.2 MB for the city) is taken once and kept (setting city_buffer_keep,
+// default on). Taken and released at every load it needs a free range of its size in the guest arena each time, and
+// nothing keeps one: 2026-12-23 (run tight3, sixth race load of a career session) 48.5 MB were free in 40 ranges, the
+// largest 10.4 MB, and the allocation was fatal. No other block of the arena after boot is that large.
+reg32 s_keptBuffer = 0, s_keptSize = 0;
+
+bool keepBuffer()
+{
+    static pf::LazyBool setting;
+    return setting.get("city_buffer_keep", true);
+}
+
+reg32 takeBuffer(reg32 size)
+{
+    if (s_keptBuffer && s_keptSize >= size)
+        return s_keptBuffer;
+    if (s_keptBuffer)
+        win32::heap::release(s_keptBuffer);
+    s_keptBuffer = s_keptSize = 0;
+    const reg32 buffer = win32::heap::allocate(size, false);
+    if (buffer && keepBuffer())
+    {
+        s_keptBuffer = buffer;
+        s_keptSize = size;
+        pf::logInfo("city_packs: piece buffer of %u KB at %08x is kept for later loads", unsigned(size / 1024),
+                    unsigned(buffer));
+    }
+    return buffer;
+}
+
+void giveBuffer(reg32 buffer)
+{
+    if (buffer && buffer != s_keptBuffer)
+        win32::heap::release(buffer);
 }
 
 void freeBlock(win32::WinApplication* app, x86::CPU& cpu, reg32 block)
@@ -330,8 +367,7 @@ void dropLeftovers(win32::WinApplication* app, x86::CPU& cpu)
             callDirect(app, cpu, &native::sub_6a83a0, {s.compact, s.used, s.section});
         freeBlock(app, cpu, s.compact);
     }
-    if (s.buffer)
-        win32::heap::release(s.buffer);
+    giveBuffer(s.buffer);
     s_skipBuffer.store(nullptr);
     s = State();
 }
@@ -392,7 +428,12 @@ void readDone(win32::WinApplication* app, x86::CPU& cpu)
             s_original(app, cpu);
             return;
         }
-        s.buffer = win32::heap::allocate(s.bufferSize, false);
+        {
+            static pf::LazyInt poolLog;
+            if (poolLog.get("pool_log", 0) > 0)
+                win32::MemMap::logMap("at the city section's load");
+        }
+        s.buffer = takeBuffer(s.bufferSize);
         s.compact = callDirect(app, cpu, &native::sub_477230, {s.capacity, PoolFlags});
         if (!s.compact)
         {
@@ -405,8 +446,7 @@ void readDone(win32::WinApplication* app, x86::CPU& cpu)
         {
             pf::logError("city_packs: no memory for the piece buffer (%08x, %u bytes) or the copy (%08x)",
                          unsigned(s.buffer), unsigned(s.bufferSize), unsigned(s.compact));
-            if (s.buffer)
-                win32::heap::release(s.buffer);
+            giveBuffer(s.buffer);
             freeBlock(app, cpu, s.compact);
             s.buffer = s.compact = 0;
             readWhole(app, cpu);
@@ -430,7 +470,7 @@ void readDone(win32::WinApplication* app, x86::CPU& cpu)
         cpu.esp += 4;
         return;
     }
-    win32::heap::release(s.buffer);
+    giveBuffer(s.buffer);
     s.buffer = 0;
     s.done = true;
     // The game's own end of the read: 0079e780, and 0079e670 -> 006adbc0 -> handOver() when the section is wanted.
