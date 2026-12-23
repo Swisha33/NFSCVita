@@ -68,6 +68,9 @@ public:
     // Logs the arena in address order: each free range and what lies between it and the next (blocks and KB per
     // kind), under a line with the free total. For diagnostics at chosen moments.
     static void logMap(const char* when, bool ranges = true);
+    // The arena's free space in KB and its largest free range (the 10 s watchdog line: a range that shrinks over a
+    // session is seen before a large request fails).
+    static void freeSummary(x86::reg32& freeKb, x86::reg32& largestKb);
     // KB to add to the track streaming pool: 6000 when the DMR plugin grew the memory budget by its 16 MB and the
     // arena has its full size, else 0.
     static int dmrTrackBonusKb();

@@ -185,9 +185,13 @@ void* allocBlock(const char* name, size_t bytes)
 
 void lockConflicts()
 {
-    while (s_conflictLock.test_and_set(std::memory_order_acquire))
-    {
-    }
+    // Gives the core away after a while: a holder that lost it to this thread would never leave (x86.h).
+    for (unsigned spins = 0; s_conflictLock.test_and_set(std::memory_order_acquire);)
+        if (++spins >= 2000)
+        {
+            pf::sleepUs(100);
+            spins = 0;
+        }
 }
 
 void recordConflict(Kind kind, x86::reg32 site, uint8_t part, const Slot* other, x86::reg32 g, x86::reg32 address)

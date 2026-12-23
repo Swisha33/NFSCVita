@@ -247,10 +247,18 @@ ULONG Object::AddRef(WinApplication* app, x86::CPU& cpu)
     return addRef();
 }
 
+// Lent surface references (d3d9_resources.cpp): counted before the guest changes the object's count itself.
+extern std::atomic<uint32_t> g_lentOut;
+void settleLent(const Object* object);
+void lentGetSurfaceLevel(WinApplication* app, x86::CPU& cpu);
+void lentSurfaceRelease(WinApplication* app, x86::CPU& cpu);
+
 ULONG Object::Release(WinApplication* app, x86::CPU& cpu)
 {
     RC_USE(app);
     RC_USE(cpu);
+    if (__builtin_expect(g_lentOut.load(std::memory_order_acquire) != 0, 0))
+        settleLent(this);
     return release();
 }
 
@@ -509,7 +517,7 @@ const MethodEntry s_texture[] = {
     D3D_TRAP(GetAutoGenFilterType),
     D3D_TRAP(GenerateMipSubLevels),
     D3D_FIXED(Texture, GetLevelDesc),
-    D3D_METHOD(Texture, GetSurfaceLevel),
+    { "GetSurfaceLevel", &lentGetSurfaceLevel },     // lends a render target's surface, else drains
     D3D_METHOD(Texture, LockRect),
     D3D_METHOD(Texture, UnlockRect),
     D3D_METHOD(Texture, AddDirtyRect),
@@ -547,7 +555,12 @@ const MethodEntry s_volumeTexture[] = {
 static_assert(sizeof(s_volumeTexture) / sizeof(s_volumeTexture[0]) == 22, "IDirect3DVolumeTexture9 has 22 methods");
 
 const MethodEntry s_surface[] = {
-    D3D_RESOURCE(Surface),
+    // D3D_RESOURCE(Surface) with a Release that takes a lent reference back without waiting for the queue.
+    D3D_NAMED("QueryInterface", Object, QueryInterface), D3D_NAMED("AddRef", Object, AddRef),
+    { "Release", &lentSurfaceRelease },
+    D3D_METHOD(Surface, GetDevice), D3D_TRAP(SetPrivateData), D3D_TRAP(GetPrivateData), D3D_TRAP(FreePrivateData),
+    D3D_METHOD(Surface, SetPriority), D3D_METHOD(Surface, GetPriority), D3D_METHOD(Surface, PreLoad),
+    D3D_FIXED(Surface, GetType),
     D3D_METHOD(Surface, GetContainer),
     D3D_FIXED(Surface, GetDesc),
     D3D_METHOD(Surface, LockRect),

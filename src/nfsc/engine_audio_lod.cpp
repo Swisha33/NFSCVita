@@ -24,7 +24,9 @@
 // race_cars.cpp; its axes are (-y, z, x) of C's) and marks its layers; the callback (audio thread) only reads the mark.
 //
 // Settings: engine_audio_lod N (metres, 0 = off): engines of cars farther than N metres from the player are silent
-// (back below 0.9 N). engine_audio_log=on: every 5 s the callback time and one line per engine (distance, ticks,
+// (back below 0.9 N). engine_audio_keep N (0 = off; test of 2026-12-23): only the N engines nearest to the player are
+// synthesized (the player's own is one of them), however near the others are: in a pack of eight every car is within
+// 50 m and the mixer thread runs out of time (STATUS, "ring laps"). engine_audio_log=on: every 5 s the callback time and one line per engine (distance, ticks,
 // silenced ticks).
 
 #include <lib/winapp.h>
@@ -34,6 +36,7 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -55,6 +58,7 @@ const reg32 SynthVtable = 0x009cd570;
 win32::MethodPtr s_update = nullptr;
 win32::MethodPtr s_callback = nullptr;
 float s_farSq = 0.0f, s_nearSq = 0.0f;
+int s_keep = 0;                          // engine_audio_keep
 bool s_log = false;
 
 // synth -> engine object and its mark. Written by the game thread (engine update), read by the audio thread; a stale
@@ -214,7 +218,7 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
         return;
     float dSq = -1.0f;
     const reg32 car = carPosition(engine);
-    if (car && (s_farSq > 0.0f || s_log))
+    if (car && (s_farSq > 0.0f || s_keep > 0 || s_log))
     {
         const reg32 p = playerPosition(app, cpu);
         if (p)
@@ -232,6 +236,31 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
                 dSq = -1.0f;
         }
     }
+    // engine_audio_keep: this engine's rank by distance among the live engines (their last measured distances). An
+    // engine that is silent comes back only when it is 2 m nearer than the one it displaces (no flutter).
+    int nearer = 0, nearerBy2 = 0;
+    if (s_keep > 0 && dSq >= 0.0f)
+    {
+        const int32_t own = int32_t(std::sqrt(dSq));
+        reg32 counted[Slots];
+        int nCounted = 0;
+        for (int i = 0; i < Slots; ++i)
+        {
+            const reg32 other = s_engine[i].load(std::memory_order_relaxed);
+            const reg32 synth = s_synth[i].load(std::memory_order_relaxed);
+            const int32_t d = s_distance[i].load(std::memory_order_relaxed);
+            if (!synth || other == engine || d < 0 || !isEngine(other) || !holds(other, synth))
+                continue;
+            bool seen = false;
+            for (int k = 0; k < nCounted; ++k)
+                seen = seen || counted[k] == other;
+            if (seen)
+                continue;
+            counted[nCounted++] = other;
+            nearer += d < own;
+            nearerBy2 += d + 2 < own;
+        }
+    }
     for (int i = 0; i < 4; ++i)
     {
         const reg32 synth = rc::ld32(engine + 0x5c + i * 0x18);
@@ -241,7 +270,9 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
         if (slot < 0)
             continue;
         const bool wasFar = s_far[slot].load(std::memory_order_relaxed) != 0;
-        const bool far = s_farSq > 0.0f && dSq >= 0.0f && (wasFar ? dSq > s_nearSq : dSq > s_farSq);
+        const bool farByDistance = s_farSq > 0.0f && dSq >= 0.0f && (wasFar ? dSq > s_nearSq : dSq > s_farSq);
+        const bool farByRank = s_keep > 0 && dSq >= 0.0f && (wasFar ? nearer >= s_keep : nearerBy2 >= s_keep);
+        const bool far = farByDistance || farByRank;
         if (far != wasFar)
             s_far[slot].store(far ? 1 : 0, std::memory_order_relaxed);
         s_distance[slot].store(dSq >= 0.0f ? int32_t(std::sqrt(dSq)) : -1, std::memory_order_relaxed);
@@ -264,9 +295,9 @@ void synthCallback(win32::WinApplication* app, x86::CPU& cpu)
     const reg32 buffer = rc::ld32(cpu.esp + 4);
     const reg32 synth = rc::ld32(cpu.esp + 8);
     const uint32_t t0 = s_log ? pf::ticksUsLow() : 0;
-    const int slot = s_farSq > 0.0f || s_log ? slotOf(synth) : -1;
+    const int slot = s_farSq > 0.0f || s_keep > 0 || s_log ? slotOf(synth) : -1;
     bool far = false;
-    if (slot >= 0 && s_farSq > 0.0f && s_far[slot].load(std::memory_order_relaxed))
+    if (slot >= 0 && (s_farSq > 0.0f || s_keep > 0) && s_far[slot].load(std::memory_order_relaxed))
     {
         const reg32 engine = s_engine[slot].load(std::memory_order_relaxed);
         far = isEngine(engine) && holds(engine, synth);
@@ -319,7 +350,8 @@ void installEngineAudioLod(win32::WinApplication& app)
     s_farSq = metres > 0 ? float(metres) * float(metres) : 0.0f;
     s_nearSq = s_farSq * 0.81f;
     s_log = pf::Config::getBool("engine_audio_log", false);
-    if (s_farSq <= 0.0f && !s_log)
+    s_keep = std::max(0, pf::Config::getInt("engine_audio_keep", 0));
+    if (s_farSq <= 0.0f && s_keep <= 0 && !s_log)
         return;
     s_update = app.replaceMethod(EngineUpdate, &engineUpdate);
     s_callback = app.replaceMethod(SynthCallback, &synthCallback);
@@ -332,7 +364,7 @@ void installEngineAudioLod(win32::WinApplication& app)
             app.replaceMethod(SynthCallback, s_callback);
         return;
     }
-    pf::logInfo("engine_audio: lod %d m, log %s", metres, s_log ? "on" : "off");
+    pf::logInfo("engine_audio: lod %d m, keep %d nearest, log %s", metres, s_keep, s_log ? "on" : "off");
 }
 
 }

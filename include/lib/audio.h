@@ -94,7 +94,8 @@ public:
     x86::reg32 lock() const;
     // The game has written new data.
     void unlock();
-    void noteWrite(x86::reg32 endOffset, bool wholeBuffer);   // end of the data just written (Unlock)
+    // End of the data just written and its size in bytes (Unlock).
+    void noteWrite(x86::reg32 endOffset, bool wholeBuffer, x86::reg32 bytes);
     // Byte offset of the next frame the mixer reads; everything before it has been mixed.
     x86::reg32 position() const;
     x86::reg32 writeCursor() const;     // position plus the block the output takes next (DirectSound write cursor)
@@ -122,6 +123,7 @@ private:
     x86::reg32          m_position;     // play cursor in bytes, frame aligned
     x86::reg32          m_staleFrames;  // frames mixed since the last unlock, up to one lap
     x86::sreg32         m_aheadFrames;  // written frames ahead of the play cursor (-1: not tracked yet)
+    bool                m_everWritten;  // the game has written into it while it existed (noteWrite)
     x86::reg32          m_phase;        // fraction of the current source frame, 16 bits
     x86::reg32          m_frequency;
     x86::sreg32         m_volume;

@@ -77,6 +77,22 @@ void flagAuditFail(CPU& cpu, reg32 flags, uint32_t site)
 
 std::atomic_flag g_atomicSection = ATOMIC_FLAG_INIT;
 
+static std::atomic<uint32_t> s_atomicWaits{0};
+
+__attribute__((cold, noinline)) void atomicSectionWait()
+{
+    // The first ones are logged: each is a holder that lost its core while inside the section.
+    if (s_atomicWaits.fetch_add(1, std::memory_order_relaxed) < 10)
+        pf::logInfo("atomic section: still taken after %u tries, the waiting thread sleeps 100 us",
+                    unsigned(AtomicSection::AtomicSpins));
+    pf::sleepUs(100);
+}
+
+uint32_t atomicSectionWaits()
+{
+    return s_atomicWaits.load(std::memory_order_relaxed);
+}
+
 void guestTrap(uint32_t address, const char* reason)
 {
     pf::logError("guest trap at 0x%08x: %s", address, reason);

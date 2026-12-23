@@ -5,6 +5,7 @@
 #include <platform/cores.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+#include <platform/time.h>
 #include <psp2/audioout.h>
 #include <algorithm>
 #include <cmath>
@@ -216,7 +217,11 @@ std::atomic<x86::reg32> g_underrunEvents{0}, g_underrunFrames{0}, g_minAheadFram
 // Every underrun frame since the start (never reset): winapp.cpp lock_boost_ab takes the difference per phase.
 std::atomic<x86::reg32> g_underrunFramesTotal{0};
 // Per buffer (size and rate), to tell EA's mixer buffer from streams that run out at a cue's end.
-struct UnderrunSlot { std::atomic<x86::reg32> key{0}, events{0}, writes{0}; };
+// played / written: source frames the output consumed from the buffer and frames the game wrote into it. For EA's
+// mixer buffer played - written is the sound that was never mixed: the mixer that falls half a ring behind skips a
+// whole ring (its rule at 0x8a7da9) and the output replays the old one, which the events above count only once.
+// held: output frames left silent by audio_hold instead of playing old data.
+struct UnderrunSlot { std::atomic<x86::reg32> key{0}, events{0}, writes{0}, played{0}, written{0}, held{0}; };
 UnderrunSlot g_underrunSlots[4];
 UnderrunSlot* underrunSlot(x86::reg32 key)
 {
@@ -228,6 +233,19 @@ UnderrunSlot* underrunSlot(x86::reg32 key)
     }
     return nullptr;
 }
+
+// The slot of a buffer that has one (made by its first write or underrun), without making one: looping buffers
+// the game never writes while they play (streams) must not use up the four slots.
+UnderrunSlot* knownUnderrunSlot(x86::reg32 key)
+{
+    for (UnderrunSlot& slot : g_underrunSlots)
+        if (slot.key.load() == key)
+            return &slot;
+    return nullptr;
+}
+
+// The audio_hold_ab line (set below, where the phases are defined).
+static void (*holdPhaseLine)() = nullptr;
 
 void AudioDevice::run()
 {
@@ -285,15 +303,19 @@ void AudioDevice::run()
                             peak, std::sqrt(squares / (double(levelFrames) * s_channelCount)), fullScale, saturated,
                             levelFrames, unsigned(playing), unsigned(g_underrunEvents.exchange(0)),
                             unsigned(g_underrunFrames.exchange(0)), minAhead == ~0u ? -1 : int(minAhead));
-                char slots[200];
+                char slots[480];
                 int n = 0;
                 slots[0] = 0;
                 for (UnderrunSlot& slot : g_underrunSlots)
                     if (slot.key.load() && n >= 0 && n < int(sizeof(slots)) - 48)
-                        n += snprintf(slots + n, sizeof(slots) - n, " [key 0x%x: %u underruns, %u writes]",
-                                      unsigned(slot.key.load()), unsigned(slot.events.exchange(0)),
-                                      unsigned(slot.writes.exchange(0)));
+                        n += snprintf(slots + n, sizeof(slots) - n, " [key 0x%x: %u underruns, %u writes, played %u "
+                                      "frames, written %u, held %u]", unsigned(slot.key.load()),
+                                      unsigned(slot.events.exchange(0)), unsigned(slot.writes.exchange(0)),
+                                      unsigned(slot.played.exchange(0)), unsigned(slot.written.exchange(0)),
+                                      unsigned(slot.held.exchange(0)));
                 pf::logInfo("audio: underruns by buffer:%s", slots);
+                if (holdPhaseLine)
+                    holdPhaseLine();
                 levelFrames = 0;
                 peak = 0;
                 squares = 0.0;
@@ -314,6 +336,7 @@ AudioBuffer::AudioBuffer(AudioDevice* device, WinApplication* app, x86::reg32 bu
     ,   m_position(0)
     ,   m_staleFrames(0)
     ,   m_aheadFrames(-1)
+    ,   m_everWritten(false)
     ,   m_phase(0)
     ,   m_frequency(0)
     ,   m_volume(0)
@@ -365,7 +388,10 @@ void AudioBuffer::unlock()
 // When the cursor passes the end of the newest data before the next write, the output replays an old lap. Counted for
 // the "audio: ... underruns" line (timing_log).
 
-void AudioBuffer::noteWrite(x86::reg32 endOffset, bool wholeBuffer)
+// audio_hold_ab: frames written into a looping buffer, by phase (defined with the setting, below).
+static void notePhaseWrite(x86::reg32 frames);
+
+void AudioBuffer::noteWrite(x86::reg32 endOffset, bool wholeBuffer, x86::reg32 bytes)
 {
     pf::LockGuard guard(m_device->mutex());
     const x86::reg32 frameBytes = m_format.frameBytes();
@@ -373,8 +399,67 @@ void AudioBuffer::noteWrite(x86::reg32 endOffset, bool wholeBuffer)
         return;
     const x86::reg32 ahead = wholeBuffer ? m_bufferSize : (endOffset + m_bufferSize - m_position) % m_bufferSize;
     m_aheadFrames = x86::sreg32(ahead / frameBytes);
+    if (m_looping && !wholeBuffer)
+        notePhaseWrite(bytes / frameBytes);
+    m_everWritten = true;
     if (UnderrunSlot* slot = underrunSlot(m_bufferSize ^ (frequency() << 12)))
+    {
         slot->writes.fetch_add(1);
+        slot->written.fetch_add(bytes / frameBytes);
+    }
+}
+
+// Setting audio_hold (default off, for the user's ear): a looping buffer the game writes ahead of the play cursor
+// (EA's mixer) is played only as far as it has been written. When the mixer is late the output is silent until the
+// next write instead of running into old data, the cursor waits at the end of the data, and the mixer therefore
+// never falls half a ring behind: no ring is skipped and none is heard twice. The price is the silence itself
+// (as long as the shortfall) and sound that runs late by it.
+//
+// Setting audio_hold_ab=N (test): audio_hold in every second window of N seconds, and the streamed buffers' frames
+// per phase in the audio line ("audio_hold_ab: on: played / written / held | off: ..."), totals since the start:
+// the sound lost with and without it inside one run (work/audio_hold_ab.py).
+struct HoldPhase { std::atomic<x86::reg32> played{0}, written{0}, held{0}, windows{0}; };
+static HoldPhase s_holdPhase[2];        // [0] hold on, [1] hold off
+static int holdAbSeconds()
+{
+    static pf::LazyInt setting;
+    return setting.get("audio_hold_ab", 0);
+}
+// 0 = a window with audio_hold, 1 = one without (only with audio_hold_ab).
+static int holdAbPhase()
+{
+    static int s_last = -1;
+    const int phase = int((pf::ticksUs() / 1000000 / uint64_t(holdAbSeconds())) & 1);
+    if (phase != s_last)
+    {
+        s_last = phase;
+        s_holdPhase[phase].windows.fetch_add(1);
+    }
+    return phase;
+}
+static void logHoldPhases()
+{
+    pf::logInfo("audio_hold_ab: on: played %u written %u held %u in %u windows | off: played %u written %u in %u "
+                "windows (frames since the start, windows of %d s)",
+                unsigned(s_holdPhase[0].played.load()), unsigned(s_holdPhase[0].written.load()),
+                unsigned(s_holdPhase[0].held.load()), unsigned(s_holdPhase[0].windows.load()),
+                unsigned(s_holdPhase[1].played.load()), unsigned(s_holdPhase[1].written.load()),
+                unsigned(s_holdPhase[1].windows.load()), holdAbSeconds());
+}
+static void notePhaseWrite(x86::reg32 frames)
+{
+    if (holdAbSeconds() > 0)
+    {
+        holdPhaseLine = &logHoldPhases;
+        s_holdPhase[holdAbPhase()].written.fetch_add(frames);
+    }
+}
+static bool holdAtData()
+{
+    if (holdAbSeconds() > 0)
+        return holdAbPhase() == 0;
+    static pf::LazyBool setting;
+    return setting.get("audio_hold", false);
 }
 
 // The output mixes a whole block (m_grain output frames, ~20 ms) at the start of each period, so the data up to one
@@ -460,25 +545,54 @@ bool AudioBuffer::mixInto(x86::sreg32* accumulator, x86::reg32 frames, x86::reg3
     const bool stale = m_primary && m_staleFrames >= ringFrames;
     const x86::sreg32 left = stale ? 0 : (m_gain[0] * masterGain[0]) >> 15;
     const x86::sreg32 right = stale ? 0 : (m_gain[1] * masterGain[1]) >> 15;
+    // audio_hold: no further than the written data (the end-of-buffer check below keeps the real `available`).
+    // Only a buffer the game keeps writing (a write within the last lap played): EA also plays a looping buffer of
+    // the same size and rate that it wrote once (run snd8: held, it stood still for the whole race). Such a loop
+    // plays on freely.
+    const bool streamed = !m_primary && m_looping && m_everWritten && m_staleFrames < ringFrames;
+    const bool hold = streamed && m_aheadFrames >= 0 && holdAtData();
+    const x86::reg32 limit = hold ? std::min(available, x86::reg32(m_aheadFrames)) : available;
     x86::reg32 consumed;
     if (!left && !right)
-        consumed = skipFrames(ringFrames, index, available, m_phase, step, frames);
+        consumed = skipFrames(ringFrames, index, limit, m_phase, step, frames);
     else if (m_format.bitsPerSample == 16)
     {
         const x86::sreg16* ring = reinterpret_cast<const x86::sreg16*>(m_data);
         if (m_format.channels == 2)
-            consumed = mixFrames<x86::sreg16, 2>(ring, ringFrames, index, available, m_phase, step, left, right, accumulator, frames);
+            consumed = mixFrames<x86::sreg16, 2>(ring, ringFrames, index, limit, m_phase, step, left, right, accumulator, frames);
         else
-            consumed = mixFrames<x86::sreg16, 1>(ring, ringFrames, index, available, m_phase, step, left, right, accumulator, frames);
+            consumed = mixFrames<x86::sreg16, 1>(ring, ringFrames, index, limit, m_phase, step, left, right, accumulator, frames);
     }
     else
     {
         if (m_format.channels == 2)
-            consumed = mixFrames<x86::reg8, 2>(m_data, ringFrames, index, available, m_phase, step, left, right, accumulator, frames);
+            consumed = mixFrames<x86::reg8, 2>(m_data, ringFrames, index, limit, m_phase, step, left, right, accumulator, frames);
         else
-            consumed = mixFrames<x86::reg8, 1>(m_data, ringFrames, index, available, m_phase, step, left, right, accumulator, frames);
+            consumed = mixFrames<x86::reg8, 1>(m_data, ringFrames, index, limit, m_phase, step, left, right, accumulator, frames);
     }
     m_staleFrames = std::min(m_staleFrames + consumed, ringFrames);
+    // Only a buffer the game keeps writing (run snd7: with the written-once loop counted too, "played" came out as
+    // twice the output's frames).
+    if (streamed)
+        if (UnderrunSlot* slot = knownUnderrunSlot(m_bufferSize ^ (frequency() << 12)))
+        {
+            slot->played.fetch_add(consumed);
+            HoldPhase* phase = holdAbSeconds() > 0 ? &s_holdPhase[holdAbPhase()] : nullptr;
+            if (phase)
+                phase->played.fetch_add(consumed);
+            if (hold)
+            {
+                // Source frames this block wanted and did not get, as output frames.
+                const x86::reg32 wanted = x86::reg32((x86::reg64(frames) * step) >> 16);
+                if (wanted > consumed)
+                {
+                    const x86::reg32 silent = x86::reg32((x86::reg64(wanted - consumed) << 16) / step);
+                    slot->held.fetch_add(silent);
+                    if (phase)
+                        phase->held.fetch_add(silent);
+                }
+            }
+        }
     if (!m_primary && m_looping && m_aheadFrames >= 0)
     {
         if (x86::sreg32(consumed) > m_aheadFrames)

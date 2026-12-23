@@ -600,6 +600,22 @@ std::vector<std::string> MemMap::mapLines()
     return map;
 }
 
+void MemMap::freeSummary(x86::reg32& freeKb, x86::reg32& largestKb)
+{
+    x86::reg32 freeBlocks = 0, largestRun = 0;
+    s_lock->lock();
+    for (x86::reg32 b = nextBlock(0, s_blockCount, true); b < s_blockCount; )
+    {
+        const x86::reg32 end = nextBlock(b, s_blockCount, false);
+        freeBlocks += end - b;
+        largestRun = std::max(largestRun, end - b);
+        b = nextBlock(end, s_blockCount, true);
+    }
+    s_lock->unlock();
+    freeKb = freeBlocks * 4;
+    largestKb = largestRun * 4;
+}
+
 void MemMap::logMap(const char* when, bool ranges)
 {
     x86::reg32 freeBlocks = 0, runs = 0, largestRun = 0;

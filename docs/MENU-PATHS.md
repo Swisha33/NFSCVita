@@ -90,6 +90,12 @@ bot_drift_win=9999999
 
 (work/nfscvita_driftwin3.cfg; a drift race takes ~4 min with ai_drive.)
 
+Slower main menu (2026-12-23): with `core_probe=on` the plain `right right right cross` lost a press and ended in
+FeChallengeSeries. `FeMainMenu.fng=wait wait right wait right wait right wait wait cross` is the safe form.
+Car choice in FeCarSelect (profile 2): left / right = cars of the list (Camaro, muscle 3, exotic 3, exotic 3, muscle 3,
+muscle 3, exotic 3), up / down = the list. `FeCarSelect=wait wait wait right wait wait wait right wait wait wait wait wait shot cross`
+= the first tier 3 exotic (work/nfscvita_top6.cfg). A step list that ends without leaving the screen starts again.
+
 Screens: FeMainMenu -> FeWorldMapQuickList (event list, `cross` = highlighted event) -> FeQuickRaceOptions -> FeCarSelect
 -> FeQuickRaceWingman -> Loading_Tips -> race (HUD_SingleRace) -> FePostRaceResults. `FeCarSelect=right right up ...`
 picks another car (work/nfscvita_mem_*.cfg). Benchmark cfg: work/nfscvita_relock_on.cfg (240 s).

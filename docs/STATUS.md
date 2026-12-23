@@ -2247,3 +2247,218 @@ Another UG1VITA fork, for Underground 2, with the full career playable at ~30 fp
   change"; the user's ear on a lock_boost=off run would confirm it. The cause of the gaps is open:
   bursts 20-40 s after race starts, frame rate 20-22 fps, the mixer thread holding the sound lock 3-5 s of every 10.
 - vita_test.sh now refuses a cfg with boot_race=on that closes no FeSmsMessage (user, after run sweepc).
+
+- Tier 3 exotic field on the 46000 / 70000 layout (run top6, gt37 = 5e09c57; Quick Race circuit, profile 2, car
+  picked with `FeCarSelect=... right ... right ... cross` = the first tier 3 exotic of the profile's list; run csel3
+  paged the list: Camaro, muscle 3, exotic 3, exotic 3, muscle 3, muscle 3, exotic 3; `down` = the next list, tier 1
+  and 2 cars): "counted 44862 KB in 9 vehicles: 52 36 7 42 32 7 42 32 at 5522 + traffic 64:686t", every racer with a
+  car, car part lowest free 27.9 MB (use <= 18.1 MB of 46), track part lowest free 29.2 MB, valid race at 25.9 fps,
+  no error, the same 5 reclaim lines at the load as the Camaro race top5; battery 83 % on the charger.
+  The heaviest use seen on this layout stays the career's 12-car race (tight6: 32.5 MB). Run 299's "33.7 MB taken,
+  still loading" (2026-11-21, Lamborghini) is not reproduced by today's build with this field; whether the profile's
+  other two exotics load more was not run.
+- The wingman screen's "garbled" title (shots of top5 and top6: "ACTIVE AD;G3PE***J;", then "ACTIVE DRT!4IR-4:F")
+  differs from shot to shot of the same screen, as do "MAIN MENP2", "CAR SELE1B-", "QUICK RA2-" in csel2's shots taken
+  at screen entry: the title is caught in the middle of the game's own letter-scramble animation (the screenshot
+  comes a few frames after the screen opens). A subagent checks this against older shots.
+
+
+## Sound doubling = ring laps of EA's mixer; the freeze's likely cause; wingman title (2026-12-23 afternoon)
+Three subagents did the desk work (reports with scripts: work/agents/sound, work/agents/freeze, work/agents/wingman;
+evidence checked in the main session where noted).
+- **Wingman title: not a bug** (checked: shots_top5/shot_100007 "CAR SELEUFQ", shot_100008 half a second later
+  "CAR SELECT"). The title is the game's left-to-right scramble reveal (updater 005932e0, routine 00588220); the bot
+  shoots 600 ms after a screen appears. The asterisks are in the language file ("*ACTIVE CREW MEMBER*") and in the
+  format "*%s*" (0x9fb8b8, pushed at 008699a4). assets/screenshots/main-menu.png is a mid-scramble shot too: replace
+  it at the next release.
+- **Sound (checked: 0x8a7d91-0x8a7db4, the write counts in the logs).** EA's mixer thread (guest 0xa, entry
+  0x008a800c, loop 0x008a7de6) writes 256-frame chunks into a looping DirectSound buffer of 11264 frames (0.511 s at
+  22050 Hz). 0x8a7c75 returns 0 frames to mix when the write position is more than half a ring behind its target: the
+  mixer then waits for the cursor to come round, and the output replays the ring = half a second heard twice, half a
+  second never mixed. 133 such laps in nine logs (8-27 per run; whole rings missing in 46 of 48 races), 0.8.9 and
+  0.9.0 alike; 41 of 65 are in seconds 20-40 of a race.
+  - **The "underruns N (M frames)" counter under-reports by 3-8x** (it counts one starvation and then nothing while
+    old sound plays). The true loss per audio line is `frames - 256 * writes` ("underruns by buffer ... writes").
+    Everything judged with the old counter is open again: audio_write_lead (12-15), and the lock_boost A/B figures
+    above (the lock_boost verdict stands on the 0.8.9 logs, not on those figures).
+  - Trouble follows the mixer's tick under the sound lock 0x00bc9a50: 2.9 ms per chunk with no car within 50 m,
+    6.0-6.1 ms with three or more (764 race windows; under 4 ms 1-3 % of windows with gaps, 6.0-6.5 ms 89 %).
+  - EA's lead controller (0x8a76e5) trims the write lead to ~20 ms after 20 quiet seconds, so every race starts with
+    almost no reserve; cap 200 ms.
+  - **Run snd2 (gt37, core_probe=on, Quick Race, valid, 27.6 fps): the mixer thread is CPU-bound by its own work.**
+    In the six 5 s windows of the pack: mixer ("ga") 901-923 ms of CPU per second, our output thread 19-20, core 2
+    idle 42-63: together 984-991 ms of each second. CPU per chunk 10.4-10.7 ms where it keeps up, 11.83 ms in the
+    window that lost a ring (10816 frames); the budget is 11.61 ms. Later in the race 640-860 ms/s; alone after the
+    finish 420 ms/s. Cores 1 / 3 / 0 had 230-340 / 180-290 / 370-440 ms per second free in those windows. One race,
+    one lap window, with the probe's spinners running. (work/ga_cpu.py LOG; its "lock ms/chunk" column is not usable.)
+  - Run snd3 was meant as a 16 kHz control and is NOT one: the game does not take 16000 as a maximum and opened its
+    buffer at 48000 Hz (key 0xbb97800, 938 writes per 5 s). At that rate the mixer lost up to 107,000 of 240,000
+    frames per 5 s while using 810-940 ms/s. An accidental run at twice the work, nothing more.
+  - Side finding, not yet checked: `<kernel32>SleepEx` is missing in lockFreeName (winapp.cpp), so EA's sound
+    service thread (guest 0x10) takes the execution lock ~14 times a second just to sleep.
+  - Open: which part of the 10.5 ms can be made cheaper (profile of the thread in the pack: run snd5,
+    `sampler=on sampler_thread=audio sampler_stack=on`; `sampler_thread=mixer` is NOT this thread, run snd4 was lost
+    to that); playing silence instead of a replayed ring (hold the cursor at the end of the written data); a true
+    counter in the audio line.
+- **Freeze of 07:53 (hypothesis, about 70 % by the subagent's own estimate; one link unproven).** Proven: the lock
+  holder, guest thread 0x7, was inside the import call InterlockedExchange(0x00bcbfa0, 1) made at 0x0094c823 (esp,
+  eax and the stack words match), i.e. in `x86::AtomicSection` (include/x86.h:20-32): a global spinlock with no bound
+  and no yield. Scenario: the first form of lock_boost raised 0x7 to priority 64; if it then preempted a
+  lower-priority thread on the same core that held the spinlock, neither could go on, and a thread spinning at 64
+  on that core starves everything below it (the "wait:" lines of two helper threads stop for the last 49 minutes;
+  vitacompanion's threads would starve the same way). Unproven: that the preempted thread (by elimination EA's sound
+  service thread 0x10, core 3, priority 72, unlocked) ever enters an atomic section. The 200 ms limit of 5e09c57
+  bounds the lock_boost direction only; the unbounded spin is a real weakness either way (also census.cpp:188).
+  Proposed, not built: spin a short while, then sceKernelDelayThread; the stall report prints whether the spinlock is
+  taken and sceKernelGetThreadInfo of the execution lock's owner. Changing include/x86.h recompiles all generated
+  code (one full PGO build).
+- Menu path: with core_probe=on the main menu lost a press ("right right right cross" ended in FeChallengeSeries, run
+  snd2's first try). `FeMainMenu.fng=wait wait right wait right wait right wait wait cross` worked three times.
+
+- **Profile of the mixer thread (run snd5, gt37, `sampler=on sampler_thread=audio sampler_stack=on`, valid race;
+  work/samples_slice.py cuts the file by sample index, 1 sample = 1 ms).** The thread runs 91-93 % of the time in
+  samples 80000-120000 (the pack) and 48-50 % after the finish. Inclusive share of the core, pack against the quiet
+  phase: render 0x8afde7 35.0 % against 3.8 % (self 24.5 % against 0.7 %: 15.6 KB of ARM, the per-voice stage
+  loop with the native kernels inlined; its hottest loop is a NEON `dst += gain * src`, about 5 % of the core); bank
+  routines (runRoutine) 26.7 % against 19.5 %; the tick 0x8993fa 20.5 % against 11.6 %; 0x8a25b8 10.4 % against
+  18.4 %; the engine grain source native::sub_537310 10.2 % against 9.3 %. So the growth is the render: more voices,
+  each through the stage chain, not one slow routine.
+- Run snd6 (`engine_audio_lod=20 engine_audio_log=on`, core_probe) is NOT a comparison: the bot left the pack
+  (two or more cars close 34 % of the time). What it gives: five engines of four layers each cost 596 ms of synth
+  callback per 5 s (12 % of the core); silencing a layer does not take its voice out of the render.
+- Build gt38 (one full rebuild because include/x86.h changed: 43 minutes, 590 objects), then gt39-gt41 (audio.cpp):
+  - audio line: per buffer "played N frames, written M, held H" (the true loss of EA's buffer is played - written);
+  - `audio_hold=on` (default off): the output plays EA's looping buffer only as far as it is written and is silent
+    until the next write, so the cursor never runs into old data and the mixer never skips a ring: short silences
+    instead of half seconds heard twice. For the user's ear;
+  - `engine_audio_keep=N` (default 0 = off): only the N nearest engines are synthesized (test of the engine share);
+  - `<kernel32>SleepEx` in lockFreeName (Sleep's own body; EA's sound service thread took the execution lock ~14
+    times a second to sleep);
+  - x86::AtomicSection and census.cpp's lock sleep 100 us after 2000 tries instead of spinning without end
+    ("atomic section: still taken after ..." in the log, first 10 times);
+  - stall report: "stall: atomic section taken|free, N sleeps", and two readings 100 ms apart of the execution lock
+    owner's kernel thread info (status, priority, core, wait, run clock).
+
+- Results on the new builds (2026-12-23, 14:55-15:45; battery 86-89 % on the charger; Vita restored after each):
+  - snd7 (gt38, plain Quick Race, valid, 27.3 fps, 0 errors): the long waits "to call ... <kernel32>SleepEx" are
+    gone (65 lines in top5, 10 in snd5, 0 here; "unlocked thread's locked calls" 18/s with 33.9 ms per call ->
+    3/s with 0.24 ms); no "atomic section" line; guest thread #16 no longer among the execution lock's first holders.
+  - The counter needed two corrections: EA plays a second looping buffer of the same size and rate that it wrote
+    once (snd7: "played" twice the output's frames; snd8: audio_hold held that buffer for the whole race). Counter
+    and hold now apply only to a buffer written within the last lap played (m_everWritten, m_staleFrames < ring).
+  - snd9 (gt40, `audio_hold=on`, valid race, 4.6 cars within 100 m, 27.0 fps): no ring skipped, 2752 frames
+    (0.12 s) of silence in five 5 s lines. One run; Quick Races of the same kind lost 1.2 to 10.6 rings today
+    (work/audio_loss.py), so this alone says nothing about size.
+  - **hab1 (gt41, career soak, `audio_hold_ab=20`: hold on / off in alternating 20 s windows, 38 of each; 18.6 min
+    of driving, 7 races, 28.1 fps mean, 0 errors, no stall): hold off 2.12 s lost = 4.1 rings heard twice (0.37 %);
+    hold on no ring, 0.80 s of silence (0.15 %).** (work/audio_hold_ab.py; the 20 s windows cut the off phases
+    short, a whole run without hold has 12-27 rings.) What the silences sound like against the repeats is for the
+    user's ear: `audio_hold` stays off by default until then.
+    Same run as regression for gt41: one 11.2 MB block and one "is kept" line, no drop line, 0 atomic-section
+    sleeps, car part lowest free 13.6 MB, "raise taken back" 20 lines = the log's cap of 20, not a count (8-17 in
+    tight4-tight6 and snd1).
+  - `engine_audio_keep` is built and not measured (it needs an on/off inside one run to mean anything).
+
+- Game thread profile in the pack on today's code (run fps1, gt41, Quick Race, valid, two or more cars close 100 %
+  of the time; `sampler=on sampler_stack=on sampler_frame_marks=on`, which itself costs frame rate: 21.4 fps mean):
+  `samples_stack.py --skip 1500 --slow 42 --fast 35`: 2405 fast frames of 30.4 ms, 1939 slow ones of 53.7 ms. The
+  game thread runs 11.5 ms in a fast frame and 26.9 ms in a slow one (+15.4 of the +23.3 ms). The growth is in the
+  simulation: event flush 0x5612c0 2.4 -> 14.9 ms (0x672de0 1.4 -> 10.7 ms), i.e. the fixed 1/60 s steps; the
+  loader pump 0x6b68d0 0.6 -> 5.2 ms is the second growth. **This does not show that the simulation is the
+  limit**: with fixed steps its time per drawn frame grows with the frame time by construction (a slow frame has
+  more steps to run), and the sampler itself held the run at 21 fps. The same-run window comparison of
+  work/agents/fps/report.md points the other way at a race start (the game thread does less there and waits for
+  the display call).
+
+- hsk1 (gt41, career soak, `audio_hold=on` for the whole run, 19.1 min of driving, 7 races, 28.4 fps, 0 errors):
+  net played - written over the run -4480 frames (no ring heard twice), 3.21 s of silence in all. The "lost 1.4
+  rings" that work/audio_loss.py printed first was the sum of the 5 s lines in which more was played than written
+  while the mixer's lead shrank (largest 2688 frames, under half a ring): no repeat. The tool now prints the net
+  figure, which is the one that counts.
+
+## Two desk reports, the blur chain's waits, new diagnostics (2026-12-23 evening)
+- Subagent reports (evidence lines checked against the logs): work/agents/fps/report.md (where the frame time goes)
+  and work/agents/stability/report.md (every failure in the logs since 12-13, open risks ranked).
+- **Frame rate: the 20-25 fps is mostly the first ~10 s of a race** (5 s perf blocks by race second, eleven logs:
+  21.7 fps at seconds 0-5 in Quick Races, 26-28 from second 15 on with 3-5 cars within 50 m). There the display call
+  is 13.8 ms longer and 10.8 ms of that is waiting. `d3d_defer` names one site: `IDirect3DTexture9::GetSurfaceLevel`
+  drains, e.g. work/vita_snd7.log:1048 "GetSurfaceLevel 300/1308.3ms" in one 10 s window.
+- **The caller is the game's blur chain** (run fps2, gt43, `debug_surface_level=on`: registers and stack words of
+  the first calls of each burst): 0x7298a7 `mov ecx, 0xab2140; call 0x71d440`, which runs two passes of
+  0x7486b0(source texture, target texture [0xab2140] = 256x128, level): GetSurfaceLevel(level), SetRenderTarget,
+  SetDepthStencilSurface(0), Clear, a full-screen pass, Release. The gate 0x7131e0 lets it run while one of the two
+  blur strengths (getters 0x73eca0 / 0x73ecb0, the Mac port's "pause blur" getters) is not 0: race start,
+  post-race screen, pause, some free-roam windows. (The report's candidate 0x713280 is not in the generated code.)
+  Both calls of the pair wait for the deferred-call queue because they change the texture's reference count, which
+  queued calls (bindings) change on the queue thread: plain integers, so the wait cannot simply be dropped.
+- Fix under test (`surface_lend`, off by default; `debug_ab=lend` switches it every 64 pairs and logs the time
+  between two pairs per mode): the surface of a render target that exists is lent (handle returned, no count
+  changed), its Release takes the loan back; loans become counted references before the guest changes the
+  texture's count itself (src/lib/winapi/d3d9_resources.cpp "Lent surface references").
+- New diagnostics in the 10 s watchdog line: "guest arena N KB free, largest range M KB" (fps2: lowest largest
+  range 11.4 MB in a Quick Race); after a 200 ms wait of the game thread for the execution lock, the holder's guest
+  stack ("stall: lock holder after 200 ms ...", cap 80 lines). First reading: 0x0088a990 = the movie decoder
+  thread's entry, i.e. decoder setup under the lock at a load. A change of include/lib/memmap.h rebuilt everything
+  (33 min): avoid touching it for diagnostics.
+- From the stability report, still open: the crash at a race load was seen on the unreleased 53 / 63 MB layout
+  (tight3); 0 in 227 city loads on the released layout, 45 loads without it since the fix (says little at that
+  rate). No run longer than 43 min, none on Medium / High since 12-21, none there on 0.9.0. Runs must be judged by
+  their kept copy (work/vita_kept_*.log): five failures between 12-16 and 12-20 lay after the test's own fetch.
+  Lock waits up to 1.6 s while driving have no named holder yet (the new stack line is for that).
+
+- **`surface_lend` measured inside one run** (`debug_ab=lend`: 16 pairs lent, 16 with the old wait, each burst
+  starting with the other mode; work/lend_ab.py reads the per-burst totals):
+  - lend2 (gt45, Quick Race, groups of 64, lent always first): post-race screen 33.0-33.4 ms in both modes (the
+    30 fps cap, nothing to gain there); the start reading of that run is biased (the slowest frames fell to "lent").
+  - lend3 (gt46, career soak, 7 races, 0 errors apart from the two start-movie lines, 28.2 fps mean): 14 bursts,
+    lent 1325 frames of 36.47 ms (27.4 fps), waited 1306 frames of 37.36 ms (26.8 fps): **-0.9 ms, +0.6 fps while
+    the blur chain runs**; 10 of 14 bursts faster with it, the single bursts between -3.45 and +1.65 ms. Less than
+    the report's +1 to +1.5: at the start the GPU is the limit (fps2, `gpu_time`, second 5: fragment 31.8 ms, GPU
+    busy 36.2 ms, 52 of 221 frames over 33 ms), so most of the removed wait comes back as a wait for the frame slot.
+    The GetSurfaceLevel / surface Release rows are gone from the `d3d_defer` drains.
+  - No "not a Direct3D object", no "was released", no stall in lend1-lend3. On by default from gt47 (soak long1).
+- Today's kept copies (work/vita_kept_20261223-14*..17*.log) hold no fatal, terminate, stall or drop line after the
+  tests' own fetches (only the reclaim steps "guest memory exhausted, ... freed").
+- Battery: 89 % steady on the charger until about 16:30; from 17:10 it falls under load with the charger shown as
+  connected (lend2 87 -> 85 % in 4.5 min, lend3 84 -> 72 % in 24 min, 68 % at 17:58).
+- In career races the game thread's largest Direct3D wait is `CreateIndexBuffer`: 99-128 calls and 1.0-1.2 s per
+  10 s at a race start (long1). `window_buffers` (12-22) removed such waits without a shorter frame; the fps
+  report proposes to judge it again inside one run in the windows at race seconds 50-70.
+
+- **long1 (gt47 = the tree with `surface_lend` on by default, career soak with the usual soak settings, 43 min of
+  game time, 12 races loaded, 34.6 min of driving)**: 0 errors, no fatal, no stall, no "not a Direct3D object", no
+  drop line, every racer with a car, one 11.2 MB block and one "is kept" line, 0 atomic-section sleeps, 28.2 fps mean
+  (lowest 10 s window 14.9). Host heap peak 29.4 MB. Sound with `audio_hold` off: net 227,520 frames played and
+  never written = 20.2 rings heard twice (0.6 per driving minute; the old counter saw 89,472 frames).
+  The new arena figure: free space down to 2972 KB with a largest range of 1040 KB in a race (log line 14038), and
+  35 reclaim steps ("guest memory exhausted, guest copies of ~3300 static buffers (27-36 MB) freed", kept texture
+  levels dropped) in the run, all served. So "free" in that line is not the margin: the arena fills with caches
+  that are given back on demand (free + static buffer copies + kept levels is the real figure; not printed yet).
+  Battery 69 -> 47 %, "on the charger" for most of it, "on battery" from minute 29: the charger does not hold the
+  level under load since about 17:10 (it did until 16:30: 89 % steady).
+
+- After long1 (2026-12-23, 18:50-19:05):
+  - The log fetched again after the test's end (work/vita_long1_after.log, 1853 lines more): no trouble line.
+  - "lock holder after 200 ms" in long1: 21 lines, 10 of them while driving: the holder is always one of the
+    game's job workers (entry 0x008d6b40), three with a job address on the stack (0x4ae700, 0x4c6080, 0x4e4900 /
+    0x6e6962), the rest with the thread entry only (recompiled calls leave no return address). 8 at a race load, 1
+    in the movie decoder thread (0x0088a990). Next: print the holder's guest thread and the import it is in.
+  - The slowest window (14.8 fps, one frame of 1379 ms, log line 1017) is the first race's start; no screenshot,
+    no reclaim step and no lock line in it: cause not named.
+  - Waits at race starts (first `d3d_defer` line after flow 5 -> 6, per 10 s): hab1 1140 ms and hsk1 1012 ms
+    (GetSurfaceLevel 926 / 780), lend3 989 (A/B, 566), long1 460 ms (GetSurfaceLevel 1; the other sites 452 against
+    214-232 before). So about 600 ms of waiting per 10 s is gone and about 230 ms moved to other calls.
+  - The lending numbers once more, per burst as the unit: 15 bursts, 10 faster with it, mean about -0.6 +- 0.4 ms
+    (the pooled -0.9 ms leans on the first burst): small and probably positive, not more.
+  - gt48: the loan table under a lock of its own (LwMutex), 48 slots (long1 used 15 of the 16: 13 render targets at
+    start-up, the blur target's two levels at the first race), a surface Release settles through its texture, log
+    lines when a loan is counted or a lent target goes. Neither happened in any run so far (targets are never
+    destroyed in a session, the guest never released one with a loan out): **that path is untested**. One Quick
+    Race on gt48 (skip1): 0 errors, 15 targets registered. Not soaked (battery).
+  - skip1 (`debug_skip_cycle=none,IDI_SCREENEFFECT_FX`, `gpu_time=on`): inconclusive for the chain's GPU cost: the
+    150-frame windows at the start differ in content (fragment 33.0 skipped / 36.9 with it / 24.7 skipped / 31.2
+    with it, frame 35.6 / 38.6 / 39.5 / 48.1 ms). It needs short alternating groups as in `debug_ab=lend`.
+  - Not covered: pause (the Mac port calls the two strength getters "pause blur"; the bot never pauses), Medium /
+    High presets, frame_rate=60. These block a release, not a commit.
+  - Battery 38 % at 19:02, "on the charger" and falling about 0.6 % per minute under load: no more Vita runs
+    until the user has checked the charger.

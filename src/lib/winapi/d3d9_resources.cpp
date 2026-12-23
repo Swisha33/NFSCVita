@@ -10,6 +10,7 @@
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/sync.h>
+#include <platform/time.h>
 #include <algorithm>
 #include <psp2/kernel/processmgr.h>
 #include <unordered_set>
@@ -242,6 +243,16 @@ Texture::Texture(Device* device, const render::TextureDesc& desc, DWORD format, 
     m_surfaces.assign(count, nullptr);
 }
 
+// Lent surface references (below): a texture that goes takes its entries along.
+static void forgetLendable(const Object* texture);
+// A word of guest memory (the caller's argument slots).
+static inline x86::reg32 guestWord(x86::reg32 address)
+{
+    x86::reg32 word;
+    memcpy(&word, g_guestBase + address, 4);
+    return word;
+}
+
 Texture::~Texture()
 {
     {
@@ -261,6 +272,7 @@ Texture::~Texture()
         waitTicket(m_tickets[i]);
         delete m_locks[i];
     }
+    forgetLendable(this);
     for (Surface* surface : m_surfaces)
         delete surface;
     for (Texture* mip : m_targetMips)
@@ -369,9 +381,268 @@ HRESULT Texture::GetLevelDesc(WinApplication* app, x86::CPU& cpu, UINT level, D3
     return D3D_OK;
 }
 
+// ---- Lent surface references (setting surface_lend, default on) ----
+//
+// The game's blur chain (0x71d440 -> 0x7486b0, active at a race start, on the post-race screen and while paused)
+// calls GetSurfaceLevel on a render target and releases the surface again, twice per frame. Both calls change the
+// texture's reference count, which queued calls change too (bindings), so both waited for the deferred-call queue:
+// 4-7 ms per frame on the display thread (work/agents/fps/report.md, run fps2). A surface of a render target that
+// exists already is lent instead: the guest gets its handle and no count changes; its Release takes the loan back.
+// The pair then touches nothing the queue thread reads. A loan becomes a counted reference (settleLent) before the
+// guest changes the texture's count itself, so the texture cannot go while a lent surface is out. Guest threads
+// only, under a lock of the table's own (the display thread runs the chain while the game thread works on the next
+// frame; its Direct3D calls wait for the display call today, the lock does not rely on it); the queue thread never
+// reads the table.
+namespace
+{
+
+struct Loan
+{
+    x86::reg32  texture = 0;        // guest handle GetSurfaceLevel is called on
+    uint32_t    level = 0;
+    x86::reg32  surface = 0;        // guest handle of the level's surface
+    Object*     counted = nullptr;  // the object whose count a real reference changes (the texture, or its level's own)
+    Object*     parent = nullptr;   // the texture
+    uint32_t    out = 0;            // loans not yet released
+};
+const uint32_t LoanSlots = 48;   // 15 targets exist on the Low preset (run long1)
+Loan s_loans[LoanSlots];
+std::atomic<uint32_t> s_loanCount{0};   // written under the lock; read without it only as "any at all"
+pf::LwMutex& loanLock()
+{
+    static pf::LwMutex lock("d3d9 loans");
+    return lock;
+}
+
+// debug_ab=lend: lends in every second group of 16 pairs (each burst starts with the other mode), and the time between two level 0 calls (one per frame while
+// the chain runs) per mode: "surface_lend: lent N calls, mean M ms | waited ...".
+struct LendStats { uint32_t calls = 0; uint64_t us = 0; };
+LendStats s_lendStats[2];       // [0] lent, [1] waited
+bool s_abLends = true;
+bool lendAb()
+{
+    static const bool ab = strcmp(pf::Config::getString("debug_ab", ""), "lend") == 0;
+    return ab;
+}
+bool lendSetting()
+{
+    static const bool on = pf::Config::getBool("surface_lend", true);
+    return on || lendAb();
+}
+
+}
+
+std::atomic<uint32_t> g_lentOut{0};     // loans not yet released, all textures
+
+// A render target's level surface exists: later GetSurfaceLevel calls can lend it.
+static void noteLendable(x86::reg32 texture, uint32_t level, x86::reg32 surface, Object* counted, Object* parent)
+{
+    if (!lendSetting())
+        return;
+    pf::LwLockGuard guard(loanLock());
+    const uint32_t count = s_loanCount.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < count; ++i)
+        if (s_loans[i].texture == texture && s_loans[i].level == level)
+            return;
+    if (count == LoanSlots)
+    {
+        D3D_LOG_ONCE("d3d9: surface_lend: no slot left for render target 0x%08x (its calls wait as before)",
+                     unsigned(texture));
+        return;
+    }
+    Loan& loan = s_loans[count];
+    loan.texture = texture;
+    loan.level = level;
+    loan.surface = surface;
+    loan.counted = counted;
+    loan.parent = parent;
+    loan.out = 0;
+    s_loanCount.store(count + 1, std::memory_order_release);
+    pf::logInfo("d3d9: surface_lend: level %u of render target 0x%08x (surface 0x%08x) is lent from now on", level,
+                unsigned(texture), unsigned(surface));
+}
+
+// Turns the loans of a texture into counted references, before the guest changes its count (a surface stands for
+// the texture that holds it).
+void settleLent(const Object* object)
+{
+    if (object->kind() == KindSurface)
+    {
+        object = static_cast<const Surface*>(object)->container();
+        if (!object)
+            return;
+    }
+    pf::LwLockGuard guard(loanLock());
+    const uint32_t count = s_loanCount.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        Loan& loan = s_loans[i];
+        if ((loan.counted != object && loan.parent != object) || !loan.out)
+            continue;
+        static uint32_t s_logged = 0;
+        if (++s_logged <= 8)
+            pf::logInfo("d3d9: surface_lend: %u lent reference(s) of render target 0x%08x level %u are counted now "
+                        "(the guest changes the count of object 0x%08x)", unsigned(loan.out), unsigned(loan.texture),
+                        unsigned(loan.level), unsigned(object->guest()));
+        for (; loan.out; --loan.out, g_lentOut.fetch_sub(1))
+            loan.counted->addRef();
+    }
+}
+
+// The texture goes: its entries go too (loans were settled when its last reference was released).
+static void forgetLendable(const Object* texture)
+{
+    if (!s_loanCount.load(std::memory_order_acquire))
+        return;
+    pf::LwLockGuard guard(loanLock());
+    uint32_t count = s_loanCount.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < count; )
+    {
+        if (s_loans[i].counted == texture || s_loans[i].parent == texture)
+        {
+            static uint32_t s_logged = 0;
+            if (++s_logged <= 8)
+                pf::logInfo("d3d9: surface_lend: render target 0x%08x level %u goes (%u lent reference(s) out)",
+                            unsigned(s_loans[i].texture), unsigned(s_loans[i].level), unsigned(s_loans[i].out));
+            g_lentOut.fetch_sub(s_loans[i].out);
+            s_loans[i] = s_loans[--count];
+        }
+        else
+            ++i;
+    }
+    s_loanCount.store(count, std::memory_order_release);
+}
+
+// IDirect3DTexture9::GetSurfaceLevel (vtable slot).
+void lentGetSurfaceLevel(WinApplication* app, x86::CPU& cpu)
+{
+    if (s_loanCount.load(std::memory_order_acquire))
+    {
+        // As every Direct3D method: first the gate (the game thread waits there for the display call).
+        bridge::gate(cpu);
+        const x86::reg32 self = guestWord(cpu.esp + 4), level = guestWord(cpu.esp + 8), out = guestWord(cpu.esp + 12);
+        pf::LwLockGuard guard(loanLock());
+        const uint32_t count = s_loanCount.load(std::memory_order_relaxed);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            Loan& loan = s_loans[i];
+            if (loan.texture != self || loan.level != level || !out)
+                continue;
+            bool lend = true;
+            if (lendAb() && level == 0)
+            {
+                static uint64_t s_last = 0;
+                static uint32_t s_pairs = 0, s_lines = 0, s_bursts = 0;
+                static int s_lastMode = -1;
+                const uint64_t now = pf::ticksUs();
+                // A burst (the chain ran, paused 2 s, runs again) starts with the other mode than the one before:
+                // a race start gets slower frames first, which must not always fall to the same mode.
+                if (now - s_last > 2000000)
+                {
+                    ++s_bursts;
+                    s_pairs = (s_bursts & 1) << 4;
+                    // The totals up to here: the difference of two such lines is one burst.
+                    pf::logInfo("surface_lend: burst %u begins; so far lent %u frames, %llu us | waited %u frames, "
+                                "%llu us", unsigned(s_bursts), unsigned(s_lendStats[0].calls),
+                                (unsigned long long)s_lendStats[0].us, unsigned(s_lendStats[1].calls),
+                                (unsigned long long)s_lendStats[1].us);
+                }
+                const int mode = (s_pairs >> 4) & 1;
+                s_abLends = mode == 0;
+                // Only whole intervals of one mode count; a pause of the chain is not a frame.
+                if (mode == s_lastMode && now - s_last < 200000)
+                {
+                    ++s_lendStats[mode].calls;
+                    s_lendStats[mode].us += now - s_last;
+                }
+                s_last = now;
+                s_lastMode = mode;
+                ++s_pairs;
+                static uint32_t s_total = 0;
+                if ((++s_total & 255) == 0 && s_lines++ < 400)
+                    pf::logInfo("surface_lend: lent %u frames, mean %.2f ms | waited %u frames, mean %.2f ms",
+                                unsigned(s_lendStats[0].calls),
+                                s_lendStats[0].calls ? s_lendStats[0].us / 1000.0 / s_lendStats[0].calls : 0.0,
+                                unsigned(s_lendStats[1].calls),
+                                s_lendStats[1].calls ? s_lendStats[1].us / 1000.0 / s_lendStats[1].calls : 0.0);
+            }
+            // Both levels of a pair in one mode: the mode of the pair's level 0 call.
+            if (lendAb())
+                lend = s_abLends;
+            if (!lend)
+                break;
+            ++loan.out;
+            g_lentOut.fetch_add(1);
+            memcpy(g_guestBase + out, &loan.surface, 4);
+            cpu.eax = D3D_OK;
+            cpu.esp += 16;
+            return;
+        }
+    }
+    drained<&win32::Wrapper<decltype(&Texture::GetSurfaceLevel), &Texture::GetSurfaceLevel>::stdcall>(app, cpu);
+}
+
+// IDirect3DSurface9::Release (vtable slot).
+void lentSurfaceRelease(WinApplication* app, x86::CPU& cpu)
+{
+    if (g_lentOut.load(std::memory_order_acquire))
+    {
+        bridge::gate(cpu);
+        const x86::reg32 self = guestWord(cpu.esp + 4);
+        pf::LwLockGuard guard(loanLock());
+        const uint32_t count = s_loanCount.load(std::memory_order_relaxed);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            Loan& loan = s_loans[i];
+            if (loan.surface != self || !loan.out)
+                continue;
+            --loan.out;
+            g_lentOut.fetch_sub(1);
+            cpu.eax = 1;    // the texture's own references remain
+            cpu.esp += 8;
+            return;
+        }
+    }
+    drained<&win32::Wrapper<decltype(&Object::Release), &Object::Release>::stdcall>(app, cpu);
+}
+
+// Setting debug_surface_level=on: the first calls of each burst of GetSurfaceLevel (a burst starts after 2 s without
+// one): texture, level, the caller's registers and stack words. The call waits for the deferred-call queue (4-7 ms
+// per frame at a race start, work/agents/fps/report.md): this names the game routine that makes it (recompiled
+// calls leave no return address; 0x713280 has the texture's holder in edi and the level in esi).
+static void logSurfaceLevelCall(const Texture* texture, const render::TextureDesc& desc, x86::CPU& cpu, UINT level)
+{
+    static pf::LazyBool setting;
+    if (!setting.get("debug_surface_level", false))
+        return;
+    static uint64_t s_last = 0;
+    static unsigned s_inBurst = 0, s_lines = 0;
+    const uint64_t now = pf::ticksUs();
+    if (now - s_last > 2000000)
+        s_inBurst = 0;
+    s_last = now;
+    if (s_inBurst >= 4 || s_lines >= 60)
+        return;
+    ++s_inBurst;
+    ++s_lines;
+    x86::reg32 held = 0, words[8] = {};
+    if (cpu.edi >= 0x1000 && cpu.edi < MemMap::arenaSize() - 4)
+        memcpy(&held, g_guestBase + cpu.edi, 4);
+    if (cpu.esp >= 0x1000 && cpu.esp < MemMap::arenaSize() - sizeof(words))
+        memcpy(words, g_guestBase + cpu.esp, sizeof(words));
+    pf::logInfo("d3d9: GetSurfaceLevel(%u) of texture 0x%08x %ux%u %u levels%s%s; [edi] %s the texture; eax %08x ecx "
+                "%08x edx %08x ebx %08x ebp %08x esi %08x edi %08x esp %08x: %08x %08x %08x %08x %08x %08x %08x %08x",
+                unsigned(level), unsigned(texture->guest()), unsigned(desc.width), unsigned(desc.height),
+                unsigned(desc.levels), desc.target ? ", target" : "", desc.cube ? ", cube" : "",
+                held == texture->guest() ? "is" : "is not", unsigned(cpu.eax), unsigned(cpu.ecx), unsigned(cpu.edx),
+                unsigned(cpu.ebx), unsigned(cpu.ebp), unsigned(cpu.esi), unsigned(cpu.edi), unsigned(cpu.esp),
+                unsigned(words[0]), unsigned(words[1]), unsigned(words[2]), unsigned(words[3]), unsigned(words[4]),
+                unsigned(words[5]), unsigned(words[6]), unsigned(words[7]));
+}
+
 HRESULT Texture::GetSurfaceLevel(WinApplication* app, x86::CPU& cpu, UINT level, x86::reg32* surface)
 {
-    RC_USE(cpu);
+    logSurfaceLevelCall(this, m_desc, cpu, level);
     if (level >= levelCount() || m_desc.cube || !surface)
     {
         pf::logError("d3d9: GetSurfaceLevel %u of a %ux%u texture with %u levels refused", level,
@@ -401,9 +672,12 @@ HRESULT Texture::GetSurfaceLevel(WinApplication* app, x86::CPU& cpu, UINT level,
                         unsigned(m_desc.height), level, unsigned(d.width), unsigned(d.height));
         }
         *surface = guestOf(mip->surface(app, 0, 0));
+        noteLendable(guest(), level, *surface, mip, this);
         return D3D_OK;
     }
     *surface = guestOf(this->surface(app, 0, level));
+    if (m_desc.target)
+        noteLendable(guest(), level, *surface, this, this);
     return D3D_OK;
 }
 

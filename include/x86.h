@@ -16,13 +16,29 @@ __attribute__((cold)) void assertFail(const char* expression, const char* file, 
 // The generated code of a lock-prefixed instruction or an xchg with memory runs inside one: a global spinlock makes
 // it atomic against the other locked instructions and fences it, as on x86. Needed once a guest thread runs without
 // the execution lock (Carbon's EA audio thread; EA's thread library uses lock xadd / xchg in its own mutexes).
+//
+// The holder leaves after a few instructions, so the wait is a spin. But a holder can lose its core to a thread of a
+// higher priority, and when that thread then spins here on the same core, the holder never runs again: the spin must
+// give the core away after a while (atomicSectionWait sleeps). Suspected in the freeze of 2026-12-23 07:53: the lock
+// holder of the stall report stood in InterlockedExchange while its priority was raised.
 extern std::atomic_flag g_atomicSection;
+// The spin has gone on for AtomicSpins tries: counts the event and sleeps a moment (src/lib/cpu.cpp).
+void atomicSectionWait();
+// Times a thread had to sleep for the atomic section so far (stall report).
+uint32_t atomicSectionWaits();
 struct AtomicSection
 {
+    static const unsigned AtomicSpins = 2000;
     AtomicSection()
     {
+        unsigned spins = 0;
         while (g_atomicSection.test_and_set(std::memory_order_acquire))
         {
+            if (++spins >= AtomicSpins)
+            {
+                atomicSectionWait();
+                spins = 0;
+            }
         }
     }
     ~AtomicSection()

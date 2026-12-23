@@ -371,7 +371,8 @@ HRESULT IDirectSoundBuffer::Unlock(WinApplication* app, x86::CPU& cpu, Packed<vo
     const bool wrapped = x86::reg32(pvAudioPtr2) && dwAudioBytes2;
     const x86::reg32 end = wrapped ? dwAudioBytes2 : first + dwAudioBytes1;
     if (first < size && (dwAudioBytes1 || wrapped))
-        audio->noteWrite(end % size, dwAudioBytes1 + (wrapped ? dwAudioBytes2 : 0) >= size);
+        audio->noteWrite(end % size, dwAudioBytes1 + (wrapped ? dwAudioBytes2 : 0) >= size,
+                         dwAudioBytes1 + (wrapped ? dwAudioBytes2 : 0));
     audio->unlock();
     return DS_OK;
 }
