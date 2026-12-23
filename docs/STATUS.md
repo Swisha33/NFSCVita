@@ -2462,3 +2462,34 @@ evidence checked in the main session where noted).
     High presets, frame_rate=60. These block a release, not a commit.
   - Battery 38 % at 19:02, "on the charger" and falling about 0.6 % per minute under load: no more Vita runs
     until the user has checked the charger.
+
+## Driving hitches: the file worker's seek held the execution lock (2026-12-23 night)
+- Commit 6571c54 holds everything up to gt48. gt49 adds to the "lock holder after 200 ms" line the holder's guest
+  thread and the target of its last call through a pointer (every indirect call leaves it in cpu.ip; with a shallow
+  guest stack that is the import the thread sits in).
+- hitch1 (gt49, career soak, 7 races, 0 errors, 28.2 fps; the test tool's "did not start" at its end was vita.ps1's
+  launch check, "no log 15 s after the launch": the game ran the whole 24 min): **all 12 lines while driving name
+  guest thread #6 (the game's file worker, entry 0x008d6b40) in `<kernel32>SetFilePointer`** (4 more outside
+  driving, 1 = the movie decoder in `_control87` at a load).
+- Cause: SetFilePointer ran File::seek (newlib lseek, and the reopen of a parked file) with the execution lock held;
+  ReadFile always gave the lock up. On the Vita's storage one seek can take most of a second.
+- Fix (gt50, `seek_unlocked`, default on): the seek without the lock, as the read; seeks of 20 ms and more are
+  logged ("file: seek of handle ... took N ms").
+- hitch2 (gt50, the same career state and settings as hitch1, 7 races, 0 errors, 28.3 fps, every racer with a car):
+  60 seeks of 20 ms or more in the log (its cap), the longest 849, 649, 606, 468 ms.
+  `python work/lockwait.py` (driving windows only, 103 of 10 s in both runs):
+
+  | | hitch1 (seek under the lock) | hitch2 (without) |
+  |---|---|---|
+  | longest wait of the game thread for the lock | 1079 ms | 87 ms |
+  | windows with a wait of 200 ms or more | 6 | 0 |
+  | "raise taken back" lines (a 200 ms wait) | 12 | 0 |
+  | 5 s perf lines with a frame of 200 ms or more, without the test's own screenshots | 8 (223-853 ms) | 5 (203-292 ms) |
+
+  Two runs, not an in-run switch; the earlier soaks of today agree with hitch1 (windows with a wait of 200 ms or
+  more: hab1 9 of 105, hsk1 9 of 106, long1 4 of 188, tight6 2 of 74; longest 0.5-1.9 s).
+- Open: the 200-300 ms frames that remain (5 windows in 17 min of driving) have no named cause; the seek itself is
+  still slow for the streamer (a seek that is only remembered and done with the read, or a positioned read, would
+  shorten the loads); the "did not start" false alarm of the launch check.
+- Battery: 53 % at 20:59 (charging), 47 % after two soaks (the level falls about 5 % per 25 min of career under
+  load even while charging; the port is loose, user 12-23).

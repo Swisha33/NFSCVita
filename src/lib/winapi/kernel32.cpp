@@ -1763,7 +1763,27 @@ DWORD SetFilePointer(WinApplication* app, x86::CPU& cpu,
         }
         *lpDistanceToMoveHigh = 0;
     }
+    // The seek is file I/O like the read: without the execution lock. Run hitch1 (2026-12-23): each time the game
+    // thread had waited 200 ms for the lock while driving, the holder was the game's file worker (guest thread #6)
+    // with this import as its last call (up to 0.8 s per wait, 1.4-1.7 s per 10 s in the worst windows of long1).
+    // Setting seek_unlocked=off: the seek under the lock, as before.
+    static pf::LazyBool unlockedSetting;
+    const bool unlocked = unlockedSetting.get("seek_unlocked", true);
+    if (unlocked)
+    {
+        pf::perf::blocking(pf::perf::BlockFile);
+        app->unlockContext(cpu);
+    }
+    const uint64_t start = pf::ticksUs();
     const x86::reg32 position = file->seek(dwMoveMethod, lDistanceToMove);
+    const uint64_t took = pf::ticksUs() - start;
+    if (unlocked)
+        app->lockContext(cpu);
+    static std::atomic<uint32_t> s_slow{0};
+    if (took >= 20000 && s_slow.fetch_add(1, std::memory_order_relaxed) < 60)
+        pf::logInfo("file: seek of handle 0x%x to %d (mode %u) took %u ms, %s the execution lock", unsigned(hFile),
+                    int(lDistanceToMove), unsigned(dwMoveMethod), unsigned(took / 1000),
+                    unlocked ? "without" : "holding");
     setLastError(app, cpu, position == 0xffffffff ? error::InvalidParameter : error::Success);
     return position;
 }

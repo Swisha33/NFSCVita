@@ -85,6 +85,25 @@ static void logGameLockWait()
 
 // The execution lock, for the stall report (set once by the application's constructor).
 static std::atomic<Mutex*> s_executionMutex{nullptr};
+// The application, for the names of called addresses in reports.
+static std::atomic<const WinApplication*> s_reportApp{nullptr};
+
+// What a thread that keeps the execution lock is in: every call through a pointer (imports, Direct3D methods,
+// callbacks, jobs) leaves its target in cpu.ip, so the last target names the import a thread sits in when its guest
+// stack is shallow (recompiled direct calls leave nothing). Read while the thread runs: a hint, not a proof.
+static void logHolderCall(const char* who, int host, const x86::CPU* cpu)
+{
+    if (!cpu)
+        return;
+    const x86::reg32 target = cpu->ip;
+    const WinApplication* app = s_reportApp.load(std::memory_order_relaxed);
+    const char* name = app ? app->getMethodName(target) : nullptr;
+    pf::logInfo("stall: %s is guest thread #%u (host 0x%x); its last call through a pointer went to 0x%08x %s; eax "
+                "%08x ecx %08x edx %08x ebx %08x ebp %08x esi %08x edi %08x", who,
+                unsigned(scheduler::guestOfHost(host)), unsigned(host), unsigned(target), name ? name : "(no name)",
+                unsigned(cpu->eax), unsigned(cpu->ecx), unsigned(cpu->edx), unsigned(cpu->ebx), unsigned(cpu->ebp),
+                unsigned(cpu->esi), unsigned(cpu->edi));
+}
 
 // Stall report: what the kernel says about the host thread that holds the execution lock, and the atomic section.
 // A holder that is running (not waiting) for the whole stall is spinning or looping; one that waits names what for.
@@ -633,6 +652,7 @@ WinApplication::WinApplication(const char* appName, x86::reg32 baseAddress, cons
     ,   m_cpu{}
 {
     s_executionMutex.store(m_executionContext, std::memory_order_relaxed);
+    s_reportApp.store(this, std::memory_order_relaxed);
     MemMap::init(baseAddress, sections);
     m_appName = new MemMap(4096);
     m_appNameW = new MemMap(4096);
@@ -1006,7 +1026,10 @@ static void lockAsGame(Mutex* executionContext)
                 // report's): which call keeps the lock for 200 ms.
                 if (s_raiseGiveUps.load(std::memory_order_relaxed) <= 80)
                     if (const x86::CPU* holderCpu = s_holderCpu.load(std::memory_order_relaxed))
+                    {
                         logGuestStack("lock holder after 200 ms", holderCpu);
+                        logHolderCall("lock holder after 200 ms", holder, holderCpu);
+                    }
                 continue;
             }
             if (!holder || holder == host)
