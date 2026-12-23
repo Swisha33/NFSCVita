@@ -449,8 +449,8 @@ struct Device::Impl
     SceGxmFragmentProgram*  clearF = nullptr;
     const SceGxmProgramParameter* blitGammaParam = nullptr;
     const SceGxmProgramParameter* blitConsoleParam = nullptr;   // setting console_gamma
-    // The same curve from a table (setting blit_table, default off until its picture is checked against blit_f inside
-    // one run): blitlut_f, a ring of tables, a new one per change.
+    // The same curve from a table (setting blit_table, default on; checked against blit_f inside one run with debug_ab:
+    // at most 1 of 255 off): blitlut_f, a ring of tables, a new one per change.
     static const uint32_t CurveTables = 8;
     SceGxmShaderPatcherId   blitTableFId = nullptr;
     SceGxmFragmentProgram*  blitTableF = nullptr;
@@ -686,7 +686,7 @@ bool Device::Impl::initPrograms()
     }
     const std::string ab = Config::getString("debug_ab", "");
     blitAb = ab == "blit" || ab == "both";
-    blitTableOn = Config::getBool("blit_table", false);
+    blitTableOn = Config::getBool("blit_table", true);
     if (blitTableOn || blitAb)
     {
         result = sceGxmShaderPatcherCreateFragmentProgram(patcher, blitTableFId, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,

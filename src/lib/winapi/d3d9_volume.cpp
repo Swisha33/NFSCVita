@@ -73,7 +73,7 @@ x86::reg32 VolumeTexture::levelAddress(uint32_t level) const
 
 bool VolumeTexture::paddedAtlas()
 {
-    static const bool s_padded = pf::Config::getBool("vt_padded_lut", false);
+    static const bool s_padded = pf::Config::getBool("vt_padded_lut", true);
     return s_padded;
 }
 

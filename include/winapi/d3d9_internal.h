@@ -698,8 +698,8 @@ public:
     // the levels (levelAddress hands them out); null for formats other than A8R8G8B8 / X8R8G8B8.
     enum { AtlasSize = 32 };
     // The atlas with its edge texels and edge slices repeated around it, 34 slices of 34 x 34 (cvtlut_f.cg, which then
-    // needs no clamps): setting vt_padded_lut=on. Default off (32 slices of 32 x 32 for cvt_f.cg) until its picture is
-    // checked against cvt_f inside one run.
+    // needs no clamps): setting vt_padded_lut, default on (checked against cvt_f inside one run with debug_ab: 99 % of the
+    // pixels equal, the rest 1 of 255). Off: 32 slices of 32 x 32 for cvt_f.cg.
     static bool paddedAtlas();
     const render::TextureStorage* atlas() const;
     const render::TextureStorage* atlas(bool padded) const;
