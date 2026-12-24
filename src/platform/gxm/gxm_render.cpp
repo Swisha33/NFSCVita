@@ -7,6 +7,16 @@
 #include <platform/jobs.h>
 #include <platform/log.h>
 #include <platform/perf.h>
+
+// Diagnostic (debug_slot_poll), defined in perf.cpp and declared here to keep perf.h (and with it every file of the
+// game's code) out of the change: what the tracked threads do during one wait of the calling thread. stateBegin
+// clears the counts, stateSample reads every tracked thread's state once, stateReport writes them per thread.
+namespace pf { namespace perf
+{
+void stateBegin();
+void stateSample();
+int stateReport(char* text, int size);
+}}
 #include <platform/texture.h>
 #include <platform/time.h>
 #include <psp2/kernel/processmgr.h>
@@ -259,6 +269,7 @@ int FramePool::freeChunk(uint32_t minimum)
     const uint32_t size = alignUp(std::max(minimum, m_chunkSize), 4096);
     const bool timed = perf::hitch();
     const uint32_t start = timed ? perf::now() : 0;
+    const uint32_t growStart = ticksUsLow();
     const SceUID uid = sceKernelAllocMemBlock(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, size, nullptr);
     if (uid < 0)
         fatal("gxm: %s: out of memory for %u KB: 0x%08x", m_name, size / 1024, uid);
@@ -267,7 +278,7 @@ int FramePool::freeChunk(uint32_t minimum)
     if (sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_READ) < 0)
         fatal("gxm: %s: sceGxmMapMemory failed", m_name);
     m_chunks.push_back(Chunk{ uid, static_cast<uint8_t*>(base), size, 0, 0 });
-    logInfo("gxm: %s pool +%u KB", m_name, size / 1024);
+    logInfo("gxm: %s pool +%u KB (%.1f ms)", m_name, size / 1024, (ticksUsLow() - growStart) / 1000.0);
     if (timed)
         growth(size, perf::now() - start);
     return int(m_chunks.size() - 1);
@@ -778,11 +789,45 @@ render::Frame* FrameRenderer::beginFrame(uint32_t width, uint32_t height)
         if (*s.done.address != s.done.value)
         {
             const uint32_t t0 = ticksUsLow();
-            sceGxmNotificationWait(&s.done);
+            // debug_slot_poll=on (diagnostic): the wait as a 1 ms poll that reads the tracked threads' states every
+            // 10 ms, and a line for waits of 100 ms and more: who ran, who was ready without a core, who waited for
+            // what while the frame was late (run hitch4: the render thread's list recording took 130-200 ms with
+            // 9-26 ms of CPU time).
+            static const bool s_poll = Config::getBool("debug_slot_poll", false);
+            if (s_poll)
+            {
+                perf::stateBegin();
+                uint32_t next = t0;
+                while (*s.done.address != s.done.value)
+                {
+                    const uint32_t now = ticksUsLow();
+                    if (now - next < 0x80000000u)
+                    {
+                        perf::stateSample();
+                        next = now + 10000;
+                    }
+                    sceKernelDelayThread(1000);
+                }
+                static uint32_t s_pollLogs = 0;
+                if (ticksUsLow() - t0 >= 100000 && ++s_pollLogs <= 80)
+                {
+                    char text[1800];
+                    perf::stateReport(text, sizeof(text));
+                    logInfo("gxm: slot poll: frame %u waited %.1f ms; threads that ran 2 ms or were ready twice (samples "
+                            "running/ready/waiting, last wait type:id)%s", unsigned(index), (ticksUsLow() - t0) / 1000.0, text);
+                }
+            }
+            else
+                sceGxmNotificationWait(&s.done);
             const uint32_t us = ticksUsLow() - t0;
             ++s_waits;
             s_waitUs += us;
             s_maxUs = std::max(s_maxUs, us);
+            // One frame that the GPU took long for (run hitch2: single waits of 117 and 194 ms at a race start).
+            static uint32_t s_longLogs = 0;
+            if (us >= 100000 && ++s_longLogs <= 60)
+                logInfo("gxm: frame %u waited %.1f ms for the GPU to finish frame %u", unsigned(index), us / 1000.0,
+                        unsigned(s.frame.index));
         }
         ++s_frames;
         const uint32_t now = ticksUsLow();
@@ -1284,8 +1329,18 @@ void FrameRenderer::waitWrites(const render::TextureStorage* texture)
     if (!texture->uploads.load(std::memory_order_acquire))
         return;
     LockGuard guard(*m_uploadLock);
+    if (!texture->uploads.load(std::memory_order_acquire))
+        return;
+    // Runs hitch7 / hitch8: once per run a present waited 280 ms here at a race start. Raising the job workers that
+    // do the writes (as the list workers are raised) did not shorten it (hitch8: 277.9 ms with the raise): the write
+    // itself is that long, or waits for something else. Logged from 50 ms.
+    const uint32_t t0 = ticksUsLow();
     while (texture->uploads.load(std::memory_order_acquire))
         m_uploadDone->wait();
+    const uint32_t us = ticksUsLow() - t0;
+    static std::atomic<uint32_t> s_longLogs{0};
+    if (us >= 50000 && s_longLogs.fetch_add(1, std::memory_order_relaxed) < 40)
+        logInfo("gxm: a thread waited %.1f ms for the writes of a texture", us / 1000.0);
 }
 
 void FrameRenderer::settle(const Texture* texture)
@@ -2511,6 +2566,9 @@ void FrameRenderer::initLists()
         return;
     }
     m_jobLock = new Mutex("gxm_jobs", false);
+    m_listBoost = Config::getBool("list_boost", true);
+    m_raisePriority = std::min(std::max(Config::getInt("render_priority", 65), 64), 191);
+    m_raiseLock = new LwMutex("gxm_raise");
     m_jobsDone = new CondVar("gxm_jobs_done", *m_jobLock);
     m_wake = new Semaphore("gxm_wake", 0);
     static const char* const names[] = { "gxm_list_core3", "gxm_list_core2" };
@@ -2599,7 +2657,7 @@ void FrameRenderer::runJobs(Worker& w)
         uint32_t index, generation;
         Job job;
         {
-            LockGuard guard(*m_jobLock);
+            JobLock guard(*this, w.index == 0);
             if (m_stop || m_nextJob >= m_jobs.size())
                 return;
             index = m_nextJob++;
@@ -2620,7 +2678,7 @@ void FrameRenderer::runJobs(Worker& w)
 
 void FrameRenderer::finishJob(Worker& w, uint32_t generation, uint32_t index, bool ok, const SceGxmCommandList& list)
 {
-    LockGuard guard(*m_jobLock);
+    JobLock guard(*this, w.index == 0);
     --m_recording;
     const bool stolen = m_stealing == index;
     if (w.index == 0 && stolen)
@@ -2648,7 +2706,7 @@ void FrameRenderer::stealJobs(const render::Frame& frame)
         uint32_t index = NoJob, generation;
         Job job;
         {
-            LockGuard guard(*m_jobLock);
+            JobLock guard(*this, true);
             if (m_doneJobs >= m_jobs.size())
                 return;
             for (uint32_t i = 0; i < m_jobs.size() && index == NoJob; ++i)
@@ -2658,7 +2716,13 @@ void FrameRenderer::stealJobs(const render::Frame& frame)
             }
             if (index == NoJob)
             {
+                const uint32_t t0 = ticksUsLow();
+                if (m_listBoost)
+                    raiseWorkers(true);
                 m_jobsDone->wait();
+                if (m_listBoost)
+                    raiseWorkers(false);
+                noteWorkerWait(ticksUsLow() - t0, m_listBoost);
                 continue;
             }
             m_stealing = index;
@@ -2684,9 +2748,71 @@ void FrameRenderer::waitRecorders()
 {
     if (!m_jobLock)
         return;
-    LockGuard guard(*m_jobLock);
+    JobLock guard(*this, true);
+    if (!m_recording)
+        return;
+    const uint32_t t0 = ticksUsLow();
+    if (m_listBoost)
+        raiseWorkers(true);
     while (m_recording)
         m_jobsDone->wait();
+    if (m_listBoost)
+        raiseWorkers(false);
+    noteWorkerWait(ticksUsLow() - t0, m_listBoost);
+}
+
+// The render thread (and the display thread in beginFrame) never waits long behind a list worker that has no core. A worker's core can belong to a guest
+// thread of higher priority for 100-240 ms at a time (run hitch6, 2026-12-24: in every sampled stall the priority 72
+// guest thread on core 2 ran the whole time, gxm_list_core2 at priority 80 was ready and did not run, and cores 0, 1
+// and 3 were mostly idle). The render thread then waited for the job lock, which the kernel had handed to the
+// waiting worker, or in waitRecorders for the worker to leave a job that was already recorded for it: frames of
+// 100-350 ms, 22 in 24 min of career races. While a thread waits for a worker, the workers run at the render
+// thread's priority: the worker takes its core for the microseconds it needs. Setting list_boost=off: as before.
+void FrameRenderer::raiseWorkers(bool on)
+{
+    LwLockGuard guard(*m_raiseLock);
+    if (on ? m_raiseCount++ != 0 : --m_raiseCount != 0)
+        return;
+    const int priority = on ? m_raisePriority : ListWorkerPriority;
+    for (size_t i = 1; i < m_workers.size(); ++i)
+        if (m_workers[i]->thread)
+            m_workers[i]->thread->setPriority(priority);
+}
+
+void FrameRenderer::lockJobs()
+{
+    // The usual holder is a running worker that lets go within microseconds.
+    if (m_jobLock->tryLock())
+        return;
+    const uint32_t t0 = ticksUsLow();
+    while (ticksUsLow() - t0 < 30)
+        if (m_jobLock->tryLock())
+            return;
+    if (m_listBoost)
+        raiseWorkers(true);
+    m_jobLock->lock();
+    if (m_listBoost)
+        raiseWorkers(false);
+    noteWorkerWait(ticksUsLow() - t0, m_listBoost);
+}
+
+void FrameRenderer::noteWorkerWait(uint32_t us, bool raised)
+{
+    LwLockGuard guard(*m_raiseLock);
+    ++m_workerWaits;
+    m_workerRaises += raised;
+    m_workerWaitUs += us;
+    m_workerWaitMaxUs = std::max(m_workerWaitMaxUs, us);
+    const uint32_t now = ticksUsLow();
+    if (!m_workerWaitSince)
+        m_workerWaitSince = now;
+    if (now - m_workerWaitSince < 10000000u)
+        return;
+    logInfo("gxm: list workers: the render and display threads waited for them %u times in 10 s, %.1f ms in all, "
+            "longest %.1f ms; raised to its priority %u times (list_boost %s)", unsigned(m_workerWaits), m_workerWaitUs / 1000.0,
+            m_workerWaitMaxUs / 1000.0, unsigned(m_workerRaises), m_listBoost ? "on" : "off");
+    m_workerWaits = m_workerRaises = m_workerWaitUs = m_workerWaitMaxUs = 0;
+    m_workerWaitSince = now;
 }
 
 bool FrameRenderer::recordJob(Worker& w, const render::Frame& frame, const Job& job, SceGxmCommandList* list)
@@ -2733,7 +2859,7 @@ bool FrameRenderer::recordLists(const render::Frame& frame)
         return false;
     const uint32_t threads = uint32_t(m_workers.size());
     {
-        LockGuard guard(*m_jobLock);
+        JobLock guard(*this, true);
         m_jobs.clear();
         for (uint32_t i = 0; i < frame.sceneCount; ++i)
         {

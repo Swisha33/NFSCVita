@@ -1254,7 +1254,13 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
     s_ov.barrierUs += us;
     if (us > s_ov.maxUs)
         s_ov.maxUs = us;
-    s_ov.runUs += d.runUs.exchange(0, std::memory_order_relaxed);
+    const uint32_t ranUs = d.runUs.exchange(0, std::memory_order_relaxed);
+    s_ov.runUs += ranUs;
+    // One long wait (run hitch2: up to 309 ms while driving): how long the display call itself ran.
+    static uint32_t s_longWaits = 0;
+    if (us >= 150000 && ++s_longWaits <= 60)
+        pf::logInfo("display_overlap: the game thread waited %.1f ms at 0x%06x for the display call, which ran %.1f ms",
+                    us / 1000.0, unsigned(site), ranUs / 1000.0);
     noteBarrierSite(site, us);
     if (s_hudProbe)
         hudProbeFrame(site, us);

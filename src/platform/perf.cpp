@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
 namespace pf { namespace perf {
 
@@ -187,6 +188,7 @@ struct Tracked
 const int TrackedCount = 32;
 Tracked s_tracked[TrackedCount];
 std::atomic<int> s_trackedCount{0};
+int s_mainThread = 0;      // the thread that called init
 
 const char* const s_blockNames[BlockCount] = { "other", "sleep", "wait", "cs", "file", "swap", "preempt" };
 const char* const s_holderNames[HolderCount] = { "game", "timer", "io", "helper", "main" };
@@ -392,6 +394,7 @@ static void startCoreProbes()
 void init(bool enabled, bool hitchLog)
 {
     g_enabled = enabled;
+    s_mainThread = sceKernelGetThreadId();
     g_hitch = hitchLog;
     g_timed = enabled || hitchLog;
     s_intervalStart = now();
@@ -540,6 +543,116 @@ void trackThread(const char* name)
     info.size = sizeof(info);
     thread.lastClocks = sceKernelGetThreadInfo(thread.thread, &info) < 0 ? 0 : info.runClocks;
     thread.name.store(name, std::memory_order_release);
+}
+
+}}
+
+namespace pf
+{
+int threadIds(int* out, int max);   // sync.cpp: every thread made through pf::Thread
+}
+
+namespace pf { namespace perf
+{
+
+// Diagnostic (debug_slot_poll, gxm_render.cpp): what every known thread does during one wait of the calling thread.
+// Known: the threads made through pf::Thread, the tracked ones (guest threads with core_probe=on) and the thread
+// that called init (the main thread). stateBegin clears the counts, stateSample reads every thread's state once,
+// stateReport lists the threads that ran 2 ms or more or were ready (runnable without a core) in 2 samples or more.
+namespace
+{
+struct StateCount
+{
+    int id;
+    uint32_t running, ready, waiting, other, waitType, waitId;
+    uint64_t clocks;
+    int core;
+};
+const int StateSlots = 176;
+StateCount s_states[StateSlots];
+int s_stateCount = 0;
+}
+
+void stateBegin();
+void stateSample();
+int stateReport(char* text, int size);
+
+void stateBegin()
+{
+    static int ids[StateSlots];
+    int count = threadIds(ids, 128);
+    const int tracked = std::min(s_trackedCount.load(std::memory_order_relaxed), TrackedCount);
+    for (int i = 0; i < tracked && count < StateSlots - 1; ++i)
+        if (s_tracked[i].name.load(std::memory_order_acquire))
+            ids[count++] = s_tracked[i].thread;
+    if (s_mainThread)
+        ids[count++] = s_mainThread;
+    s_stateCount = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        bool seen = ids[i] <= 0;
+        for (int k = 0; k < s_stateCount && !seen; ++k)
+            seen = s_states[k].id == ids[i];
+        SceKernelThreadInfo info;
+        info.size = sizeof(info);
+        if (seen || sceKernelGetThreadInfo(ids[i], &info) < 0)
+            continue;
+        StateCount& s = s_states[s_stateCount++];
+        s = StateCount();
+        s.id = ids[i];
+        s.clocks = info.runClocks;
+    }
+}
+
+void stateSample()
+{
+    for (int i = 0; i < s_stateCount; ++i)
+    {
+        StateCount& s = s_states[i];
+        SceKernelThreadInfo info;
+        info.size = sizeof(info);
+        if (sceKernelGetThreadInfo(s.id, &info) < 0)
+            continue;
+        if (info.status & SCE_THREAD_RUNNING)
+            ++s.running;
+        else if (info.status & SCE_THREAD_READY)
+            ++s.ready;
+        else if (info.status & SCE_THREAD_WAITING)
+        {
+            ++s.waiting;
+            s.waitType = info.waitType;
+            s.waitId = uint32_t(info.waitId);
+        }
+        else
+            ++s.other;
+        s.core = info.status & SCE_THREAD_RUNNING ? info.currentCpuId : info.lastExecutedCpuId;
+    }
+}
+
+int stateReport(char* text, int size)
+{
+    int n = 0;
+    text[0] = 0;
+    const int self = sceKernelGetThreadId();
+    for (int i = 0; i < s_stateCount && n >= 0 && n < size - 120; ++i)
+    {
+        const StateCount& s = s_states[i];
+        SceKernelThreadInfo info;
+        info.size = sizeof(info);
+        if (sceKernelGetThreadInfo(s.id, &info) < 0)
+            continue;
+        const double ran = double(info.runClocks - s.clocks) / 1000.0;
+        const bool named = !strcmp(info.name, "render") || !strncmp(info.name, "gxm_list", 8);
+        if (ran < 2.0 && s.ready < 2 && !named && s.id != self)
+            continue;
+        info.name[sizeof(info.name) - 1] = 0;
+        n += snprintf(text + n, size - n, " | %s%s (prio %d, core %d) ran %.1f ms, %u/%u/%u", info.name,
+                      s.id == self ? " [this]" : s.id == s_mainThread ? " [main]" : "", int(info.currentPriority), s.core,
+                      ran, unsigned(s.running), unsigned(s.ready), unsigned(s.waiting));
+        if (s.waiting && n < size - 40)
+            n += snprintf(text + n, size - n, " (%x:%x)", unsigned(s.waitType), unsigned(s.waitId));
+    }
+    return n;
 }
 
 int holderSlot(const char* name)

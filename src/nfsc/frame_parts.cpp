@@ -66,6 +66,30 @@ void hitchCheck(uint32_t now)
     static int s_limitMs = -1;
     if (s_limitMs < 0)
         s_limitMs = pf::Config::getInt("hitch_ms", 70);
+    // The render thread's slow presents (hitch_log=on: platform/perf.h SlowPresent, nobody read them in this
+    // game): one line for each present the render thread needed 60 ms or more for, with its parts. Run hitch3: a
+    // frame waited 100-220 ms for the GPU to finish the frame three before it, while the GPU's own work per frame
+    // never passes ~46 ms (gpu_time): which step holds the frame back.
+    static uint32_t s_renderLogs = 0;
+    while (const pf::perf::SlowPresent* p = pf::perf::peekSlowPresent())
+    {
+        if (p->renderUs >= 60000 && ++s_renderLogs <= 300)
+        {
+            const uint32_t* q = p->parts;
+            pf::logInfo("hitch: present of frame %u, %.1f ms after the one before: render thread %.1f ms (usual %.1f): "
+                        "resolve %.1f plan %.1f programs %.1f (%u made in %.1f) lists %.1f (wait %.1f) texture writes "
+                        "%.1f scenes %.1f display queue %.1f (usual %.1f) | its CPU time %.1f, %u scenes, %u draws",
+                        unsigned(p->frame), p->intervalUs / 1000.0, p->renderUs / 1000.0, p->renderAvgUs / 1000.0,
+                        q[pf::perf::RenderResolve] / 1000.0, q[pf::perf::RenderPlan] / 1000.0,
+                        q[pf::perf::RenderPrograms] / 1000.0, unsigned(q[pf::perf::RenderProgramCreates]),
+                        q[pf::perf::RenderProgramCreateUs] / 1000.0, q[pf::perf::RenderLists] / 1000.0,
+                        q[pf::perf::RenderListWait] / 1000.0, q[pf::perf::RenderUploadWait] / 1000.0,
+                        q[pf::perf::RenderScenes] / 1000.0, p->queueUs / 1000.0, p->queueAvgUs / 1000.0,
+                        q[pf::perf::RenderCpu] / 1000.0, unsigned(q[pf::perf::RenderSceneCount]),
+                        unsigned(q[pf::perf::RenderDrawCount]));
+        }
+        pf::perf::popSlowPresent();
+    }
     const uint32_t frameUs = s_lastFrameEnd ? now - s_lastFrameEnd : 0;
     s_lastFrameEnd = now;
     if (now - s_hitchSince >= 10000000u)

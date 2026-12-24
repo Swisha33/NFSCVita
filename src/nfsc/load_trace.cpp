@@ -240,13 +240,14 @@ void drainReleases(win32::WinApplication* app, x86::CPU& cpu)
     static pf::LazyBool s_textures, s_buffers;
     static uint32_t s_logs = 0;
     uint32_t textures = 0, buffers = 0;
+    const uint32_t drainStart = pf::ticksUsLow();
     if (s_textures.get("drain_deferred_textures", true) && !rc::ld8(DeviceLost))     // 00726090 skips while lost
         textures = drainList(app, cpu, TextureReleases, &sub_726090);
     if (s_buffers.get("drain_deferred_vbs", true))
         buffers = drainList(app, cpu, BufferReleases, &sub_725b40);
     if ((textures >= 16 || buffers >= 64) && (++s_logs <= 30 || !(s_logs & (s_logs - 1))))
-        pf::logInfo("vram: released %u queued textures and %u queued vertex buffers at once", unsigned(textures),
-                    unsigned(buffers));
+        pf::logInfo("vram: released %u queued textures and %u queued vertex buffers at once (%.1f ms)",
+                    unsigned(textures), unsigned(buffers), (pf::ticksUsLow() - drainStart) / 1000.0);
 }
 
 // The car loader keeps cars nobody uses ([+0x1c] loaded - [+0x20] used) until its pool is full, e.g. the opponents

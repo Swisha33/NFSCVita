@@ -2484,12 +2484,95 @@ evidence checked in the main session where noted).
   | longest wait of the game thread for the lock | 1079 ms | 87 ms |
   | windows with a wait of 200 ms or more | 6 | 0 |
   | "raise taken back" lines (a 200 ms wait) | 12 | 0 |
-  | 5 s perf lines with a frame of 200 ms or more, without the test's own screenshots | 8 (223-853 ms) | 5 (203-292 ms) |
+  | 5 s perf lines with a frame of 200 ms or more, without the test's own screenshots | 9 (223-853 ms) | 7 (203-329 ms) |
 
   Two runs, not an in-run switch; the earlier soaks of today agree with hitch1 (windows with a wait of 200 ms or
   more: hab1 9 of 105, hsk1 9 of 106, long1 4 of 188, tight6 2 of 74; longest 0.5-1.9 s).
-- Open: the 200-300 ms frames that remain (5 windows in 17 min of driving) have no named cause; the seek itself is
+- Open: the 200-330 ms frames that remain (7 windows in 17 min of driving, in three places: log lines 1247-1425,
+  5798-5877, 7883; the first count of 5 looked 45 lines back for a screenshot instead of at the window itself) have
+  no named cause; the seek itself is
   still slow for the streamer (a seek that is only remembered and done with the read, or a positioned read, would
   shorten the loads); the "did not start" false alarm of the launch check.
 - Battery: 53 % at 20:59 (charging), 47 % after two soaks (the level falls about 5 % per 25 min of career under
   load even while charging; the port is loose, user 12-23).
+
+## Pause menu, and timing lines for the remaining long frames (2026-12-23, 22:40)
+- Commit 94b299f = gt50 (seek without the lock + the holder line).
+- pause1 (gt50, Quick Race, the bot opens the pause menu every ~20 s and leaves it with circle): 8 opens, 0 errors,
+  28.1 fps in the 3D windows, the picture behind the menu is blurred as on PC, the title scrambles its letters in
+  ("PAU2E2" in the shot, "PAO-DO" in a shot of 12-19: the game's text effect, two different moments). The loan table
+  never had to count a loan (no "are counted now" line): that path is still untested.
+- SetFilePointer's unlock / lock pair is the same as ReadFile's (both run after the wrapper took the lock).
+- gt51 (diagnostics, uncommitted): "file: seeks in 10 s" with the time split into getting the file ready (cache
+  lock, reopen of a parked file) and the seek itself; pool growth and the bulk release of queued textures / vertex
+  buffers with their ms; "gxm: frame N waited X ms for the GPU" for single waits of 100 ms or more;
+  "display_overlap: the game thread waited X ms ... the display call ran Y ms" for waits of 150 ms or more.
+
+## Race-start stalls: the render thread waited for a helper that had no core (2026-12-24 night)
+- After the seek fix the long driving frames that remained were mostly one frame of 100-350 ms in the first 30 s of
+  a race. Steps (career soaks from the same save, 7 races each, all with 0 errors):
+  - hitch3 (gt51, frame_parts): the display call ran 160-250 ms because the frame waited 100-220 ms for the GPU to
+    finish the frame three before it ("gxm: frame N waited ..."); the GPU's own work per frame never passes ~46 ms
+    (gpu_time, runs fps2 / skip1): the frame reached the GPU late. Pool growth (7-39 ms) and the bulk release of
+    queued textures / buffers (2-46 ms) are not it. Seeks: 3100 in 24 min, 12.1 s, of that 11.5 s inside lseek and
+    0.6 s getting the file ready: a lazy seek would only move the time (dropped).
+  - hitch4 (gt52, hitch_log: the render thread's parts per slow present, platform/perf.h SlowPresent, printed by
+    frame_parts.cpp): 51 presents of 100 ms or more while driving; 92 % of the time is the command list recording,
+    with 8 % CPU time: the render thread waits there.
+  - hitch5 / hitch6 (gt54 / gt55, debug_slot_poll: the wait as a poll that reads every thread's state each 10 ms;
+    perf.cpp stateSample, all pf::Thread threads through sync.cpp threadIds; core_probe=on for the idle spinners):
+    21 stalls, 2968 ms. **The guest thread of priority 72 on core 2 (guest thread 0xa, the game's sound thread:
+    16.6 ms of CPU per frame in the median, up to 91) ran 92 % of all stall time, in 19 of 21 stalls 80 % or more;
+    gxm_list_core2 (priority 80) was ready without a core in 84 % of the samples; cores 0, 1 and 3 were idle 91 /
+    69 / 74 % of the time.** The render thread waited for the job lock (the kernel hands it to the waiting worker)
+    or in waitRecorders for the worker to leave a job already recorded for it.
+- Fix (gt56, `list_boost`, default on): while the render or display thread waits for a list worker (job lock after
+  a 30 us try, waitRecorders, the steal wait), the workers run at the render thread's priority (counted raise,
+  gxm_render.cpp raiseWorkers / lockJobs). Line "gxm: list workers: ... waited for them N times in 10 s".
+- hitch7 (gt56, hitch4's settings) against the runs before (python work/stalls.py, driving windows only):
+
+  | | hitch3 | hitch4 | hitch5 | hitch6 | hitch7 (fix) |
+  |---|---|---|---|---|---|
+  | frames that waited 100 ms or more for the GPU | 16 | 12 | 22 | 21 | 2 |
+  | render thread presents of 100 ms or more | - | 51 | 73 | 65 | 2 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 11 | 7 | 9 | 9 | 2 |
+  | mean fps of the driving windows | 28.4 | 28.4 | 28.4 | - | 29.1 |
+
+  (hitch5 / 6 ran with the poll in place of the wait.) With the fix the waits for the workers are 12 per second,
+  1.2 ms each, longest 20.9 ms. Sound: +15.7 rings repeated in 18.9 min; the six runs before it had 4.7, 13.4, 14.5,
+  18.1, 18.3 and 23.8: no change beyond the spread between equal runs.
+- The two that remained in hitch7: 831 ms at a race's end (event flush 0x5612c0 878 ms, then the loading service
+  0x6b68d0 459 ms: game thread, another cause), and 357 ms at a race start where the render thread waited 287 ms
+  for texture writes: those are posted tasks of the job workers (priority 76, cores 2 and 3; jobs_core2 was ready
+  without a core in the sampled stalls too). gt57 raised the job workers the same way while a thread waits in
+  waitWrites: **no effect** (hitch8: the same wait, 277.9 ms with the raise), so the write itself is that long or
+  waits for something else; the raise is taken back, the line "gxm: a thread waited N ms for the writes of a
+  texture" (from 50 ms) stays.
+- hitch8 (gt57, the second run with list_boost): 2 frames that waited 100 ms or more for the GPU, 2 presents of
+  100 ms or more, 2 windows with a frame of 200 ms or more (260, 343), 29.0 fps, 0 errors, sound +12.4 rings.
+  gt58 = gt56 + that log line = the tree to commit.
+- All slow reads and seeks (659 of 20 / 100 ms or more in hitch5) run on guest thread 6, the file worker; none on
+  the game thread. So the 430-460 ms that 0x6b68d0 takes on the game thread next to 4-5 MB reads is not a file
+  call of its own: open.
+- Control on the same build (ctl58: gt58, the same settings, list_boost=off) against the two runs with it on:
+
+  | | ctl58 (off) | hitch7 (on) | hitch8 (on) |
+  |---|---|---|---|
+  | frames that waited 100 ms or more for the GPU | 7 | 2 | 2 |
+  | render thread presents of 100 ms or more | 47 | 2 | 2 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 4 | 2 | 2 |
+  | waits for the list workers: all / longest | 49.9 s / 215.7 ms | 19.6 s / 20.9 ms | 19.4 s / 26.3 ms |
+  | mean fps of the driving windows | 28.5 | 29.1 | 29.0 |
+  | sound, rings repeated | +12.8 | +15.7 | +12.4 |
+
+  The wait is measured directly now: up to 216 ms without the raise, at most 26 ms with it. Sound by race phase
+  (rings repeated in the first 30 s of a driving stretch): 6.9, 4.0, 9.0, 2.1, 6.6, 7.8 in the six runs before the
+  fix, 8.2 and 8.0 with it: inside the spread, in its upper half.
+- qr58 (gt58, Quick Race, valid): 0 stalled frames, 28.7 fps, 0 errors.
+- Open: why the sound thread needs 100-240 ms of CPU in one piece at a race start (sampler_thread=mixer); the
+  texture-write wait (60-280 ms, once or twice per run); the 0x5612c0 / 0x6b68d0 frames at a race's end
+  (load_slice "longest slice 458.8 ms" next to a 6 MB read: one slice overran); the layout without core 3
+  (use_core3=off: the raised worker shares core 2 with the sound thread, helpers and I/O) is untested.
+- Pause title: "PAU2E2", "PAU92F" (pause1, same delay after opening) and "PAO-DO" (12-19, earlier): the first
+  letters are settled and the rest differs every time, as a scramble-in effect would; that it ends as "PAUSED" is
+  not checked.

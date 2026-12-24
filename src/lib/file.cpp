@@ -481,7 +481,41 @@ x86::reg32 File::seek(x86::reg32 mode, x86::sreg32 offset)
 {
     // Vita newlib's lseek dereferences a null descriptor for an invalid fd (unlike read/write/fstat),
     // e.g. the stdin handle: fd 0 cannot be dup'ed. Fail like Windows does for a console handle.
+    // Every 10 s: how long the seeks took, and how much of that was getting the file ready (the cache lock, a
+    // parked file opened again) and how much the seek itself (run hitch2: single seeks of up to 0.85 s).
+    static std::mutex s_statLock;
+    static uint32_t s_count = 0, s_slow = 0, s_since = 0;
+    static uint64_t s_useUs = 0, s_seekUs = 0, s_maxUs = 0;
+    const uint64_t t0 = pf::ticksUs();
     FileUse use(*this);
+    const uint64_t t1 = pf::ticksUs();
+    struct Note
+    {
+        uint64_t t0, t1;
+        ~Note()
+        {
+            const uint64_t t2 = pf::ticksUs();
+            std::lock_guard<std::mutex> guard(s_statLock);
+            ++s_count;
+            s_slow += t2 - t0 >= 20000;
+            s_useUs += t1 - t0;
+            s_seekUs += t2 - t1;
+            s_maxUs = std::max(s_maxUs, t2 - t0);
+            const uint32_t now = uint32_t(t2 / 1000);
+            if (!s_since)
+                s_since = now;
+            if (now - s_since < 10000)
+                return;
+            if (s_useUs + s_seekUs >= 20000)
+                pf::logInfo("file: seeks in 10 s: %u (%u of 20 ms or more), %.1f ms in all: %.1f ms getting the file "
+                            "ready, %.1f ms the seek itself; longest %.1f ms", unsigned(s_count), unsigned(s_slow),
+                            double(s_useUs + s_seekUs) / 1000.0, double(s_useUs) / 1000.0, double(s_seekUs) / 1000.0,
+                            double(s_maxUs) / 1000.0);
+            s_count = s_slow = 0;
+            s_useUs = s_seekUs = s_maxUs = 0;
+            s_since = now;
+        }
+    } note{t0, t1};
     if (m_file < 0)
         return x86::reg32(-1);
     int seekMode = 0;

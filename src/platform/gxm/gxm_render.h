@@ -408,6 +408,27 @@ private:
     void stealJobs(const render::Frame& frame);
     // Waits until no recorder reads a frame's draws any more.
     void waitRecorders();
+    // Render or display thread: takes the job lock; a worker that holds it without a core is raised for that time
+    // (list_boost).
+    void lockJobs();
+    // Render or display thread: the list workers at the render thread's priority while any caller has them raised.
+    void raiseWorkers(bool on);
+    void noteWorkerWait(uint32_t us, bool raised);
+    // The job lock, for the render thread (lockJobs) or a worker (a plain lock).
+    struct JobLock
+    {
+        FrameRenderer& r;
+        JobLock(FrameRenderer& renderer, bool render) : r(renderer)
+        {
+            if (render)
+                r.lockJobs();
+            else
+                r.m_jobLock->lock();
+        }
+        ~JobLock() { r.m_jobLock->unlock(); }
+        JobLock(const JobLock&) = delete;
+        JobLock& operator=(const JobLock&) = delete;
+    };
 
     SceGxmContext*          m_context = nullptr;
     SceGxmShaderPatcher*    m_patcher = nullptr;
@@ -461,6 +482,13 @@ private:
     uint32_t                    m_jobGeneration = 0;    // counts recordLists calls
     uint32_t                    m_recording = 0;        // recorders inside recordJob
     uint32_t                    m_stealing = NoJob;     // the job the render thread records for a worker
+    bool                        m_listBoost = true;     // setting list_boost
+    int                         m_raisePriority = 65;   // the render thread's
+    LwMutex*                    m_raiseLock = nullptr;  // guards the fields below
+    int                         m_raiseCount = 0;       // callers that have the workers raised
+    // Waits of the render and display threads for list workers, per 10 s.
+    uint32_t                    m_workerWaits = 0, m_workerRaises = 0, m_workerWaitUs = 0, m_workerWaitMaxUs = 0;
+    uint32_t                    m_workerWaitSince = 0;
     bool                        m_stop = false;
 };
 

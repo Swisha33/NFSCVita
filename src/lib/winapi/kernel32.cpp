@@ -1558,11 +1558,17 @@ BOOL ReadFile(WinApplication* app, x86::CPU& cpu,
         app->unlockContext(cpu);
         const bool timed = pf::perf::hitch();
         const uint32_t start = timed ? pf::perf::now() : 0;
-        const uint64_t readStart = nNumberOfBytesToRead >= 4 * 1024 * 1024 ? pf::ticksUs() : 0;
+        // Logged: reads of 4 MB or more, and any read that took 100 ms (with the thread: a read on the game thread
+        // is a frame of that length).
+        const uint64_t readStart = pf::ticksUs();
         BOOL result = f->read(lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead);
-        if (readStart)
-            pf::logInfo("file: read of %u bytes into 0x%08x (handle 0x%x) took %u ms, result %d", unsigned(nNumberOfBytesToRead),
-                        unsigned(lpBuffer), unsigned(hFile), unsigned((pf::ticksUs() - readStart) / 1000), int(result));
+        const uint64_t readUs = pf::ticksUs() - readStart;
+        static std::atomic<uint32_t> s_slowReads{0};
+        if (nNumberOfBytesToRead >= 4 * 1024 * 1024
+            || (readUs >= 100000 && s_slowReads.fetch_add(1, std::memory_order_relaxed) < 400))
+            pf::logInfo("file: read of %u bytes into 0x%08x (handle 0x%x) took %u ms, result %d, on guest thread %u",
+                        unsigned(nNumberOfBytesToRead), unsigned(lpBuffer), unsigned(hFile), unsigned(readUs / 1000),
+                        int(result), unsigned(win32::Thread::currentThreadId()));
         if (timed)
         {
             pf::perf::event(pf::perf::EventFileUs, pf::perf::now() - start);
@@ -1780,10 +1786,10 @@ DWORD SetFilePointer(WinApplication* app, x86::CPU& cpu,
     if (unlocked)
         app->lockContext(cpu);
     static std::atomic<uint32_t> s_slow{0};
-    if (took >= 20000 && s_slow.fetch_add(1, std::memory_order_relaxed) < 60)
-        pf::logInfo("file: seek of handle 0x%x to %d (mode %u) took %u ms, %s the execution lock", unsigned(hFile),
-                    int(lDistanceToMove), unsigned(dwMoveMethod), unsigned(took / 1000),
-                    unlocked ? "without" : "holding");
+    if (took >= 20000 && s_slow.fetch_add(1, std::memory_order_relaxed) < 400)
+        pf::logInfo("file: seek of handle 0x%x to %d (mode %u) took %u ms, %s the execution lock, on guest thread %u",
+                    unsigned(hFile), int(lDistanceToMove), unsigned(dwMoveMethod), unsigned(took / 1000),
+                    unlocked ? "without" : "holding", unsigned(win32::Thread::currentThreadId()));
     setLastError(app, cpu, position == 0xffffffff ? error::InvalidParameter : error::Success);
     return position;
 }
