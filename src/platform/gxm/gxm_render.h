@@ -189,7 +189,7 @@ public:
 
     // Any thread. Ticket 0 is always done.
     bool uploadDone(uint32_t ticket);
-    void waitUpload(uint32_t ticket);
+    void waitUpload(uint32_t ticket, bool worker = false);
     // Until the queued writes into the texture are finished.
     void waitWrites(const render::TextureStorage* texture);
 
@@ -414,6 +414,7 @@ private:
     // Render or display thread: the list workers at the render thread's priority while any caller has them raised.
     void raiseWorkers(bool on);
     void noteWorkerWait(uint32_t us, bool raised);
+    void noteWriteWait(uint32_t us, bool raised);
     // The job lock, for the render thread (lockJobs) or a worker (a plain lock).
     struct JobLock
     {
@@ -483,6 +484,7 @@ private:
     uint32_t                    m_recording = 0;        // recorders inside recordJob
     uint32_t                    m_stealing = NoJob;     // the job the render thread records for a worker
     bool                        m_listBoost = true;     // setting list_boost
+    bool                        m_uploadBoost = false;  // setting upload_boost (read in initLists)
     int                         m_raisePriority = 65;   // the render thread's
     LwMutex*                    m_raiseLock = nullptr;  // guards the fields below
     int                         m_raiseCount = 0;       // callers that have the workers raised

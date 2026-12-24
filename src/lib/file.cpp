@@ -1,4 +1,5 @@
 #include <lib/file.h>
+#include <lib/thread.h>
 #include <platform/filesystem.h>
 #include <platform/config.h>
 #include <strings.h>
@@ -13,9 +14,15 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <set>
 #include <vector>
+#include <psp2/io/dirent.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
 
 namespace win32
 {
@@ -71,13 +78,23 @@ static std::string normalizeGuestDirectory(const std::string& path)
 }
 
 // Makes a guest path absolute ("X:\...") using the current directory.
+// s_currentDirectory is read by file opens that run without the execution lock (kernel32 CreateFileA).
+static std::mutex s_directoryLock;
+
+static std::string currentDirectory()
+{
+    std::lock_guard<std::mutex> guard(s_directoryLock);
+    return s_currentDirectory;
+}
+
 static std::string absoluteGuestPath(const std::string& path)
 {
     if (path.size() >= 2 && path[1] == ':')
         return path;
+    const std::string current = currentDirectory();
     if (!path.empty() && isSeparator(path[0]))
-        return s_currentDirectory.substr(0, 2) + path;
-    return s_currentDirectory + path;
+        return current.substr(0, 2) + path;
+    return current + path;
 }
 
 static std::string normalizePath(const std::string& input, bool keepCase = false);
@@ -306,6 +323,114 @@ void File::untrack()
         s_parked.fetch_sub(1, std::memory_order_relaxed);
 }
 
+// Opening a file on the memory card takes 20-700 ms while the card is busy, and the game opens the files of traffic
+// cars on the game thread while driving (run hitch10, 2026-12-24: CARS\TRAFFIRE\TEXTURES.BIN 678 ms, 14 opens of
+// 20 ms or more in 19 minutes of driving; the data itself is read by its file worker). A read-only file that was
+// opened before is known to exist, with its size: the next open of it gets no descriptor (it starts out parked) and
+// is opened by the thread that first reads it. Setting lazy_open=off: every open is a real one.
+// Not for the save folder (files there come and go); a path that is written, deleted or renamed is forgotten.
+// host path -> size, or SizeUnknown until the game asks for it; guarded by s_cacheLock. The size is not read at the
+// open: runs hitch11-13 with an fstat there had 315-379 sound underruns while driving, the runs without 140-294.
+static const long long SizeUnknown = -1;
+static std::map<std::string, long long> s_known;
+static std::condition_variable s_opened;            // a parked file's open has ended (FileUse)
+static std::atomic<unsigned> s_lazyOpens{0};
+
+static bool lazyOpenSetting()
+{
+    static pf::LazyBool setting;
+    return setting.get("lazy_open", true);
+}
+
+static bool rememberable(const std::string& hostPath)
+{
+    const std::string save = s_dataDirectory + "save";
+    return hostPath.compare(0, s_dataDirectory.size(), s_dataDirectory) == 0
+        && strncasecmp(hostPath.c_str(), save.c_str(), save.size()) != 0
+        && hostPath != s_dataDirectory + "nul.tmp";
+}
+
+unsigned File::lazyOpens()
+{
+    return s_lazyOpens.load(std::memory_order_relaxed);
+}
+
+// Paths the game wrote, deleted or renamed: the listing does not add them.
+static std::set<std::string> s_changed;     // guarded by s_cacheLock
+
+void File::forget(const std::string& hostPath)
+{
+    std::lock_guard<std::mutex> guard(s_cacheLock);
+    s_known.erase(hostPath);
+    s_changed.insert(hostPath);
+}
+
+// The first open of a file is a real one, on the thread that asks: run hitch15 had CARS\TRAFFIRE\TEXTURES.BIN
+// opened by the game thread in 1011 ms while driving (the card busy with track reads). The data folder is listed
+// once, in the background, with every file's size (1521 files in 167 folders in the game's own set): after that the
+// game's files are all known. Keys as moveToRoot makes them: the data folder, then lower case with '/'.
+static int listingEntry(SceSize, void*)
+{
+    const uint64_t start = pf::ticksUs();
+    std::vector<std::string> folders(1, std::string());     // relative, lower case, "" or "cars/traffire/"
+    unsigned files = 0, listed = 0;
+    while (!folders.empty())
+    {
+        const std::string folder = folders.back();
+        folders.pop_back();
+        std::string host = s_dataDirectory + folder;
+        while (host.size() > 1 && host.back() == '/')
+            host.pop_back();
+        const SceUID dir = sceIoDopen(host.c_str());
+        if (dir < 0)
+            continue;
+        ++listed;
+        std::vector<std::pair<std::string, long long>> found;
+        SceIoDirent entry;
+        memset(&entry, 0, sizeof(entry));
+        while (sceIoDread(dir, &entry) > 0)
+        {
+            std::string name = entry.d_name;
+            for (char& c : name)
+                c = char(tolower(static_cast<unsigned char>(c)));
+            if (name == "." || name == "..")
+                continue;
+            if (SCE_S_ISDIR(entry.d_stat.st_mode))
+            {
+                // Not the save folder (its files come and go), and no deeper than the game's folders are.
+                if (!(folder.empty() && name == "save") && std::count(folder.begin(), folder.end(), '/') < 6)
+                    folders.push_back(folder + name + "/");
+            }
+            else if (SCE_S_ISREG(entry.d_stat.st_mode) && entry.d_stat.st_size >= 0
+                     && entry.d_stat.st_size < 0x7fffffffLL)
+                found.push_back(std::make_pair(s_dataDirectory + folder + name, (long long)entry.d_stat.st_size));
+            memset(&entry, 0, sizeof(entry));
+        }
+        sceIoDclose(dir);
+        {
+            std::lock_guard<std::mutex> guard(s_cacheLock);
+            for (const auto& file : found)
+                if (!s_changed.count(file.first) && rememberable(file.first))
+                    s_known[file.first] = file.second;
+        }
+        files += unsigned(found.size());
+        // In steps: the card is busy loading the game meanwhile.
+        sceKernelDelayThread(20 * 1000);
+    }
+    pf::logInfo("file: %u files in %u folders of the data folder listed in %u ms (lazy_open_list): their first open "
+                "needs no descriptor", files, listed, unsigned((pf::ticksUs() - start) / 1000));
+    return sceKernelExitDeleteThread(0);
+}
+
+void File::startListing()
+{
+    if (!lazyOpenSetting() || !pf::Config::getBool("lazy_open_list", true))
+        return;
+    const SceUID thread = sceKernelCreateThread("file_listing", &listingEntry, 160, 64 * 1024, 0, 0, nullptr);
+    if (thread < 0 || sceKernelStartThread(thread, 0, nullptr) < 0)
+        pf::logInfo("file: the listing thread did not start (0x%08x)", unsigned(thread));
+}
+
 // Under s_cacheLock: closes the descriptor of the least recently used idle file; false if none is idle.
 bool parkOneLocked()
 {
@@ -361,25 +486,50 @@ struct FileUse
     {
         if (!f.m_readOnly)
             return;
-        std::lock_guard<std::mutex> guard(s_cacheLock);
+        std::unique_lock<std::mutex> guard(s_cacheLock);
         ++f.m_busy;
         f.m_lastUse = ++s_useTick;
+        // Another call is opening this file: wait for it (two calls at once on one handle are rare).
+        while (f.m_opening)
+            s_opened.wait(guard);
         if (!f.m_parked)
             return;
+        // Opened without the cache lock: every file call of every thread takes that lock, and an open takes
+        // 4-700 ms (run hitch11: 907 files opened again in 12.3 s, held for all of it; the sound streams read
+        // through the same lock). The file is busy, so nothing parks it meanwhile.
+        f.m_opening = true;
+        const off_t position = f.m_position;
+        guard.unlock();
         const uint64_t start = pf::ticksUs();
-        const int fd = hostOpen(f.m_filename.c_str(), O_RDONLY, 0664, true);
-        if (fd >= 0 && lseek(fd, f.m_position, SEEK_SET) == f.m_position)
+        int fd = hostOpen(f.m_filename.c_str(), O_RDONLY, 0664, false);
+        if (fd >= 0 && position != 0 && lseek(fd, position, SEEK_SET) != position)
         {
+            close(fd);
+            fd = -1;
+        }
+        const int error = errno;
+        guard.lock();
+        f.m_opening = false;
+        s_opened.notify_all();
+        if (fd >= 0)
+        {
+            const uint64_t took = pf::ticksUs() - start;
             s_reopens.fetch_add(1, std::memory_order_relaxed);
-            s_reopenUs.fetch_add(pf::ticksUs() - start, std::memory_order_relaxed);
+            s_reopenUs.fetch_add(took, std::memory_order_relaxed);
+            // Which thread pays for the open now (setting file_reopen_log_ms, default 50; 0: none).
+            static pf::LazyInt logMs;
+            static std::atomic<uint32_t> s_logged{0};
+            const int threshold = logMs.get("file_reopen_log_ms", 50);
+            if (threshold > 0 && took >= uint64_t(threshold) * 1000
+                && s_logged.fetch_add(1, std::memory_order_relaxed) < 1500)
+                pf::logInfo("file: %s opened at its first use in %u ms, on guest thread %u", f.m_filename.c_str(),
+                            unsigned(took / 1000), unsigned(Thread::currentThreadId()));
             f.m_file = fd;
             f.m_parked = false;
             s_parked.fetch_sub(1, std::memory_order_relaxed);
             return;
         }
-        if (fd >= 0)
-            close(fd);
-        pf::logError("file %s: not opened again after parking (errno %d)", f.m_filename.c_str(), errno);
+        pf::logError("file %s: not opened again after parking (errno %d)", f.m_filename.c_str(), error);
     }
     ~FileUse()
     {
@@ -447,8 +597,28 @@ File::File(const char* path, x86::reg32 mode, x86::reg32 flags, x86::reg32 creat
     if (m_filename == s_dataDirectory + "nul.tmp")
         openFlags |= O_CREAT;
 
-    m_file = hostOpen(m_filename.c_str(), openFlags, 0664, false);
     m_readOnly = !writes;
+    if (writes || creationFlags != OPEN_EXISTING)
+        forget(m_filename);
+    else if (lazyOpenSetting())
+    {
+        // Known from an earlier open: no descriptor until its first read (FileUse opens it, at m_position).
+        std::lock_guard<std::mutex> guard(s_cacheLock);
+        const auto known = s_known.find(m_filename);
+        if (known != s_known.end())
+        {
+            m_sizeKnown = known->second != SizeUnknown;
+            m_size = m_sizeKnown ? x86::reg32(known->second) : 0;
+            m_parked = true;
+            s_parked.fetch_add(1, std::memory_order_relaxed);
+            s_openFiles.fetch_add(1, std::memory_order_relaxed);
+            s_lazyOpens.fetch_add(1, std::memory_order_relaxed);
+            m_lastUse = ++s_useTick;
+            s_tracked.push_back(this);
+            return;
+        }
+    }
+    m_file = hostOpen(m_filename.c_str(), openFlags, 0664, false);
     // The game probes files that do not exist (NFSUNDER\ZDIR.BIN, Config.bin): not an error.
     if (m_file == -1)
     {
@@ -458,7 +628,14 @@ File::File(const char* path, x86::reg32 mode, x86::reg32 flags, x86::reg32 creat
     {
         s_openFiles.fetch_add(1, std::memory_order_relaxed);
         if (m_readOnly)
+        {
+            if (rememberable(m_filename))
+            {
+                std::lock_guard<std::mutex> guard(s_cacheLock);
+                s_known.insert(std::make_pair(m_filename, SizeUnknown));
+            }
             track();
+        }
         pf::logDebug("opening file %s", m_filename.c_str());
     }
 }
@@ -486,6 +663,21 @@ x86::reg32 File::seek(x86::reg32 mode, x86::sreg32 offset)
     static std::mutex s_statLock;
     static uint32_t s_count = 0, s_slow = 0, s_since = 0;
     static uint64_t s_useUs = 0, s_seekUs = 0, s_maxUs = 0;
+    // A parked read-only file is not opened for a seek: the position is kept for its next read.
+    if (m_readOnly)
+    {
+        std::lock_guard<std::mutex> guard(s_cacheLock);
+        if (m_parked && !m_opening && mode <= 2 && (mode != 2 || m_sizeKnown))
+        {
+            const long long base = mode == 0 ? 0 : mode == 1 ? (long long)m_position : (long long)m_size;
+            const long long position = base + offset;
+            if (position < 0 || position > 0x7fffffffLL)
+                return x86::reg32(-1);
+            m_position = off_t(position);
+            m_lastUse = ++s_useTick;
+            return x86::reg32(position);
+        }
+    }
     const uint64_t t0 = pf::ticksUs();
     FileUse use(*this);
     const uint64_t t1 = pf::ticksUs();
@@ -607,17 +799,30 @@ x86::reg32 File::truncate()
 
 x86::reg32 File::size() const
 {
+    if (m_sizeKnown)
+        return m_size;
     FileUse use(const_cast<File&>(*this));
     struct stat buffer;
     memset(&buffer, 0, sizeof(buffer));
-    fstat(m_file, &buffer);
+    const bool read = fstat(m_file, &buffer) == 0;
+    // Kept for this handle and for later opens of the file (a read-only file's size does not change).
+    if (read && m_readOnly && S_ISREG(buffer.st_mode))
+    {
+        File& self = const_cast<File&>(*this);
+        std::lock_guard<std::mutex> guard(s_cacheLock);
+        self.m_size = x86::reg32(buffer.st_size);
+        self.m_sizeKnown = true;
+        const auto known = s_known.find(m_filename);
+        if (known != s_known.end())
+            known->second = (long long)buffer.st_size;
+    }
     return x86::reg32(buffer.st_size);
 }
 
 // Win32 form: no trailing backslash except for a drive root.
 std::string File::getCurrentDirectory()
 {
-    std::string result = s_currentDirectory;
+    std::string result = currentDirectory();
     if (result.size() > 3)
         result.pop_back();
     return result;
@@ -634,8 +839,11 @@ bool File::setCurrentDirectory(const char* path)
         pf::logError("SetCurrentDirectory %s: not found (%s)", path, host.c_str());
         return false;
     }
-    s_currentDirectory = directory;
-    pf::logDebug("current directory %s", s_currentDirectory.c_str());
+    {
+        std::lock_guard<std::mutex> guard(s_directoryLock);
+        s_currentDirectory = directory;
+    }
+    pf::logDebug("current directory %s", directory.c_str());
     return true;
 }
 
@@ -669,6 +877,7 @@ std::string File::hostPath(const char* path)
 x86::reg32 File::remove(const char *filename)
 {
     std::string f = moveToRoot(filename);
+    forget(f);
     if (unlink(f.c_str()) != 0)
     {
         pf::logError("unable to delete file %s", filename);

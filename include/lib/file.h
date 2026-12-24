@@ -107,6 +107,13 @@ public:
     static bool parkIdle();
     // Parked files opened again since the start, and the time spent opening them (microseconds).
     static void reopenStats(unsigned& count, unsigned long long& micros);
+    // Opens that got no descriptor because the file was known (setting lazy_open), since the start.
+    static unsigned lazyOpens();
+    // A host path that was written, deleted or renamed: its next open is a real one.
+    static void forget(const std::string& hostPath);
+    // Lists the data folder on a thread of its own, so that the first open of each of the game's files needs no
+    // descriptor either (setting lazy_open_list). After setDataDirectory.
+    static void startListing();
 private:
     friend struct FileUse;
     friend bool parkOneLocked();
@@ -122,6 +129,9 @@ private:
     ReadFilter m_readFilter;
     bool m_readOnly = false;    // opened for reading only: a failed read opens it again (reopenAt)
     off_t m_position = 0;       // file position after the last seek or read of a read-only file
+    bool m_opening = false;     // a call is opening the parked file again, without the cache lock
+    bool m_sizeKnown = false;   // read-only file: m_size is its size (never changes while the game runs)
+    x86::reg32 m_size = 0;
 
     bool reopenAt(off_t position);
 };

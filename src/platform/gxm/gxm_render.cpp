@@ -1278,7 +1278,7 @@ void FrameRenderer::runUpload(void* argument)
 {
     Upload* u = static_cast<Upload*>(argument);
     FrameRenderer* self = u->owner;
-    self->waitUpload(u->after);
+    self->waitUpload(u->after, true);
     const bool timed = perf::timed();
     const uint32_t start = timed ? perf::now() : 0;
     if (u->from)
@@ -1315,13 +1315,50 @@ bool FrameRenderer::uploadDone(uint32_t ticket)
     return !std::binary_search(m_uploading.begin(), m_uploading.end(), ticket);
 }
 
-void FrameRenderer::waitUpload(uint32_t ticket)
+// worker: a write that waits for the one before it on the same texture (no raise: nobody waits for it yet).
+void FrameRenderer::waitUpload(uint32_t ticket, bool worker)
 {
     if (!ticket)
         return;
     LockGuard guard(*m_uploadLock);
+    if (!std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
+        return;
+    const bool raise = m_uploadBoost && !worker;
+    const uint32_t t0 = ticksUsLow();
+    if (raise)
+        jobs::raise(true, m_raisePriority);
     while (std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
         m_uploadDone->wait();
+    if (raise)
+        jobs::raise(false, 0);
+    if (!worker)
+        noteWriteWait(ticksUsLow() - t0, raise);
+}
+
+void FrameRenderer::noteWriteWait(uint32_t us, bool raised)
+{
+    static std::atomic<uint32_t> s_longLogs{0};
+    if (us >= 50000 && s_longLogs.fetch_add(1, std::memory_order_relaxed) < 40)
+        logInfo("gxm: a thread waited %.1f ms for the writes of a texture (the job workers %s)", us / 1000.0,
+                raised ? "raised to its priority" : "not raised");
+    // Every 10 s with a wait: how many, how long, how often the workers were raised.
+    static LwMutex s_lock("gxm_write_waits");
+    static uint32_t s_waits = 0, s_raises = 0, s_us = 0, s_maxUs = 0, s_since = 0;
+    LwLockGuard guard(s_lock);
+    ++s_waits;
+    s_raises += raised;
+    s_us += us;
+    s_maxUs = std::max(s_maxUs, us);
+    const uint32_t now = ticksUsLow();
+    if (!s_since)
+        s_since = now;
+    if (now - s_since < 10000000u)
+        return;
+    logInfo("gxm: texture writes: threads waited for them %u times in 10 s or more, %.1f ms in all, longest %.1f ms; "
+            "job workers raised %u times (upload_boost %s)", unsigned(s_waits), s_us / 1000.0, s_maxUs / 1000.0,
+            unsigned(s_raises), m_uploadBoost ? "on" : "off");
+    s_waits = s_raises = s_us = s_maxUs = 0;
+    s_since = now;
 }
 
 void FrameRenderer::waitWrites(const render::TextureStorage* texture)
@@ -1331,16 +1368,18 @@ void FrameRenderer::waitWrites(const render::TextureStorage* texture)
     LockGuard guard(*m_uploadLock);
     if (!texture->uploads.load(std::memory_order_acquire))
         return;
-    // Runs hitch7 / hitch8: once per run a present waited 280 ms here at a race start. Raising the job workers that
-    // do the writes (as the list workers are raised) did not shorten it (hitch8: 277.9 ms with the raise): the write
-    // itself is that long, or waits for something else. Logged from 50 ms.
+    // Runs hitch7-9: once per run a present waited 280-475 ms here at a race start. The writes are posted tasks of the
+    // job workers, which run them at priority 81, below every other thread of cores 2 and 3 (the sound thread at 72
+    // keeps core 2 for 100-240 ms). While a thread waits here the workers run at the render thread's priority, as
+    // the list workers do (raiseWorkers); jobs::raise holds it through the worker's own priority changes.
     const uint32_t t0 = ticksUsLow();
+    if (m_uploadBoost)
+        jobs::raise(true, m_raisePriority);
     while (texture->uploads.load(std::memory_order_acquire))
         m_uploadDone->wait();
-    const uint32_t us = ticksUsLow() - t0;
-    static std::atomic<uint32_t> s_longLogs{0};
-    if (us >= 50000 && s_longLogs.fetch_add(1, std::memory_order_relaxed) < 40)
-        logInfo("gxm: a thread waited %.1f ms for the writes of a texture", us / 1000.0);
+    if (m_uploadBoost)
+        jobs::raise(false, 0);
+    noteWriteWait(ticksUsLow() - t0, m_uploadBoost);
 }
 
 void FrameRenderer::settle(const Texture* texture)
@@ -2567,6 +2606,7 @@ void FrameRenderer::initLists()
     }
     m_jobLock = new Mutex("gxm_jobs", false);
     m_listBoost = Config::getBool("list_boost", true);
+    m_uploadBoost = Config::getBool("upload_boost", true);
     m_raisePriority = std::min(std::max(Config::getInt("render_priority", 65), 64), 191);
     m_raiseLock = new LwMutex("gxm_raise");
     m_jobsDone = new CondVar("gxm_jobs_done", *m_jobLock);

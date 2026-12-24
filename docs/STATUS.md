@@ -2535,14 +2535,16 @@ evidence checked in the main session where noted).
   |---|---|---|---|---|---|
   | frames that waited 100 ms or more for the GPU | 16 | 12 | 22 | 21 | 2 |
   | render thread presents of 100 ms or more | - | 51 | 73 | 65 | 2 |
-  | 5 s windows with a frame of 200 ms or more, no screenshot | 11 | 7 | 9 | 9 | 2 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 8 | 5 | 8 | 7 | 1 |
   | mean fps of the driving windows | 28.4 | 28.4 | 28.4 | - | 29.1 |
 
   (hitch5 / 6 ran with the poll in place of the wait.) With the fix the waits for the workers are 12 per second,
   1.2 ms each, longest 20.9 ms. Sound: +15.7 rings repeated in 18.9 min; the six runs before it had 4.7, 13.4, 14.5,
   18.1, 18.3 and 23.8: no change beyond the spread between equal runs.
-- The two that remained in hitch7: 831 ms at a race's end (event flush 0x5612c0 878 ms, then the loading service
-  0x6b68d0 459 ms: game thread, another cause), and 357 ms at a race start where the render thread waited 287 ms
+- The "no screenshot" rows count a window as a screenshot's when the log line of one is in it or in the window
+  before (the frame that writes the file can end in the next window; corrected 12-24 morning: hitch7's 831 ms frame
+  was one, 0x5612c0 878 ms). The loading service took 459 ms two frames later.
+- The one that remained in hitch7: 357 ms at a race start where the render thread waited 287 ms
   for texture writes: those are posted tasks of the job workers (priority 76, cores 2 and 3; jobs_core2 was ready
   without a core in the sampled stalls too). gt57 raised the job workers the same way while a thread waits in
   waitWrites: **no effect** (hitch8: the same wait, 277.9 ms with the raise), so the write itself is that long or
@@ -2560,7 +2562,7 @@ evidence checked in the main session where noted).
   |---|---|---|---|
   | frames that waited 100 ms or more for the GPU | 7 | 2 | 2 |
   | render thread presents of 100 ms or more | 47 | 2 | 2 |
-  | 5 s windows with a frame of 200 ms or more, no screenshot | 4 | 2 | 2 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 4 | 1 | 2 |
   | waits for the list workers: all / longest | 49.9 s / 215.7 ms | 19.6 s / 20.9 ms | 19.4 s / 26.3 ms |
   | mean fps of the driving windows | 28.5 | 29.1 | 29.0 |
   | sound, rings repeated | +12.8 | +15.7 | +12.4 |
@@ -2576,3 +2578,109 @@ evidence checked in the main session where noted).
 - Pause title: "PAU2E2", "PAU92F" (pause1, same delay after opening) and "PAO-DO" (12-19, earlier): the first
   letters are settled and the rest differs every time, as a scramble-in effect would; that it ends as "PAUSED" is
   not checked.
+
+## Long frames after the list_boost fix: texture writes, file opens on the game thread (2026-12-24 morning)
+- ca24f42 = the list_boost fix. Career soaks as before (same save, 7 races, hitch4's settings), all 0 errors.
+- hitch9 (gt59: the section loader's steps timed, load_slice.cpp `step`; a slice of 100 ms or more prints its
+  timed steps and the game thread's CPU time): slices of 116 / 536 / 464 ms had 1-12 ms of CPU time and nothing in
+  the loader's steps: the game thread **waits** inside the streaming service. Two of the three follow one of the
+  test's screenshots (the card is busy with the BMP).
+- The same run: after waits of 200 ms for the execution lock the holder's last call was CloseHandle (file worker,
+  guest thread #6), CreateFileA (guest thread #11) or ReadFile (#6: the seek past a read that city_packs skips):
+  up to 0.55-0.57 s for the game thread as a race ends and while loading.
+- Texture writes: one present per run waited 240-475 ms for them (hitch7-9). They are posted tasks, run by the job
+  workers at priority 81, below every other thread of cores 2 and 3. Raising the worker from outside (gt57) had no
+  effect because the worker sets its own priority when it starts a task.
+- gt61:
+  - jobs::raise (platform/jobs.cpp): counted, and the worker's own priority changes respect it. waitWrites and
+    waitUpload raise the job workers to the render thread's priority while a thread waits (setting `upload_boost`,
+    default on; line "gxm: texture writes: threads waited for them N times").
+  - CreateFileA and CloseHandle of a file without the execution lock (setting `open_close_unlocked`, default on);
+    the skipped read's seek too (`seek_unlocked`). The name is copied first; file.cpp's current directory got a
+    lock. Lines "file: open / close of ... took N ms ... on guest thread N" from 20 ms.
+  - "exec_lock: the game thread was without the lock for N ms ...; its last call ..." with its stack, from 100 ms
+    (4 per 10 s).
+- hitch10 (gt61): 0 frames waited 100 ms for the GPU (2 in hitch7-9 each), 0 presents of 100 ms; longest
+  texture-write wait 80 ms (6 of 60-80 ms). The new lines show the next cause: **the game thread itself opens
+  files while driving**: CARS\TRAF*\TEXTURES.BIN / GEOMETRY.BIN of traffic cars as they spawn (20-678 ms each, 14
+  of 20 ms or more in 19 min), the save file as a race ends (110 ms). On the PC an open costs nothing; on the
+  memory card it waits behind the file worker's reads.
+- gt62: `lazy_open` (default on, file.cpp): a read-only file that was opened before is known to exist, with its
+  size; its next open gets no descriptor (it starts parked) and is opened by the thread that first reads it (the
+  file worker). Seeks of a parked file only move its position; size() answers from the known size. Not for the
+  save folder; a path that is written, deleted or renamed is forgotten.
+- hitch11 (gt62): 4340 opens without a descriptor, 907 opened at their first read; **0 windows with a frame of
+  200 ms or more without a screenshot** (1-2 in hitch7-10), 0 GPU waits, 29.1 fps; the game thread's waits of
+  100 ms or more while driving: only the save file as a race ends. But sound: +26.5 rings repeated (hitch9 +18.8,
+  hitch10 +21.3; the runs of the night 4.7-23.8), 379 underruns while driving (140-200 before). The parked file
+  was opened again under the cache lock that every file call takes: 12.3 s under it in the run (0.5 s before).
+- gt63: the parked file is opened without the cache lock (FileUse; m_opening + a condition variable for a second
+  call on the same handle), no seek when its position is 0.
+- hitch12 (gt63): again 0 windows with a frame of 200 ms or more without a screenshot, 0 GPU waits, 29.0 fps,
+  0 errors; sound +22.4 rings, 331 underruns while driving.
+- qr64 (gt64 = gt63 + "file: ... opened at its first use in N ms, on guest thread N", setting
+  file_reopen_log_ms, default 50; Quick Race with 1): all 143 deferred opens ran on guest thread 6, the file
+  worker (58 of them sound files); none on the sound thread (0xa) or the game thread.
+- Control hitch13 (gt64, lazy_open=off): 2 windows with a frame of 200 ms or more came back (267, 907 ms); sound
+  +26.0 rings, 315 underruns: the same as with lazy_open on. So lazy_open removes the long frames and is not what
+  moved the sound figures.
+
+  | | hitch9 gt59 | hitch10 gt61 | hitch11 gt62 | hitch12 gt63 | hitch13 gt64, lazy off |
+  |---|---|---|---|---|---|
+  | frames that waited 100 ms or more for the GPU | 2 | 0 | 0 | 0 | 0 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 1 | 1 | 0 | 0 | 2 |
+  | mean fps of the driving windows | 28.6 | 28.9 | 29.1 | 29.0 | 29.0 |
+  | sound, rings repeated while driving | 18.8 | 21.3 | 27.3 | 22.4 | 26.0 |
+  | sound ring underruns while driving | 170 | 177 | 379 | 331 | 315 |
+
+- Sound: the three runs of gt62-64 are at the top of or above the night's range (rings 4.7-23.8, underruns
+  140-294). Baseline hitch14 = gt58 (the committed build) once more: 15.5 rings, 181 underruns: no drift, the shift
+  is in gt62-64, with lazy_open on and off alike. What the three share: an fstat at every real open of a
+  read-only file (to know its size). Mechanism not shown (the file and sound-lock totals of the runs are equal;
+  opens of 20 ms or more by the game thread: 5.8 s in hitch10, 9.9 s in hitch13).
+- gt65: no fstat at the open. The size is read when the game asks for it (size(), as before) and kept then, for
+  the handle and for later opens. hitch15: 15.9 rings, 224 underruns (the baseline's range), 29.1 fps, 0 GPU
+  waits. One long frame: the game thread's **first** open of CARS\TRAFFIRE\TEXTURES.BIN took 1011 ms (the card
+  busy: reads of 0.45-0.7 s, seeks of 0.4-0.5 s next to it).
+- gt66: `lazy_open_list` (default on): a thread of its own lists the data folder once after the start
+  (sceIoDopen / sceIoDread give every file's size; 20 ms pause per folder; not the save folder, not paths the
+  game changed): 1628 files in 171 folders in 5.5 s. After that the first open of any of the game's files needs
+  no descriptor either.
+- hitch16 (gt66): 0 errors, 28.8 fps, 0 frames that waited 100 ms for the GPU, 0 render presents of 100 ms,
+  **0 windows with a frame of 200 ms or more without a screenshot**, game-thread lock waits at most 6 ms; opens of
+  20 ms or more in the whole run: 4 (97 in hitch10); 4553 opens without a descriptor, 906 opened at their first
+  read by the file worker (11 ms each). Sound 20.6 rings, 213 underruns: the baseline's range.
+
+  | | hitch14 gt58 (ca24f42) | hitch15 gt65 | hitch16 gt66 |
+  |---|---|---|---|
+  | frames that waited 100 ms or more for the GPU | 3 | 0 | 0 |
+  | render thread presents of 100 ms or more | 3 | 0 | 0 |
+  | 5 s windows with a frame of 200 ms or more, no screenshot | 1 (531) | 1 (975) | 0 |
+  | mean fps of the driving windows | 28.9 | 29.1 | 28.8 |
+  | sound, rings repeated while driving | 15.5 | 15.9 | 20.6 |
+  | sound ring underruns while driving | 181 | 224 | 213 |
+
+- gt67 = gt66 + jobs::start creates the raise lock before it marks the workers started = the tree to commit.
+  qr67 (Quick Race, valid): 0 errors, 28.8 fps, 0 stalled frames, 0 underruns, the listing in 5.2 s.
+- Control ctl67 (gt67, upload_boost=off): 15 waits of 50 ms or more for texture writes, up to 310 ms (164, 200,
+  281, 310); 4 frames waited 100 ms or more for the GPU, 4 render presents of 100 ms or more. With the raise on,
+  six runs (hitch10-13, 15, 16): longest wait 87 ms, 0 frames that waited for the GPU. Sound in ctl67: 29.6 rings,
+  324 underruns; the charger's plug slipped at minute 13 of it (battery 89 -> 86 %).
+- The direct measure, "exec_lock: the game thread was without the lock for 100 ms or more", while driving:
+  hitch10 (opens unlocked, no lazy_open) 9, longest 678 ms; hitch13 (lazy_open off) 11, 823 ms; hitch11 / 12 / 15
+  (lazy_open) 3 each, 144 / 286 / 1012 ms (first opens, the save file); hitch16 (with the listing) 1, 108 ms (the
+  save file as a race ends).
+- The rows "5 s windows with a frame of 200 ms or more, no screenshot" in this file were counted with three
+  versions of work/stalls.py (a screenshot in the same window; in it or the one before; in it or the two before).
+  With the last one: hitch3 5, hitch4 3, hitch6 5, ctl58 1, hitch7 0, hitch8 2, hitch14 1, hitch9 1, hitch10 1,
+  hitch11 0, hitch12 0, hitch13 2, hitch15 1, hitch16 0, ctl67 2. Too few and too dependent on the method to carry
+  a result: the GPU waits, the render presents and the game thread's waits above are the measures.
+- Sound is not settled: rings repeated per run today 15.5 (gt58), 15.9, 20.6, 22.4, 26.0, 27.3, 29.6; the fstat
+  at open is a suspect for the three high runs of gt62-64, not shown (ctl67 without it was the highest). Runs of
+  one build differ by as much. Open, with the sound thread's bursts.
+- Still there: the save file is opened by the game thread as a race ends (110-140 ms, sub_89777e -> fopen); the
+  test's own screenshots (0.1-4.7 s each, 6-11 windows per run); the texture-write wait is 60-86 ms at most now.
+- Next idea: the file worker's seek + read as one positioned read (pread is in the SDK's libc): the seeks alone
+  cost its thread 5-13 s per run, single ones up to 0.9 s.
+- Not done: reads with the position (pread) in place of seek + read for the file worker (the seeks alone are
+  5-12 s per run on its thread: slower streaming, not frames); the save file's open as a race ends.

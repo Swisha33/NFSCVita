@@ -37,6 +37,12 @@ typedef void (*Task)(void* context);
 // Queues task(context) for a worker; returns at once. Tasks must not run guest code or write guest memory.
 void post(Task task, void* context);
 
+// For a thread that waits for a posted task: while any caller has them raised (on), the workers run at `priority`,
+// tasks included; after the last one (off) at their own again. Tasks run below every other thread of their core, so
+// one can wait there for as long as the core is busy (run hitch9: the render thread waited 475 ms for a texture
+// write).
+void raise(bool on, int priority);
+
 }}
 
 #endif

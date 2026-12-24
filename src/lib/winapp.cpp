@@ -415,9 +415,9 @@ static int watchdogRun(void* argument)
             x86::reg32 arenaFreeKb = 0, arenaLargestKb = 0;
             MemMap::freeSummary(arenaFreeKb, arenaLargestKb);
             pf::logInfo("stall: watchdog alive, last frame %u ms ago, %d guest files open (%d parked, %u reopened in "
-                        "%llu ms), host heap %u KB in use, battery %d %% (%s, %d.%d C), guest arena %u KB free, "
-                        "largest range %u KB", unsigned(idle / 1000),
-                        File::openCount(), File::parkedCount(), reopens, reopenUs / 1000,
+                        "%llu ms, %u opened without a descriptor), host heap %u KB in use, battery %d %% (%s, %d.%d C), "
+                        "guest arena %u KB free, largest range %u KB", unsigned(idle / 1000),
+                        File::openCount(), File::parkedCount(), reopens, reopenUs / 1000, File::lazyOpens(),
                         unsigned(host.uordblks / 1024), battery, powerNames[power],
                         temp / 100, (temp >= 0 ? temp : -temp) / 10 % 10, unsigned(arenaFreeKb),
                         unsigned(arenaLargestKb));
@@ -1131,6 +1131,26 @@ void WinApplication::lockContext(const x86::CPU& cpu)
         if (s_gameReleased && pf::perf::gameHolder(scheduler::holder(control)))
         {
             s_gameReleased = false;
+            // A long time without the lock is a long frame: what the game thread had called (run hitch9: 0.46 s
+            // inside the streaming service with 4 ms of CPU time, and no wait for the lock itself).
+            // At most 4 lines per 10 s (loading screens have many), 600 per run.
+            static uint32_t s_longAway = 0, s_awayWindow = 0, s_awayInWindow = 0;
+            if (acquired - s_gameReleasedAt >= 100000 && acquired - s_awayWindow >= 10000000u)
+            {
+                s_awayWindow = acquired;
+                s_awayInWindow = 0;
+            }
+            if (acquired - s_gameReleasedAt >= 100000 && s_longAway < 600 && s_awayInWindow < 4)
+            {
+                ++s_longAway;
+                ++s_awayInWindow;
+                const char* name = getMethodName(cpu.ip);
+                pf::logInfo("exec_lock: the game thread was without the lock for %.1f ms (%.1f ms of it waiting to take "
+                            "it back), reason %d; its last call through a pointer went to 0x%08x %s",
+                            double(acquired - s_gameReleasedAt) / 1000.0, double(acquired - start) / 1000.0,
+                            s_gameBlock, unsigned(cpu.ip), name ? name : "(no name)");
+                logGuestStack("game thread after its wait", &cpu);
+            }
             pf::perf::gameBlocked(pf::perf::Block(s_gameBlock), acquired - s_gameReleasedAt, acquired - start);
             pf::timeline::span(pf::timeline::KindLockWait, s_gameReleasedAt, acquired, uint32_t(s_gameBlock));
         }

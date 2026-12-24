@@ -2136,6 +2136,7 @@ int main(int, char**)
 
     win32::File::setDataDirectory((s_dataDirectory + "/").c_str());
     win32::File::setCdDirectory((s_dataDirectory + "/").c_str());
+    win32::File::startListing();
     // Carbon reads HKLM\SOFTWARE\Electronic Arts\EA GAMES\Need for Speed Carbon (Install Dir, Language, ...) in
     // 007346b0; registry.txt in the data folder supplies them.
     win32::registry::load(dataPath("registry.txt").c_str());

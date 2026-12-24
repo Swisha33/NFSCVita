@@ -54,6 +54,9 @@ Thread* s_threads[MaxWorkers] = {};
 int s_workers = 0;      // workers that run phases
 bool s_started = false;
 LwMutex* s_taskLock = nullptr;
+LwMutex* s_raiseLock = nullptr;
+int s_raised = 0;           // callers of raise(true) that have not called raise(false); guarded by s_raiseLock
+int s_raisePriority = 0;
 std::deque<std::pair<Task, void*>> s_tasks;    // guarded by s_taskLock
 
 inline uint32_t readFpscr()
@@ -81,6 +84,14 @@ void claim(Phase& phase, int thread)
     }
 }
 
+// The calling worker's priority for what it does next, unless a waiting thread has the workers raised: a worker that
+// lowered itself for a task would undo the raise (build gt57 raised them from outside only: no effect).
+void setOwnPriority(int priority)
+{
+    LwLockGuard guard(*s_raiseLock);
+    Thread::setCurrentPriority(s_raised && s_raisePriority < priority ? s_raisePriority : priority);
+}
+
 // Runs posted tasks until the queue is empty, at TaskPriority.
 void runTasks()
 {
@@ -97,13 +108,13 @@ void runTasks()
         }
         if (!lowered)
         {
-            Thread::setCurrentPriority(TaskPriority);
+            setOwnPriority(TaskPriority);
             lowered = true;
         }
         task.first(task.second);
     }
     if (lowered)
-        Thread::setCurrentPriority(WorkerPriority);
+        setOwnPriority(WorkerPriority);
 }
 
 int taskWorkerEntry(void*)
@@ -143,6 +154,8 @@ int workerEntry(void* argument)
 
 void start()
 {
+    // Before s_started: raise() on another thread takes it as soon as that is set.
+    s_raiseLock = new LwMutex("jobs_raise");
     s_started = true;
     const int cores[MaxWorkers] = { 2, 3 };
     const int count = cores::core3Waited() ? 2 : 1;
@@ -186,6 +199,25 @@ void join()
     std::atomic_thread_fence(std::memory_order_acquire);
 }
 
+}
+
+void raise(bool on, int priority)
+{
+    if (!s_started)
+        return;
+    LwLockGuard guard(*s_raiseLock);
+    if (on)
+    {
+        if (s_raised++ != 0)
+            return;
+        s_raisePriority = priority;
+    }
+    else if (--s_raised != 0)
+        return;
+    // Back to the workers' own: one in the middle of a task ends it there (above TaskPriority) and sets its own next.
+    for (Thread* thread : s_threads)
+        if (thread)
+            thread->setPriority(on ? priority : WorkerPriority);
 }
 
 int threads()

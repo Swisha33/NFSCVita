@@ -23,6 +23,7 @@
 #include <x86.h>
 #include <cstdlib>
 #include <cstring>
+#include <psp2/kernel/threadmgr.h>
 
 // Context switch: saves r4-r11, lr, d8-d15 and the FPSCR on the current stack, stores sp in *save, continues on
 // the stack `next` (made by an earlier switch or by makeFrame).
@@ -251,6 +252,41 @@ namespace loadslice
 
 uint32_t s_otherLoads = 0;
 
+// Where a long slice went (runs hitch3 / hitch7: one slice of 430-460 ms next to a 4-6 MB read, once or twice per
+// 25 min): the section loader times its steps; the longest one of the slice and their sum are printed with a slice
+// of 100 ms or more, next to the game thread's CPU time (a wait shows as wall time without CPU time).
+struct StepNote
+{
+    uint32_t us = 0;
+    reg32 a = 0, b = 0;
+    const char* what = "";
+};
+uint32_t s_stepSumUs = 0;
+StepNote s_stepWorst;
+
+void step(const char* what, reg32 a, reg32 b, uint32_t t0)
+{
+    if (!s_fiber.inside)
+        return;
+    const uint32_t us = pf::ticksUsLow() - t0;
+    s_stepSumUs += us;
+    if (us > s_stepWorst.us)
+    {
+        s_stepWorst.us = us;
+        s_stepWorst.a = a;
+        s_stepWorst.b = b;
+        s_stepWorst.what = what;
+    }
+}
+
+static uint64_t threadCpuUs()
+{
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0 ? 0 : uint64_t(info.runClocks);
+}
+
 // Runs function (a translated body called as from the guest: cpu.esp at its return address) on the fiber, or resumes
 // the parked one. True when it handled the call: cpu then looks as after it (eax, the return address popped); false
 // when slicing is off (not racing): the caller runs the body itself.
@@ -299,10 +335,23 @@ bool run(win32::WinApplication* app, x86::CPU& cpu, Function function)
     if (trace && f.passFrames)
         pf::logInfo("load_slice: resume from %08x, frame %u of the pass", unsigned(rc::ld32(cpu.esp)),
                     unsigned(f.passFrames));
+    s_stepSumUs = 0;
+    s_stepWorst = StepNote();
+    const uint64_t cpu0 = threadCpuUs();
     switchIn(app, cpu);
     const uint32_t slice = pf::ticksUsLow() - t0;
     if (slice > f.maxSliceUs)
         f.maxSliceUs = slice;
+    if (slice >= 100000)
+    {
+        static uint32_t s_long = 0;
+        if (s_long++ < 80)
+            pf::logInfo("load_slice: slice of %.1f ms (frame %u of its pass, %s), the game thread's CPU time %.1f ms; "
+                        "timed steps %.1f ms, the longest: %s %08x %08x, %.1f ms", double(slice) / 1000.0,
+                        unsigned(f.passFrames + 1), f.parked ? "parked again" : "pass finished",
+                        double(threadCpuUs() - cpu0) / 1000.0, double(s_stepSumUs) / 1000.0, s_stepWorst.what,
+                        unsigned(s_stepWorst.a), unsigned(s_stepWorst.b), double(s_stepWorst.us) / 1000.0);
+    }
     ++f.passFrames;
     if (f.cpu.terminate)
         cpu.terminate = true;
@@ -459,6 +508,7 @@ namespace loadslice
 {
 extern uint32_t s_otherLoads;
 void checkChunk(x86::reg32 chunk);
+void step(const char* what, x86::reg32 a, x86::reg32 b, uint32_t t0);
 bool resumedPass();
 bool insideFiber();
 bool parked();
@@ -475,8 +525,10 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
 {
     if (sound::handOver(app, cpu, &native::sub_6ad8f0))
         return;
+    uint32_t stepStart = pf::ticksUsLow();
     display::siteBarrier(app, cpu, 0x6ad8f0);
     sound::barrier(app, cpu, 0x6ad8f0);
+    loadslice::step("the display and sound barriers of block", rc::ld32(cpu.esp + 4), rc::ld32(cpu.esp + 8), stepStart);
     // Another section load outside the fiber (the game's wait loops complete requests themselves: 006b5f00,
     // 006b7be0): the parked one ends first, so section loads stay one after the other (run slice4: the solids pack
     // list 00a9017c became a ring with no head and its lookup 0055c830 looped forever).
@@ -504,7 +556,9 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
         return;
     }
     cpu.esp = entryEsp - 8;     // the game's frame: esi, edi pushed
+    stepStart = pf::ticksUsLow();
     callDirect(app, cpu, sub_6ad870, args, 3);
+    loadslice::step("006ad870 before the chunks of block", args[0], args[1], stepStart);
     const reg32 end = args[0] + args[1];
     for (reg32 chunk = args[0]; chunk < end && !cpu.terminate;)
     {
@@ -515,9 +569,12 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
                         unsigned(rc::ld32(chunk)), unsigned(rc::ld32(chunk + 4)), unsigned(args[0]), unsigned(end));
             pf::logSync();
         }
+        const reg32 chunkId = rc::ld32(chunk), chunkSize = rc::ld32(chunk + 4);
+        stepStart = pf::ticksUsLow();
         if (!callDirect(app, cpu, sub_699320, &chunk, 1))
             pf::logError("load_slice: chunk %08x id %08x refused by its loader (the game asserts here)",
                          unsigned(chunk), unsigned(rc::ld32(chunk)));
+        loadslice::step("chunk id / size", chunkId, chunkSize, stepStart);
         chunk += rc::ld32(chunk + 4) + 8;
         if (loadslice::insideFiber())
             loadslice::checkChunk(chunk);
@@ -538,7 +595,9 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
     const reg32 at = cpu.esp;
     callDirect(app, cpu, sub_46cec0, nullptr, 0);
     cpu.esp = at;
+    stepStart = pf::ticksUsLow();
     sub_557f30(app, cpu);
+    loadslice::step("00557f30 after the chunks of block", args[0], args[1], stepStart);
 }
 
 // 006adbc0 (cdecl: block*, size*, allocator flags, owner): loads a section and, when it holds texture data chunks
@@ -568,7 +627,10 @@ void sub_6adbc0(win32::WinApplication* app, x86::CPU& cpu)
             return;
         }
         const reg32 textures[6] = { 1, block, size, 0, 0, 0 };
-        if (callDirect(app, cpu, sub_699420, textures, 6))
+        const uint32_t countStart = pf::ticksUsLow();
+        const reg32 textureBytes = callDirect(app, cpu, sub_699420, textures, 6);
+        loadslice::step("00699420 counting the texture data of block", block, size, countStart);
+        if (textureBytes)
         {
             const reg32 rest[6] = { 0, block, size, 0, 0, 0 };
             const reg32 request[2] = { callDirect(app, cpu, sub_699420, rest, 6), flags };
