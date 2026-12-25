@@ -671,6 +671,10 @@ static void critSecTraced(x86::reg32 section, uint32_t us)
     s_stacks.clear();
 }
 
+// Diagnostic (src/nfsc/mixer_split.cpp): the waits for critical sections of one unlocked host thread.
+std::atomic<int> g_watchedThread{0};
+std::atomic<uint32_t> g_watchedCritWaits{0}, g_watchedCritWaitUs{0};
+
 void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
                           LPCRITICAL_SECTION lpCriticalSection)
 {
@@ -687,6 +691,11 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
             (*lpCriticalSection)->lock();
             s_unlockedWaiting.store(nullptr);
             const uint32_t waited = pf::ticksUsLow() - start;
+            if (int(sceKernelGetThreadId()) == g_watchedThread.load(std::memory_order_relaxed))
+            {
+                g_watchedCritWaits.fetch_add(1, std::memory_order_relaxed);
+                g_watchedCritWaitUs.fetch_add(waited, std::memory_order_relaxed);
+            }
             pf::timeline::span(pf::timeline::KindCritWait, start, start + waited,
                                x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)));
             static uint32_t s_logged = 0;
@@ -1942,7 +1951,15 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
     const bool held = app->holdsContext(cpu);
     if (held)
         app->unlockContext(cpu);
-    if (dwMilliseconds <= Slice)
+    // The paced (EA mixer) thread, unlocked: its sleeps are counted, and its 1 ms sleep can be shorter.
+    const bool paced = !held && winmm::pacedUnlocked(app, cpu);
+    const uint32_t lateUs = paced && dwMilliseconds == 1 ? winmm::pacedLateSleepUs() : 0;
+    const uint64_t pacedStart = paced ? pf::ticksUs() : 0;
+    if (lateUs)
+    {
+        pf::sleepUs(lateUs);
+    }
+    else if (dwMilliseconds <= Slice)
     {
         win32::Thread::sleep(dwMilliseconds);
     }
@@ -1956,6 +1973,8 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
             pf::sleepUs(uint32_t(std::min<uint64_t>(left, Slice * 1000)));
         }
     }
+    if (paced)
+        winmm::pacedSlept(dwMilliseconds, uint32_t(pf::ticksUs() - pacedStart));
     if (held)
         app->lockContext(cpu);
     winmm::pacedWoke(app, cpu);

@@ -113,7 +113,7 @@ const Setting s_table[] =
     ENUM("touch_rear_lr_menu", Controls, 12, "none|move_left|move_right|move_up|move_down|accept|back|start|menu_l|menu_r|select|l2_r2|l3_r3|square|triangle", "Rear touch, lower right corner, in menus.", 0),
 
     // ---- Audio ----
-    ENUM("audio_max_rate", Audio, 1, "22050|24000|32000|44100|48000", "Sound mixing rate in Hz; higher sounds better and costs speed.", 0),
+    ENUM("audio_max_rate", Audio, 0, "16000|22050|24000|32000|44100|48000", "Sound mixing rate in Hz; higher sounds better and costs speed; above 16000 the sound can repeat in busy races.", 0),
 
     // ---- Performance ----
     BOOL("use_core3", Performance, 1, "Use the Vita's fourth CPU core when CapUnlocker opens it.", 0),

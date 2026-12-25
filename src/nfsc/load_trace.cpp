@@ -17,6 +17,7 @@
 //   car_cache_trim (on)           unused cars the car loader 0xb77018 keeps, unloaded by its own 007e46c0
 // and a log line when the track streamer drops sections it needs (out of track pool memory).
 
+#include <lib/memmap.h>
 #include <lib/winapp.h>
 #include <winapi/kernel32.h>
 #include <platform/config.h>
@@ -26,6 +27,7 @@
 #include <recomp.h>
 #include <x86.h>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 namespace nfsc { namespace frameparts {
@@ -48,12 +50,21 @@ namespace nfsc
 
 void sub_6997a0_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_6b68d0_guest(win32::WinApplication* app, x86::CPU& cpu);
+// The anchor of pumpYield's caller line: a function of this file whose address the line prints next to the caller's.
+__attribute__((noinline, used)) void sub_6b68d0_anchor()
+{
+}
 void flushFence();     // flush_offload.cpp
 namespace loadslice
 {
 bool run(win32::WinApplication* app, x86::CPU& cpu, void (*function)(win32::WinApplication*, x86::CPU&));
 bool parked();
 bool insideFiber();
+void stateText(char* text, size_t size);
+}
+namespace citypacks
+{
+void stateText(char* text, size_t size);    // city_packs.cpp
 }
 
 namespace sound
@@ -152,6 +163,11 @@ bool workerBusy()
     return false;
 }
 
+// The host address the service's caller returns to (sub_6b68d0 below): translated calls leave no return address on
+// the guest stack, so this is what names the wait loop. Offline: address - (sub_6b68d0 as printed) + that symbol's
+// address in the .elf, then the symbol table.
+const void* s_pumpCaller = nullptr;
+
 void pumpYield(win32::WinApplication* app, x86::CPU& cpu)
 {
     static pf::LazyBool on_setting;
@@ -171,10 +187,27 @@ void pumpYield(win32::WinApplication* app, x86::CPU& cpu)
     }
     if (++s_spins < PumpSpins || pf::ticksUs() - frame < PumpIdleUs || !app->holdsContext(cpu))
         return;
-    if (s_yields++ == 0 && ++s_episodes <= 20)
+    const uint32_t yields = s_yields++;
+    if (yields == 0 && ++s_episodes <= 20)
         pf::logInfo("load_trace: the loader pump spins without a frame (%u passes, job queued: %s, issued reads %u); "
                     "yielding the execution lock (pump_yield)", s_spins, workerBusy() ? "yes" : "no",
                     unsigned(rc::ld32(0x00a99698)));
+    // Which wait this is and whether anything moves (run mixs2, 2026-12-24: 150 s in such a loop after
+    // JumpToSafeHouse): at the first yield and after 1000, 10000 and every 50000 further ones.
+    if (s_episodes <= 20 && (yields == 0 || yields == 1000 || yields == 10000 || (yields && yields % 50000 == 0)))
+    {
+        char fiber[256];
+        loadslice::stateText(fiber, sizeof(fiber));
+        const reg32 s = TrackStreamer;
+        pf::logInfo("load_trace: pump_yield after %u yields: the service's caller returns to host %p (anchor %p); "
+                    "streamer [+0x1f0] %08x, [+0x24] %u + [+0x28] %u of %u sections, not loaded %u / %u KB; loader "
+                    "flag %u, callbacks %u + %u, issued reads %u; guest esi %08x edi %08x ebx %08x; load_slice: %s",
+                    unsigned(yields), s_pumpCaller, reinterpret_cast<const void*>(&sub_6b68d0_anchor),
+                    unsigned(rc::ld32(s + 0x1f0)), unsigned(rc::ld32(s + 0x24)), unsigned(rc::ld32(s + 0x28)),
+                    unsigned(rc::ld32(s + 0x32c)), unsigned(rc::ld32(s + 0x214)), unsigned(rc::ld32(s + 0x210) / 1024),
+                    unsigned(rc::ld32(LoaderFlag)), unsigned(rc::ld32(QueueCount)), unsigned(rc::ld32(DeferredCount)),
+                    unsigned(rc::ld32(0x00a99698)), unsigned(cpu.esi), unsigned(cpu.edi), unsigned(cpu.ebx), fiber);
+    }
     app->unlockContext(cpu);
     pf::sleepUs(200);
     app->lockContext(cpu);
@@ -380,8 +413,9 @@ static void sub_6b68d0_timed(win32::WinApplication* app, x86::CPU& cpu)
 }
 
 // frame_parts=on (frame_parts.cpp): the call's wall time on the game thread.
-void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
+__attribute__((noinline)) void sub_6b68d0(win32::WinApplication* app, x86::CPU& cpu)
 {
+    s_pumpCaller = __builtin_return_address(0);
     const uint32_t t0 = frameparts::begin(cpu);
     sub_6b68d0_timed(app, cpu);
     frameparts::end(cpu, 0x6b68d0, t0);
@@ -425,6 +459,62 @@ void sub_7e4b30(win32::WinApplication* app, x86::CPU& cpu)
         pf::logInfo("load_trace: unload cars done | flag %u", unsigned(rc::ld32(LoaderFlag)));
 }
 
+}
+
+// Freeze report (the stall watchdog's memory report, main.cpp): what the track streamer and the loader wait for.
+// Run mixs2 (2026-12-24, career soak): after JumpToSafeHouse the game thread stayed in the streamer's wait 007a7e30,
+// `while ([s + 0x1f0] || [s + 0x24] + [s + 0x28] < [s + 0x32c]) { 007a7230(s); 006b68d0(); Sleep(8); }`, with no read
+// issued, no job queued and 44 MB free in the track part; the log had none of the state below. Reads guest memory
+// from another thread without a lock: a picture, not a consistent state.
+void loaderStateReport()
+{
+    const auto word = [](reg32 address) {
+        reg32 value = 0;
+        if (win32::MemMap::isGuestRange(address, 4))
+            memcpy(&value, win32::g_guestBase + address, 4);
+        return value;
+    };
+    const reg32 s = TrackStreamer, count = word(s + 0x32c);
+    pf::logInfo("loader: streamer [+0x1f0] %08x, [+0x24] %u + [+0x28] %u of %u sections wanted; holds %u KB, wants %u "
+                "KB, not loaded %u sections / %u KB, room %d KB; game flow %u",
+                unsigned(word(s + 0x1f0)), unsigned(word(s + 0x24)), unsigned(word(s + 0x28)), unsigned(count),
+                unsigned(word(s + 0x734) / 1024), unsigned(word(s + 0x738) / 1024), unsigned(word(s + 0x214)),
+                unsigned(word(s + 0x210) / 1024), int(int32_t(word(s + 0x208)) / 1024), unsigned(word(GameFlow)));
+    pf::logInfo("loader: callback queue %u, deferred %u, running %u, loader flag %u, issued reads %u, unpack count %u, "
+                "load depth %u, load switch %u", unsigned(word(QueueCount)), unsigned(word(DeferredCount)),
+                unsigned(word(Running) & 0xff), unsigned(word(LoaderFlag)), unsigned(word(0x00a99698)),
+                unsigned(word(UnpackCount)), unsigned(word(0x00a8ff90)), unsigned(word(0x00a5e008)));
+    // Sections by state ([section + 0xc]: 1 wanted, 3 data read, 0x103 hidden while a load_slice pass is parked,
+    // 4 loaded), and the first that are not loaded with their first words.
+    unsigned states[8] = {}, shown = 0;
+    for (reg32 i = 0; i < count && i < 4096; ++i)
+    {
+        const reg32 section = word(s + 0x330 + 4 * i);
+        if (section < 0x10000)
+        {
+            ++states[6];
+            continue;
+        }
+        const reg32 state = word(section + 0xc);
+        ++states[state <= 4 ? state : state == 0x103 ? 5 : 7];
+        if (state != 4 && shown < 10)
+        {
+            ++shown;
+            pf::logInfo("loader: section %u at %08x in state %x: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
+                        unsigned(i), unsigned(section), unsigned(state), unsigned(word(section)),
+                        unsigned(word(section + 4)), unsigned(word(section + 8)), unsigned(word(section + 0x10)),
+                        unsigned(word(section + 0x14)), unsigned(word(section + 0x18)), unsigned(word(section + 0x1c)),
+                        unsigned(word(section + 0x20)), unsigned(word(section + 0x24)), unsigned(word(section + 0x28)));
+        }
+    }
+    pf::logInfo("loader: sections by state: 0: %u, 1 wanted: %u, 2: %u, 3 read: %u, 4 loaded: %u, hidden: %u, no "
+                "entry: %u, other: %u", states[0], states[1], states[2], states[3], states[4], states[5], states[6],
+                states[7]);
+    char text[256];
+    loadslice::stateText(text, sizeof(text));
+    pf::logInfo("loader: load_slice: %s", text);
+    citypacks::stateText(text, sizeof(text));
+    pf::logInfo("loader: city packs: %s", text);
 }
 
 }

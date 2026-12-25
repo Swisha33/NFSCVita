@@ -58,7 +58,7 @@ const reg32 SynthVtable = 0x009cd570;
 win32::MethodPtr s_update = nullptr;
 win32::MethodPtr s_callback = nullptr;
 float s_farSq = 0.0f, s_nearSq = 0.0f;
-int s_keep = 0;                          // engine_audio_keep
+std::atomic<int> s_keep{0};              // engine_audio_keep (setEngineAudioKeep changes it while running)
 bool s_log = false;
 
 // synth -> engine object and its mark. Written by the game thread (engine update), read by the audio thread; a stale
@@ -364,7 +364,19 @@ void installEngineAudioLod(win32::WinApplication& app)
             app.replaceMethod(SynthCallback, s_callback);
         return;
     }
-    pf::logInfo("engine_audio: lod %d m, keep %d nearest, log %s", metres, s_keep, s_log ? "on" : "off");
+    pf::logInfo("engine_audio: lod %d m, keep %d nearest, log %s", metres, s_keep.load(), s_log ? "on" : "off");
+}
+
+// For comparisons inside one run (mixer_split_modes "+kN"): takes effect at the engines' next update. Needs the hooks,
+// which are only installed with one of the engine_audio settings (engine_audio_log=on is enough).
+void setEngineAudioKeep(int engines)
+{
+    s_keep = std::max(0, engines);
+}
+
+int engineAudioKeep()
+{
+    return s_keep;
 }
 
 }

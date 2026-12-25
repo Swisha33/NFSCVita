@@ -37,6 +37,14 @@ void threadCreated(x86::reg32 start, x86::reg32 threadId);
 void setPacedDuty(uint32_t percent);
 DWORD pacedSleep(WinApplication* app, x86::CPU& cpu, DWORD requestedMs);
 void pacedWoke(WinApplication* app, x86::CPU& cpu);
+// The paced thread while it runs without the execution lock (kernel32 SleepEx): true for it; how long its Sleep(1)
+// lasts instead (microseconds, 0: as asked; setPacedLateSleepUs); and the count of its sleeps for
+// pacedSleepStats (by request: 1 ms, 2-10 ms, others; counts and microseconds slept since the last call).
+bool pacedUnlocked(WinApplication* app, x86::CPU& cpu);
+uint32_t pacedLateSleepUs();
+void setPacedLateSleepUs(uint32_t microseconds);
+void pacedSlept(DWORD requestedMs, uint32_t sleptUs);
+void pacedSleepStats(uint32_t counts[3], uint32_t microseconds[3]);
 MMRESULT timeKillEvent(WinApplication* app, x86::CPU& cpu,
                        UINT uTimerID);
 MMRESULT timeSetEvent(WinApplication* app, x86::CPU& cpu,

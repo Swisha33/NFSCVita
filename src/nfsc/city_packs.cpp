@@ -533,6 +533,15 @@ bool active()
     return s_original != nullptr;
 }
 
+// For the freeze report (load_trace.cpp loaderStateReport); any thread.
+void stateText(char* text, size_t size)
+{
+    snprintf(text, size, "section %08x, piece %d of %u, %s, read buffer %08x (%u KB), copy %08x (%u of %u KB)",
+             unsigned(s.section), s.next, unsigned(s.pieces.size()), s.done ? "every pack loaded" : "not done",
+             unsigned(s.buffer), unsigned(s.bufferSize / 1024), unsigned(s.compact), unsigned(s.used / 1024),
+             unsigned(s.capacity / 1024));
+}
+
 }
 
 }

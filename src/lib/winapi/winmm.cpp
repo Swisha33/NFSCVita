@@ -1,3 +1,4 @@
+#include <atomic>
 #include <winapi/winmm.h>
 #include <winapi/support.h>
 #include <winapi/kernel32.h>
@@ -127,6 +128,43 @@ DWORD pacedSleep(WinApplication* app, x86::CPU& cpu, DWORD requestedMs)
         s_dutyLogUs = now;
     }
     return ms;
+}
+
+namespace
+{
+std::atomic<uint32_t> s_lateSleepUs{0};
+std::atomic<uint32_t> s_sleptCount[3], s_sleptUs[3];
+}
+
+bool pacedUnlocked(WinApplication* app, x86::CPU& cpu)
+{
+    return s_pacedThread && kernel32::GetCurrentThreadId(app, cpu) == s_pacedThread && app->isUnlockedThread(cpu);
+}
+
+uint32_t pacedLateSleepUs()
+{
+    return s_lateSleepUs.load(std::memory_order_relaxed);
+}
+
+void setPacedLateSleepUs(uint32_t microseconds)
+{
+    s_lateSleepUs.store(microseconds, std::memory_order_relaxed);
+}
+
+void pacedSlept(DWORD requestedMs, uint32_t sleptUs)
+{
+    const int b = requestedMs == 1 ? 0 : requestedMs >= 2 && requestedMs <= 10 ? 1 : 2;
+    s_sleptCount[b].fetch_add(1, std::memory_order_relaxed);
+    s_sleptUs[b].fetch_add(sleptUs, std::memory_order_relaxed);
+}
+
+void pacedSleepStats(uint32_t counts[3], uint32_t microseconds[3])
+{
+    for (int b = 0; b < 3; ++b)
+    {
+        counts[b] = s_sleptCount[b].exchange(0, std::memory_order_relaxed);
+        microseconds[b] = s_sleptUs[b].exchange(0, std::memory_order_relaxed);
+    }
 }
 
 void pacedWoke(WinApplication* app, x86::CPU& cpu)

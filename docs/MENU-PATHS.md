@@ -141,6 +141,63 @@ Screens: FeMainMenu -> FeMainMenu_Sub -> Loading -> WorldMapMain (`cross` = jump
 want to challenge ...?" is a FeDialog) -> race -> FePostRaceResults -> Acquisitions / FeBonusCards / FeSmsMessage.
 `DefenceRace=circle` declines territory defence races.
 
+### Career: start a NEW career (from the very first race)
+
+Mapped 2026-12-25 with probes newc1-newc9 (work/nfscvita_newcN.cfg, shots in work/shots_newcN). Screens in order:
+
+| Screen (package in control) | Steps | What it is |
+|---|---|---|
+| `FeMainMenu` | `cross` | CAREER is highlighted |
+| `FeMainMenu_Sub` | `right cross` | A horizontal list: RESUME CAREER, START NEW CAREER, LOAD, SAVE. `down` does nothing; a plain `cross` resumes. Each extra `right` moves on (LOAD opens `MC_List`), so press it once |
+| `FeDialog` (with `FeMainMenu_Sub` loaded) | `down cross` | "Start a new career?": No is highlighted, Yes is below. `cross` alone answers No and returns to the list |
+| `FeDialog` (with `Autosave_Overlay`) | `cross` | Autosave notice, one button OK |
+| `Keyboard` | `cross cross cross start` | Name of the new profile: `cross` types the highlighted letter (a), `start` (the Vita's Options) = Done, `square` = Backspace, `circle` = Cancel. The name becomes a new save folder next to the others (remove it after a test) |
+| `Loading_Tips`, then game flow 6 with `FEAnyMovie` / `FESubtitler` | none | The opening drive in the canyon (scripted, about 2 min with `skip_movies=on`); `ai_drive=on` drives it |
+| `FeCarClassSelect` | `start` | "Choose your class": MUSCLE / EXOTIC / TUNER with `left` / `right` (it opens on EXOTIC, the Alfa Brera). `start` (Options) = Select Car for Career, `cross` = Test Drive, `square` = Class Info, `circle` = Back |
+| `FeDialog` (with `FeCarClassSelect`) | `cross` | Confirms the car |
+| game flow 6, `HUD_SingleRace` | none (bot setting) | The first race is the crew lesson: "Activate now: press the crew member button", later "Deactivate now", for several crew types. The race does not go on until the button is pressed; with `ai_drive` the game drops the button, so the bot needs `bot_crew_any=on` (presses for the lesson's member and switches an active member off after 5 s). About 7 min |
+| `FESubtitler`, `Loading`, `Autosave_Overlay` | none | Scenes after the lesson, then the career's free roam |
+| `FeSmsMessage` (game flow 6) | `cross` | Messages at the first free roam (two in a row) |
+| game flow 6, no screen (race parameters still set) | none | A scripted drive to a star on the map; `ai_drive` reaches it within a few minutes (the GPS is off there, so `bot_warp_gps` does nothing) |
+| `FeCrewManagement`, first with `FeDialog` | `wait wait`, dialog `cross`, then `cross ... circle` | Garage: "Neville has joined your Crew!" (OK), then MY CREW. The member must be selected (`cross` on "Set as Active") before `circle`; backing out without it brings the same scene and screen again on every resume. A press sent while the notice is still opening is lost: wait on the first visit |
+| `FeCrewLogo` | `cross` | CREW LOGO: `left` / `right` pick, `cross` = Select, `square` = Set Colors, `circle` = Back |
+| `FeDialog` (with `FeCrewLogo`) | `down cross` | Confirms the logo: as with the new-career question the plain `cross` answers No and the screen comes back |
+| `FeDialog`, `WorldMapMain`, `FeWorldMapQuickList` | as in the career loop | The game opens the world map itself with notices; `start` = Quick List, `cross` starts the first real race |
+| `FePostRaceResults`, scenes, `FeSmsMessage` | `cross` | After race 1: results, scenes, free roam with a message |
+
+### Safe house: the career menu (`FeMainMenu_Sub` with `FeGarageMain`)
+
+The same package as the main menu's career list, with other entries, left to right: WORLD MAP, FREE ROAM,
+CUSTOMIZATION, CAR SELECT, CREW, ... `left` does not wrap (it stops on WORLD MAP). Loaded from the main menu it
+opens on WORLD MAP; after JumpToSafeHouse from free roam it opens on FREE ROAM, so a plain `cross` drives straight
+out again (run newcar7 alternated free roam and safe house that way). `left left cross` opens the world map in
+both cases, and on the main menu's list (RESUME CAREER leftmost) it resumes.
+
+Rule order matters: `FeDialog/FeMainMenu_Sub=down cross` must stand before the plain `FeDialog=cross`, or the bot
+answers No and loops between the list and the question.
+
+```
+fe_bot=DEMO_SPLASH=cross,MC_List=down cross,FeDialog/FeMainMenu_Sub=down cross,FeDialog/FeCrewLogo=wait down cross,FeDialog/FeCrewManagement=down cross,FeDialog=cross,FeMainMenu_Sub=right cross,FeMainMenu_Sub=wait wait wait wait,FeMainMenu_Sub=left left cross,Keyboard=cross cross cross start,FeCarClassSelect=start,FeCrewLogo=cross,FeMainMenu=cross,WorldMapMain=wait wait wait start wait wait,FeWorldMapQuickList=rightv cross,FePostRaceResults=cross,FeSmsMessage=cross,FeCrewManagement=wait wait,FeCrewManagement=cross wait wait circle,@roam=wait,.fng=wait wait shot cross
+ai_drive=on
+bot_crew_any=on
+skip_movies=on
+```
+
+After the third race the crew screen offers a second member: "Are you sure you want to hire SAL?" with No
+highlighted; `cross` answers No and the question returns at once (run newcar9 looped there), so the crew dialog rule
+is `down cross` (on the one-button notices `down` does nothing).
+
+The last rule, `.fng=wait wait shot cross`, matches every package: a screen without a rule gets a screenshot and a
+confirm press instead of standing there (the rules before it win). The bot's race extras `bot_nitrous` and
+`bot_power_gear` must be off: with them the crew lesson's last step never completes (run newcar1). Do not load this
+path with the new profile still on the Vita: the profile list is then name, aaa, Turbo, abi and `down cross` loads
+aaa. The game autosaves at fixed points only (end of the lesson, after race 1), so a later probe continues from
+there: work/nfscvita_newcareer_cont.cfg (`MC_List=down cross` with the profile present, `FeMainMenu_Sub=left left
+cross`). Full settings: work/nfscvita_newcareer.cfg. Timing: lesson done at about 13 min, first real race at 17 min.
+
+Saves: run it through work/career_soak.sh with its own SOAK_DIR (the user's three saves are put back and compared
+afterwards); the new profile is an extra folder on the Vita.
+
 ### Career loop (long soak: races, free roam, crew screens)
 
 work/nfscvita_dmrsoak.cfg (from asoak5): `MC_List=down cross`, `WorldMapMain=start` +

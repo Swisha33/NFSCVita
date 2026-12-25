@@ -486,6 +486,17 @@ bool parked()
     return s_fiber.parked;
 }
 
+// For the freeze report (load_trace.cpp loaderStateReport); any thread.
+void stateText(char* text, size_t size)
+{
+    const Fiber& f = s_fiber;
+    snprintf(text, size, "%s (frame %u of it)%s%s%s, %s, %u passes and %u parks since its last line",
+             f.parked ? "a pass is parked" : "no pass parked", unsigned(f.passFrames),
+             f.inside ? ", the fiber is running" : "", f.unlimited ? ", finishing without a budget" : "",
+             f.resultPending ? ", a result is pending" : "", f.host ? "its CPU is set" : "no CPU yet",
+             unsigned(f.passes), unsigned(f.parks));
+}
+
 }
 
 namespace

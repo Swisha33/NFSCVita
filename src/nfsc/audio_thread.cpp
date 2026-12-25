@@ -75,6 +75,17 @@ void resample(win32::WinApplication* app, x86::CPU& cpu)
 
 std::atomic<int> s_audioHostId{0};    // the EA audio thread's host thread (sound service priority sync)
 
+}
+
+// The EA audio thread's host thread id, 0 before it starts (mixer_split.cpp).
+int audioHostThread()
+{
+    return s_audioHostId.load(std::memory_order_relaxed);
+}
+
+namespace
+{
+
 void audioThread(win32::WinApplication* app, x86::CPU& cpu)
 {
     s_audioHostId.store(sceKernelGetThreadId());

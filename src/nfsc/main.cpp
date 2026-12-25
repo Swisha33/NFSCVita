@@ -160,6 +160,7 @@ static bool imageSections(const std::vector<uint8_t>& image, std::vector<win32::
 namespace nfsc
 {
 void installTexturePackFix(win32::WinApplication& app);
+void loaderStateReport();                      // load_trace.cpp
 namespace citypacks
 {
 void install(win32::WinApplication& app);      // city_packs.cpp
@@ -170,6 +171,9 @@ void installMovies(win32::WinApplication& app);
 void installUnlockedAudio(win32::WinApplication& app);
 void installFlushOffload(win32::WinApplication& app);
 void installEngineAudioLod(win32::WinApplication& app);
+// An experiment that is not part of this repository (the mixer on its own thread): linked only when its file is
+// there (cmake/sources.cmake).
+__attribute__((weak)) void installMixerSplit(win32::WinApplication& app);
 namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); void holdStarts(int delta); }
 void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);
 float botPackShare();       // race_cars.cpp
@@ -387,7 +391,20 @@ void botCrewPresent(win32::WinApplication* app, x86::CPU& cpu)
                     "until %.0f s, blocked %u", unsigned(rc::ld32(member + 0x6c)), unsigned(rc::ld8(member + 0x75)),
                     unsigned(rc::ld8(member + 0x76)), double(rc::ldf32(member + 0x38)),
                     double(rc::ldf32(member + 0x18)), unsigned(rc::ld8(member + 0x77)));
-    if (member && rc::ld32(member + 0x70) && rc::ld32(member + 0x6c) == 1 && rc::ld8(member + 0x74))
+    // bot_crew_any (off): also a member of role 0, the crew lesson in the new career's first race ("Activate now:
+    // press the crew member button" stays on screen until the button is pressed; probe newc5, 2026-12-25).
+    static pf::LazyBool anyRole;
+    // There the button is pressed every 2 s whatever the state: the lesson also asks to switch the member off
+    // ("Deactivate now", probe newc6).
+    // Later steps of the lesson have a real role and ask for the same once the member is active (state 2, probe
+    // newc8): with the setting an active member is switched off after 5 s. A crew member's own run is shorter in
+    // later races with it, so the setting is for the new-career path only.
+    static uint32_t s_lessonTicks = 0, s_activeTicks = 0;      // this point is reached twice a second
+    s_activeTicks = member && rc::ld32(member + 0x6c) == 2 ? s_activeTicks + 1 : 0;
+    const bool any = member && anyRole.get("bot_crew_any", false);
+    const bool lesson = any && (!rc::ld32(member + 0x70) || s_activeTicks >= 10);
+    if (lesson ? ++s_lessonTicks % 4 == 0
+               : member && rc::ld32(member + 0x70) && rc::ld32(member + 0x6c) == 1 && rc::ld8(member + 0x74))
     {
         g.call(rc::ld32(rc::ld32(member) + 0x38), member, {});
         ++s_activations;
@@ -408,6 +425,7 @@ void botCrewPresent(win32::WinApplication* app, x86::CPU& cpu)
 // player 0: record 006121e0, its vehicle handle -> 0060cba0 in the handle table [0xaa26b4] ([0xaa26bc] entries) ->
 // object +4 -> interface 0x403d30 (0060cb50) -> virtual +0x7c(&pos, &dir); then 00612fe0(&pos, &dir) on the record.
 bool s_roam = false;   // feLogPresent: "@roam" (free roam, no screen in control, no race)
+bool s_world = false;  // feLogPresent: driving with no screen in control, race or not
 
 // Setting bot_safehouse_s=N (development, for the test bot; default 0 = off): after N seconds of free roam without
 // the GPS, the game's own JumpToSafeHouse (0064b800, cdecl, no arguments: queues the jump event 006715d0(8, 0)), so
@@ -475,7 +493,23 @@ void gpsWarpPresent(win32::WinApplication* app, x86::CPU& cpu)
         return;
     static uint64_t s_last = 0;
     static unsigned s_warps = 0;
-    if (!s_roam || !gps || !rc::ld32(gps + 0x6c) || s_warps >= 50 || pf::ticksUs() - s_last < 8000000)
+    // bot_warp_event (off): also while the game reports a race. The new career's first drive after the crew lesson
+    // is such an event (race parameters set, a star on the map; run newcar2 stayed in it for 15 min, 2026-12-25).
+    // With it the GPS state is logged every 10 s there.
+    static pf::LazyBool eventSetting;
+    const bool inEvent = s_world && !s_roam && eventSetting.get("bot_warp_event", false);
+    if (inEvent)
+    {
+        static uint64_t s_note = 0;
+        if (pf::ticksUs() - s_note >= 10000000)
+        {
+            s_note = pf::ticksUs();
+            pf::logInfo("gps_warp: in an event: GPS object %08x, state %u, target (%.1f %.1f %.1f)", unsigned(gps),
+                        unsigned(gps ? rc::ld32(gps + 0x6c) : 0), gps ? double(rc::ldf32(gps + 0x40)) : 0.0,
+                        gps ? double(rc::ldf32(gps + 0x44)) : 0.0, gps ? double(rc::ldf32(gps + 0x48)) : 0.0);
+        }
+    }
+    if ((!s_roam && !inEvent) || !gps || !rc::ld32(gps + 0x6c) || s_warps >= 50 || pf::ticksUs() - s_last < 8000000)
         return;
     s_last = pf::ticksUs();
     const float tx = rc::ldf32(gps + 0x40), ty = rc::ldf32(gps + 0x44), tz = rc::ldf32(gps + 0x48);
@@ -1442,6 +1476,7 @@ void feLogPresent(win32::WinApplication* app)
             pf::logInfo("fe_bot: race parameters %08x", unsigned(race));
         }
         s_roam = word(0x00a99bbc) == 6 && control.empty() && !race;
+        s_world = word(0x00a99bbc) == 6 && control.empty();
         feBotPresent(control, names, unsigned(word(0x00a99bbc)), s_roam);
     }
     win32::Gamepad::setPointerEnabled(menu || map);
@@ -2339,6 +2374,7 @@ int main(int, char**)
                     memcpy(&value, win32::g_guestBase + address, 4);
                 return value;
             };
+            nfsc::loaderStateReport();
             const struct mallinfo host = mallinfo();
             pf::logInfo("memory: newlib heap %u KB in use, %u KB free of %u KB taken from its %d KB",
                         unsigned(host.uordblks / 1024), unsigned(host.fordblks / 1024), unsigned(host.arena / 1024),
@@ -2542,6 +2578,8 @@ int main(int, char**)
         nfsc::installUnlockedAudio(app);
         // Far cars' engine layers silenced on the audio thread (engine_audio_lod.cpp, setting engine_audio_lod).
         nfsc::installEngineAudioLod(app);
+        if (&nfsc::installMixerSplit)
+            nfsc::installMixerSplit(app);
         // The draw-list flush on a worker core (flush_offload.cpp, setting flush_offload).
         nfsc::installFlushOffload(app);
         // Main_DisplayFrame on a thread of its own (display_thread.cpp, setting display_thread).
@@ -2619,6 +2657,24 @@ int main(int, char**)
         win32::winmm::setPacedThreadStart(0x008a800c,
                                           uint32_t(std::max(5, pf::Config::getInt("audio_paced_step", 20))));
         win32::winmm::setPacedDuty(uint32_t(std::max(0, pf::Config::getInt("audio_duty", 100))));
+        // The loop ends each pass with Sleep(next pass's time - now), and with Sleep(1) when that time is already
+        // past (0x008a7fa3..0x008a7fef): a mixer that is behind still sleeps a millisecond per pass. Setting
+        // audio_late_sleep_us: that Sleep(1) lasts this many microseconds instead (0: as asked).
+        win32::winmm::setPacedLateSleepUs(uint32_t(std::max(0, pf::Config::getInt("audio_late_sleep_us", 0))));
+        // The mixing rate comes from the game's own list (0x00a04240: 22050, 24000, 32000, 44100, 48000 Hz and two
+        // empty entries; 0x008a827a keeps those between the device's lowest and highest rate that open), so a
+        // highest rate under 22050 left it none and it mixed at 48000 (run snd3). Setting audio_max_rate under
+        // 22050: that rate goes into the first empty entry. The mixer's work is per 256 frames, so a chunk then
+        // has 256 / rate seconds instead of 11.6 ms (14.2 ms at 18000, 16 ms at 16000).
+        {
+            const int rate = std::min(std::max(pf::Config::getInt("audio_max_rate", 16000), 8000), 48000);
+            if (rate < 22050)
+            {
+                app.getMemory<float>(0x00a04254) = float(rate);
+                pf::logInfo("audio: %d Hz added to the game's list of mixing rates ([0x00a04254] = %.0f, setting "
+                            "audio_max_rate)", rate, double(app.getMemory<float>(0x00a04254)));
+            }
+        }
         // Direct boot (as NFSUG2_VITA's boot_race): the game's own SkipFE debug switch [0xa9e620] skips the front
         // end into a quick race. Its settings live in the debug-variable block serialised by 006bf080 and are
         // copied into the race parameters (0xa7a1a8...) by 007a9b90: track number [0xa6313c] (PC default 5000,

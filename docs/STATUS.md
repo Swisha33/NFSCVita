@@ -2684,3 +2684,221 @@ evidence checked in the main session where noted).
   cost its thread 5-13 s per run, single ones up to 0.9 s.
 - Not done: reads with the position (pread) in place of seek + read for the file worker (the seeks alone are
   5-12 s per run on its thread: slower streaming, not frames); the save file's open as a race ends.
+
+## Sound at race starts: the mixer split is built and measured, and is not the answer by itself (2026-12-24 afternoon)
+
+Nothing here is committed. Builds gt68-gt72, runs mix1-mix5 (Quick Race, bot, all valid by work/valid_race.py, 0
+errors; battery 71 % falling at 16:13 (plug slipped), charging again from 16:34, 88 % at 17:17).
+
+- **Where the loss is (logs of the 12-23/24 soaks).** Sound loss follows the pack: 5 s windows with no car within
+  50 m lose about 100 frames, windows with seven or more lose 8,400-16,400; it sits 15-45 s after a race's start.
+  Neither list_boost nor upload_boost explains the higher loss of the later builds (the core-2 list worker uses
+  1.3-2.9 % of core 2 in pack windows; pack windows without texture writes lose as much). Loss per race is not
+  reproducible between runs (it depends on how long the bot stays in the pack), so one soak against another proves
+  nothing about a setting.
+- **pread for the file worker: parked.** Seeks of 100 ms or more are 10-19 per run (3-10 s), reads of 100 ms or
+  more 506-510 (177-182 s), and the slow seeks stand next to equally slow reads and opens: they look like waits
+  for the card, not something a positioned read removes.
+- **Probe (`mixer_probe=on`, src/nfsc/mixer_split.cpp, run mix1).** Per 256-frame chunk (11.61 ms) in the race:
+  block service 0x0089f9fd 5.1-6.1 ms, from its end to the graph's copy stage 0x008a4d78 2.1-4.3 ms, the thread's
+  CPU time 8.3-11.05 ms. Copy stages = services, none on another thread. So up to 3.3-4.1 ms per chunk could run
+  side by side.
+- **Layout found on the way (NFSC.exe v1.4).** The System lock is the lock functions at System+0x38/+0x3c when
+  set: the game installs 0x0089cb10 / 0x0089cb15 (0x0089cb1a), which lock the older sound system's mutex object
+  0x00bc9a50 (0x008cf74b / 0x008cf75d, timeout constant at 0x00a156dc = -1). Both sound systems share that one
+  lock. A stage job: +0 its list node, +4 function, +8 argument, +0xc stage (4 = removed, 0x0089e69d); the job
+  record of the block service is at instance+0x24; add 0x0089e664 -> 0x0089e4d9 puts new jobs at the head, so the
+  service (registered first) is the last job of stage 1. The update runs stages 0 and 1 only. Stage 1 holds 2 jobs
+  in menus and 14-53 in a race (0x008a36e2 each, the service last). The copy stage's first argument is the
+  service instance (buffers at +0x38..+0x4c, 0x400 bytes each).
+- **The split (`mixer_split=on`, default off).** The mixer thread hands the service to a worker thread (own thread
+  block and stack, guest thread id 0x7d1, the mixer's registers, x87 state, FPSCR, TLS slots) and renders the
+  graph; at the copy stage it takes the System lock (= waits for the worker) and runs a job the worker has not
+  started. The worker claims and finishes a job only while it holds the System lock. Inside the service there is
+  no GetCurrentThreadId, TlsGetValue or TlsSetValue call (counted).
+  - First try (gt70, run mix3) was wrong and looked best on every figure: my "still registered" check walked at
+    most 64 list nodes, the list was longer at the race start, and from then on NO block service ran (the older
+    sound system silent: 0 frames lost, 29.2 fps). Lesson: the loss counter and the frame rate cannot see missing
+    sound. The 5 s line now measures what the service put out at the copy stage (mean square, peak, chunks of
+    zeros, values that are not finite), and the check reads the job's own stage field.
+  - Shared data: no absolute data address is touched by both sides with a write on one (work/mix_static2.py:
+    static reach from the service and the render plus every function the sampler saw on either side in run snd5;
+    render side 11 start points, 4,944 instructions, one written global 0x00bbf604). Shared code is memcpy and
+    three small helpers. Heap objects are not covered by this: the memory census (census build with a mixer mode)
+    is still to do before the split could become a default.
+- **Placement inside one race (gt72, run mix5: `mixer_split_modes=off,013,13,3,2/13`, `mixer_split_cycle=10`,
+  work/mix_ab.py; pack 98 % of the time; 2-3 clean 5 s windows per mode, so the sizes are rough, the order is not).**
+
+  | mode (worker cores / mixer cores) | fps | game thread holds the lock, ms per frame | its wait for critical sections | chunks per 5 s (432 needed) | played - written per 5 s |
+  |---|---|---|---|---|---|
+  | off | 28.9 | 20.6 | 2.5 | 424.5 | +2,453 (0.69 rings lost in 30 s) |
+  | 013 | 25.8 | 27.0 | 2.6 | 435 | +192 |
+  | 13 | 25.0 | 18.8 | 14.5 | 431 | -64 |
+  | 3 | 25.4 | 16.2 | 12.1 | 432 | -277 |
+  | 2 / 13 | 26.9 | 18.7 | 4.3 | 335 | +17,813 |
+
+  The process main thread (the game loop) runs at priority 160, the worker at the mixer's 72. On cores 0/1/3 the
+  kernel puts the worker mostly on core 0 (950 of 1,727 services), where it takes the game thread's time; on
+  cores 1 or 3 the render, display and queue threads (64-70) preempt it while it holds the sound lock (services
+  9 ms instead of 5.5, longest 44 ms) and the game thread then waits 12-14 ms per frame for that lock; with the
+  worker on core 2 and the mixer thread on cores 1/3 the mixer thread starves. Sound is whole in 013, 13 and 3
+  (output level as in off, no zero chunks, nothing not finite). **Every placement costs 2-4 fps while it is on.**
+- **What the lock lines say (run mix1, no split, per 10 s in the race).** The mixer thread holds 0x00bc9a50
+  3.4-5.3 s of every 10 s (about 3,450 holds, 820-870 of them 2 ms or longer, longest 8.6-13.8 ms); the game
+  thread takes it 12,000-17,800 times (45-60 per frame, 0.1 s in all) and waits for it 190-330 times, 0.66-1.3 s
+  per 10 s: the 2.5-2.8 ms per frame of the "cs" figure. In off mode the mixer thread uses 9.5 ms of CPU per
+  chunk yet writes only 424.5 of 432 chunks: it is at the edge of its core, not far over it (deficit 1.7 % in
+  this Quick Race; 5-14 % in the 12-car career races).
+- **Consequences.**
+  1. A full-time split is a bad trade. As a valve (hand over only while the mixer's written lead is short) it
+     would cost in proportion to the deficit: about 4 % of the chunks in a Quick Race pack, 20-30 % in the worst
+     12-car windows (3-5 ms of game-thread time per frame there).
+  2. Doing less sound work helps both the sound and the frame rate, because the game thread's wait for the sound
+     lock shrinks with the service: `engine_audio_keep=N` (only the N nearest engines synthesized) is built and
+     unmeasured; the mode list can now switch it inside one run. Profile of the pack (snd5): render 0x8afde7 35 %
+     of the core (24.5 % its own), bank routines 26.7 % (the routine a7eb6b92a24d217b 13.7 %), the engine grain
+     source native 0x537310 10.2 %, 0x8a25b8 10.4 %.
+  3. The output thread (0.6 ms per frame, 1.7 % of core 2) could leave the mixer's core.
+- **Test script fix.** .claude/scripts/vita_test.sh no longer reports "did not start" when the log merely came
+  later than 15 s after the launch (it checks that the fetched log is newer than the launch and has frames).
+
+## Port check of 2026-12-24 (work/agents/ports3/report.md)
+
+Nothing published since 12-20 helps the race-start sound or the frame rate directly. Checked by hand: the items
+marked (checked).
+- NDRWhun/NFSCVITA unchanged since 12-05; its mixsplit.cpp is the design the split above follows (written here
+  from our own disassembly; its AGENTS.md asks that derived work be GPLv3. User, 2026-12-25: the file stays out of this MIT repository (src/nfsc/mixer_split.cpp is
+  git-ignored and built only where it exists; without it the settings mixer_split* do nothing).
+- MORE770/NFS-Carbon-Buffer-Fix (MIT, 12-13; refs/gh_MORE770_NFS-Carbon-Buffer-Fix): the text formatter 0x571180
+  passes (buffer, format, arguments) to 0x475790 and drops its size argument (checked: 0x571180-0x571197; a call
+  at 0x4b4428). Reward names overflow a 35-byte stack buffer, crew dialogs a 64-byte one, statistic labels 32-byte
+  fields, in German, Dutch, Hungarian, Polish and Spanish; two crashes reproduced on PC by its author. We ship
+  these languages and have no handling. A fix needs a regeneration (direct calls).
+- UG2 Vita `file_lazy_seek` (refs/ug2_latest/src/lib/file.cpp:712, checked): the seek only stores the position.
+- Zefiros94/NFSCVitaRus (checked): tags v0.9.1 and v0.9.1.1 (a PGO build of our v0.9.0 with Russian text), and
+  racing resolutions 736x416 / 800x448 added on 12-24 (widescreen.cpp:242). Our next version number is taken there.
+- Unverified by me: half-precision fragment shaders in Buyukcaglar/nfspu ("a fifth less GPU time"), the function
+  list of elforeign/nfs-carbon-mac (32,348 starts).
+- No news: UG2 0.9.10/0.9.11 (online, car packs), UG1VITA, Most Wanted ports, Mac v1.1.0, Android v0.1.17.
+
+## After the split: fewer engines do not help; the mixer loop sleeps while it is behind (2026-12-24, 18:00)
+
+- **`engine_audio_keep` inside one race (gt73, run mix6: modes off, off+k5, off+k3 every 10 s; valid, 0 errors).**
+  The game makes five engine objects, so k5 is a second control. In-place service 5.46 / 5.63 / 5.38 ms per chunk,
+  mixer CPU 8.59 / 9.05 / 9.47 ms, the game thread's wait for critical sections 3.8 / 2.9 / 3.0 ms per frame: no
+  difference beyond the spread of the two controls. All engine synthesis is 650 ms per 5 s (13 % of the core);
+  muting two of five could save 5 % at most. Dropped.
+- **The loop 0x008a7de6 (read from the disassembly).** Per pass: frames to mix 0x008a7c75 = the distance from the
+  mix position to (write cursor + lead [this+0x50] ms), rounded up to 256, from the buffer's cursor (not from the
+  clock: the clock path is the one with [this+0x94] set, which renders nothing); more than half a ring counts as
+  nothing to mix (the ring skip). Then one update + render per 256 frames, the lead controller 0x008a76e5 (raises
+  the lead after a late pass), and the pass ends with Sleep(next pass's time - now), where the next time advances
+  by 10 ms per pass, and with **Sleep(1) when that time is already past**. A mixer that is behind therefore still
+  sleeps a millisecond or more per pass. The paced clock (audio_paced_step) only feeds this schedule.
+- **The late sleep is not a lever (gt74: `audio_late_sleep_us`, mode suffix `+sN`, the mixer thread's sleeps by
+  requested time and its waits for critical sections in the "mixer: mode" line; the count of thread-dependent calls
+  is gone from kernel32).** Run mix7 (Quick Race, valid, 28.5 fps, 0 errors; modes off / off+s250 every 15 s): 428.3
+  against 424.2 chunks per 5 s, 1.06 against 1.49 rings lost. The accounting closes (CPU + sleeps + lock waits =
+  11.5 of 11.7 ms per chunk; lock waits under 0.1 ms per chunk, so the mixer does not wait for the game thread).
+  With the shorter sleep the passes more than double in the windows that lose sound (about 600 against 250 per 5 s
+  for under 400 chunks): most passes find nothing to mix, the Sleep(1) is the loop's poll while it has caught up
+  with its target or waits out a skipped ring (half a ring = 255 ms without mixing, which is the idle time of those
+  windows). Career soak mixs1 (gt74, mode per race start off / off+s100, 7 races, 19.1 min of driving, 0 errors;
+  the bot led, so no fps from it): at equal CPU per chunk the s100 windows make 3-10 chunks more per 5 s where
+  50-120 are missing (work/mix_windows.py LOG --bins). Closed; the setting stays at 0.
+- **Size of the overload (mixs1, work/mix_windows.py): at career race starts the mixer thread needs up to 14.8 ms of
+  CPU per 256-frame chunk against 11.61 ms** (14 of 222 racing windows over the budget, 8 over 13 ms; Quick Race mix7:
+  up to 12.04 ms). Those windows write 264-393 of the 431 chunks; the run lost 36.9 rings (1.9 per minute). Of each
+  extra millisecond per chunk 0.42 is the block service 0x0089f9fd and 0.58 the rest (render, bank routines).
+  The earlier reading "short of wall time, not CPU" (from run mix5's off mode) is withdrawn: the thread is short of
+  CPU, as run snd2 had said.
+- **The game's mixing rates (0x008a815d, read from the disassembly):** after GetCaps it keeps those of its list
+  0x00a04240 (22050, 24000, 32000, 44100, 48000 Hz and two empty entries) that lie between the device's lowest and
+  highest rate and open (0x008a7931). That is why `audio_max_rate=16000` mixed at 48000 in run snd3: no entry was
+  left. Now a rate under 22050 goes into the first empty entry (src/nfsc/main.cpp, [0x00a04254]).
+- **Run mix8 (gt75, `audio_max_rate=16000`, Quick Race, valid: two or more cars close 100 % of the time, 28.8 fps,
+  0 errors, battery 89 %): the first race today without a lost ring.** The game opened its buffer at 16000 Hz
+  (312.5 chunks per 5 s; every window wrote 309-319), CPU per chunk up to 13.72 ms against a budget of 16 ms, net
+  played - written -384 frames, "lost" 1152 frames = 0.1 ring (Quick Races at 22050 today without the split, work/audio_loss.py: 0.7 rings in mix6, 2.3 in mix1, 3.6 in mix7).
+  The work is not all per frame: per chunk the block service rose from 6.3 to 7.9 ms (it follows time: 543 -> 494 ms
+  per second) while the rest stayed at 5.7 ms (490 -> 362 ms per second); the worst window fell from 1037 to 857 ms
+  of CPU per second. For the heaviest career window (14.81 ms at 22050 = 1276 ms per second) that predicts about
+  1090 ms per second: still over, by 9 % instead of 28 %. Soak mixs2 at 16000 measures it. What 16 kHz sounds like
+  (8 kHz bandwidth against 11 kHz) is for the user's ear; the default stays 22050 until then.
+- Correction to the section above: in run mix5 "off" always followed "2/13", which starves the mixer, so the off
+  mode's 424.5 chunks and its loss carry that mode's backlog (and a skipped ring is idle time by the mixer's own
+  rule). The mechanisms of the placements stand; their fps order rests on 2-3 windows each.
+
+## 16 kHz in the career soak: no repeated sound; a freeze at the safe-house jump (2026-12-24, 19:15-20:20)
+
+- **Soak mixs2 (gt75, `audio_max_rate=16000`, 7 races, 19.4 min of driving, 28.4 fps 3D mean, 0 errors, battery 89 %
+  on the charger):** no window over the 16 ms budget (highest 14.21 ms of CPU per chunk, 20 of 227 racing windows
+  over 12.3 ms), every window wrote its 312-319 chunks, net played - written +384 frames: **no ring heard twice,
+  against 36.8 rings (about 19 s of repeated sound) in soak mixs1 at 22050 an hour before** (work/audio_loss.py,
+  work/mix_windows.py LOG --bins). The estimate above ("still over by 9 %") was too pessimistic. The user said
+  "I think sound is ok" while this soak was playing; whether that was a verdict on 16 kHz is asked. Default
+  unchanged (22050) until answered. The sound work stops here whatever the answer; only the default rate depends on it.
+- **Freeze (user: "It hang up"), same run, after its 1500 s of measurements:** in the free roam after race 7 the test
+  bot's `bot_safehouse_s=40` called JumpToSafeHouse; "Loading.fng" came up and no frame followed for 150 s until the
+  soak script closed the game (script exit 0, Vita restored, user's save put back). Three earlier jumps in this run
+  and six in mixs1 went through. From the log (work/vita_mixs2_hang.log):
+  - The game thread's exception frames are 006b7930 (main loop) -> 00761150 (sim step) -> 00671660 (the jump
+    event's handler: "LoadFrontEndSoundBanks()", then `[0xa97a7c]->vtable[0x11c]`) -> 00579180 (deletes the object at
+    [this + 0xb0]); its registers have esi = 0x00b70650 (the track streamer). **Likely** the streamer's wait
+    **007a7e30** (not pinned: esi = streamer also fits the loops at 007a7eec and 004590c5, and the 8 on the stack
+    may be the jump event's own argument, 006715d0(8, 0)): `while ([s + 0x1f0] || [s + 0x24] + [s + 0x28] < [s + 0x32c])
+    { 007a7230(s); 006b68d0(); Sleep(8); }`.
+  - It never ends although nothing is in flight: "the loader pump spins without a frame (64 passes, job queued: no,
+    issued reads 0)", the execution lock free, no thread waiting for it. Room is not the reason: 10 s earlier the
+    track part had 44.4 MB free (largest 36.7 MB), the car part 22.9 MB, "not loaded 0 sections".
+  - Not known: the streamer's fields, the state of our sliced loader (load_slice: a pass parked? a section left
+    hidden in state 0x103?), of the city pack loader, and whether the file changes of 94b299f / fffd5c5 or the
+    16 kHz setting play a part. The sound thread ran normally throughout.
+- **gt76:** the stall report now prints that state ("loader: streamer ...", "loader: callback queue ...", the
+  sections that are not loaded with their state and first words, "loader: sections by state", load_slice and city
+  pack state; src/nfsc/load_trace.cpp loaderStateReport, called from main.cpp's memory report).
+- **Next (the Vita is the user's from 20:05, work/.vita_hold):** loop test work/nfscvita_jump1.cfg (career save,
+  free roam with the AI driving, JumpToSafeHouse after 20 s, world map `circle` back to free roam; about one jump a
+  minute) on gt77 at the default rate; a freeze then gives the state. The loop has no races, no GPS warp and half
+  the roam time, so a clean run only says "not reproduced without races", not a rate; then the unchanged hitch4
+  soak at the default rate on gt77, which is also the control for the 16 kHz setting.
+- **gt77 (20:45):** the "pump spins" line on the game thread itself now names the wait loop: the host address the
+  service's caller returns to (with the address of `nfsc::sub_6b68d0_anchor` printed beside it: caller - anchor +
+  the anchor's address in work/gt77.elf, then the symbol table), the streamer's condition fields, the loader's
+  counters, guest esi / edi / ebx and the load_slice state, at the first yield and again after 1000, 10000 and every
+  50000 yields (whether anything moves). The 150 s of this freeze hold no "load_slice: 10 s" line: that line is
+  printed only when a pass parked, so either every pass ended without parking (nothing to load) or the service's
+  wrapper did not reach the fiber; the new line tells.
+- **How rare:** all kept logs counted (work/vita_*.log, lines "bot_safehouse:", a jump followed by "stall: no frame"
+  and no frames after it): 915 jump lines in 163 logs since 12-01, live copies counted twice, one freeze (this
+  one). A rough count and my criterion can miss a log that ends early, but the freeze is rare, so 25 jumps will
+  probably not reproduce it: every further soak runs on the build with the capture instead.
+- Streetlights "blinking sometimes" (user, 19:13): not located (see the handoff note); the user has not said yet what
+  exactly blinks or whether v0.9.0 does it. Version: the next release is v0.9.1 (user; the Russian fork's updater
+  asks its own repository, so the shared number is only a naming matter).
+
+## New career from the first race: mapped and driven (2026-12-25)
+
+User: before v0.9.1 is published, a test of a brand-new career. The route (docs/MENU-PATHS.md "Career: start a NEW
+career" and "Safe house: the career menu") was mapped with probes newc1-newc14 and runs newcar1-newcar10 on the test
+builds gt78-gt83 (gt83 = gt77's freeze capture + 16 kHz default + the bot settings below).
+
+- **Result so far:** the opening (name, canyon drive, class choice, crew lesson, scripted drive, crew screen, logo)
+  ran five times without an error; run newcar7 drove it and the first real race, runs newcar8-10 continued from the
+  autosave: newcar10 did 6 races and 5 safe-house jumps in 22 min, 0 errors, 0 missing functions, 29.2 fps mean in
+  3D, 0.5 ring of repeated sound in 19.3 min of driving (16 kHz), no freeze, battery 89 %. Every stop on the way was
+  the bot's path (a question answered No, a menu entry, the lesson's button), not the game.
+- **Bot additions (uncommitted):** `bot_crew_any` (presses the crew button in the crew lesson, switches an active
+  member off after 5 s), `bot_warp_event` (GPS warp also inside an event; the first scripted drive has the GPS off,
+  so it only logs there), catch-all rule `.fng=...` in the cfg. `bot_nitrous` / `bot_power_gear` break the lesson's
+  last step and are needed to win afterwards: stage 1 work/nfscvita_newcareer.cfg (to the autosave after race 1),
+  stage 2 work/nfscvita_newcareer_cont2.cfg.
+- **Watcher / scripts:** live_watch.py ends a run that stays in the menus (game flow 3) over 8 min and when
+  work/.end_run exists; career_soak.sh retries the put-back of the user's save until the hash matches (the upload
+  failed twice after 45-minute runs, curl 55, and left ATurbo missing until it was put back by hand).
+- **Controls of the day:** soak77 (gt77, 22050 Hz): 7 races, no freeze, 18.2 rings repeated; soak78 (gt78, 16000 Hz
+  default): 6 races, 28.2 fps 3D mean, 3.0 rings, no freeze. The freeze capture named the wait loop in three
+  harmless short waits (nfsc::sub_7a7e40 twice, sub_55cf50 once); the freeze itself has not come back in about 30
+  safe-house jumps today.
+- **Before publishing v0.9.1:** the same new-career test (both stages) on the release build; test profile "aaa"
+  (folder Aaaa on the Vita) to remove afterwards.
