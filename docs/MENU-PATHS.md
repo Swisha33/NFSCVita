@@ -165,7 +165,12 @@ Mapped 2026-12-25 with probes newc1-newc9 (work/nfscvita_newcN.cfg, shots in wor
 | `FeDialog`, `WorldMapMain`, `FeWorldMapQuickList` | as in the career loop | The game opens the world map itself with notices; `start` = Quick List, `cross` starts the first real race |
 | `FePostRaceResults`, scenes, `FeSmsMessage` | `cross` | After race 1: results, scenes, free roam with a message |
 
-### Safe house: the career menu (`FeMainMenu_Sub` with `FeGarageMain`)
+#Crew screen after a second member is hired (run relnew2, 2026-12-26): FeCrewManagement then opens on the new
+member, where `cross` is "View Bio Video" (opens FEAnyMovie and returns to the same screen): a rule that presses
+`cross` there loops. Leave with `circle` on that visit (rule list: first visit `cross` Set as Active + `circle`,
+later visits `circle` only).
+
+## Safe house: the career menu (`FeMainMenu_Sub` with `FeGarageMain`)
 
 The same package as the main menu's career list, with other entries, left to right: WORLD MAP, FREE ROAM,
 CUSTOMIZATION, CAR SELECT, CREW, ... `left` does not wrap (it stops on WORLD MAP). Loaded from the main menu it
@@ -273,6 +278,9 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
   left (`left cross` = Restart, then `FeDialog=cross` picks Cancel: a loop). Order to the right: EXIT, PHOTO (opens
   FePhotoMode, leave with `circle`), then OPTIONS: `FePauseMain=right right right cross` -> FePauseOptionsMain;
   `cross` there = Audio (FeOptionsScreen, `circle` = Done).
+  Video is the next entry: `FePauseOptionsMain=right cross` (FeOptionsScreen again; `circle` = Done resets the
+  device even without a change, about 1.2 s). Audio then Video in one run (work/nfscvita_vidopt1.cfg, 2026-12-26):
+  `FePauseOptionsMain=wait shot cross,FePauseOptionsMain=wait right wait shot cross,FePauseOptionsMain=circle,FeOptionsScreen=shot wait wait circle`.
 
 ### My Cars
 

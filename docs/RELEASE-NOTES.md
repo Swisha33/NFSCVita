@@ -1,5 +1,40 @@
 # Release notes
 
+## v0.9.1 — Clear Signal (pre-release)
+
+**Sound no longer repeats itself in busy races, the eighth racer has a car again, and two crashes are fixed.** Update
+from the launcher, or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and
+settings stay. Required plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Improved
+- **Sound is now mixed at 16 kHz instead of 22 kHz.** In busy races the Vita could not mix the sound in time, and
+  short pieces of it were then played twice. In our 19-minute career tests that added up to 9 to 19 seconds of repeated
+  sound at 22 kHz and to 2 seconds or less at 16 kHz. The sound is a little duller for it;
+  `audio_max_rate=22050` in `nfscvita.cfg` (or the Audio page of the settings menu) brings the old rate back.
+- **Fewer short stalls while driving and at race starts.** Opening and seeking in the game's files no longer holds
+  up the rest of the game, and the workers that prepare a frame are no longer pushed aside at a race start.
+- **Two graphics steps are cheaper** (the last brightness step of a frame and the colour table of the game's visual treatment).
+
+### Fixed
+- **A crash when leaving the Video options during a race** (new in v0.9.0). The game rebuilds its graphics at
+  that moment, and the race display drawn on the second processor core used a piece that had just been released.
+  It now waits for the rebuild.
+- **The eighth racer of a race stood in the results without a car.** The game silently left out a car that did not
+  fit into its car memory; eight cars fit now.
+- **A crash while loading a race ("guest memory exhausted") in long career sessions.** A large loading buffer was
+  taken and released at every load and at some point found no free range of its size; it is now taken once and kept.
+
+### Tested
+- A brand-new career from the first screen: name, the opening drive, car choice, the crew lesson, the first races and
+  safe-house visits ran without an error.
+
+### Known issues
+- Very rarely the game can stay on a loading screen when returning to the safe house (seen once in several hundred
+  returns). The log now records what the loader was waiting for; if it happens to you, please send
+  `ux0:data/NFSCVITA/nfscvita.log`.
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- `frame_rate=60` makes races no faster; it only helps where the game already runs above 30 fps (free roam).
+
 ## v0.9.0 — Side by Side (pre-release)
 
 **The race display is now drawn beside the 3D view, which made our test race a little faster.** Update from the

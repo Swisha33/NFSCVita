@@ -26,7 +26,7 @@
 
 </div>
 
-> **Version 0.9.0, pre-release: the race display is drawn beside the 3D view (a little faster in our test race), a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> **Version 0.9.1, pre-release: sound is mixed at 16 kHz and no longer repeats itself in busy races, the eighth racer has a car again, crashes at a race load and on leaving the in-race Video options are fixed, there are fewer short stalls while driving, the race display is drawn beside the 3D view, a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races among the AI cars run at about 26 fps on Low, about 24 in the slowest
 > stretches (measured 2026-12-22 in our test race, with the test car driving among the other cars; the higher figures
 > this README gave before, up to 28, came from tests that did not check that). High is slower and has not been measured
@@ -247,7 +247,7 @@ in its Options menu and are kept between starts.
 | `plugin_check` | `on` (default), `off` | Before the game starts, a message names any required plugin (CapUnlocker, PSVshell, DMR) missing from `*KERNEL` in the tai `config.txt` |
 | `language` | `auto` (default), `english`, `english_uk`, `french`, `german`, `italian`, `spanish`, `mexican`, `dutch`, `swedish`, `danish`, `finnish`, `polish`, `hungarian`, `czech` | Text language, see [Languages](#languages) |
 | `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |
-| `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
+| `audio_max_rate` | `16000` (default), `22050`, `24000`, `32000`, `44100`, `48000` | Mixing rate; higher sounds better and costs speed. Above `16000` short pieces of sound can repeat in busy races |
 | `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |
 | `text_entry` | `console` (default), `vita` | Text fields open the game's own on-screen keyboard from the console versions, or the Vita's keyboard |
 | `keyboard_subtitle` | `off` (default), `game` | `game` shows the console keyboard's own subtitle ("Choose your crew name") |
@@ -289,6 +289,8 @@ in its Options menu and are kept between starts.
 - Memory is tight. The track streaming pool has the PC's size (70 MB with DMR); the car pool is smaller (46 MB, PC
   65), which is enough for all eight racers of a race, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
+- Very rarely the game can stay on a loading screen when returning to the safe house (seen once in several hundred
+  returns). The log records what the loader waited for: please send `ux0:data/NFSCVITA/nfscvita.log` if it happens.
 - `frame_rate=60` turns the 30 fps lock off and makes the frame rate swing (about 29 to 38 fps in free roam, no gain in
   races); keep the default `30` for smooth play.
 - The career: players have gone past the first boss (Kenji). An automated test played it to the end credits, with

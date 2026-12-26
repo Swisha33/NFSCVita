@@ -606,6 +606,24 @@ __attribute__((noinline)) static void callAddressZero(WinApplication* applicatio
     pf::logError("dynamic_call: eax %08x ecx %08x edx %08x ebx %08x esi %08x edi %08x ebp %08x", unsigned(cpu.eax),
                  unsigned(cpu.ecx), unsigned(cpu.edx), unsigned(cpu.ebx), unsigned(cpu.esi), unsigned(cpu.edi),
                  unsigned(cpu.ebp));
+    // The stack first, and on disk: the words at edx below can be outside guest memory (a crash of 2026-12-26
+    // had edx = 0xf1000014 and the report ended here).
+    logGuestStack("caller", &cpu);
+    {
+        // The native call chain: words on the host stack that point into this program's code (odd: Thumb).
+        // Resolve them in the ELF like the address above. Recompiled calls push no guest return address.
+        const uintptr_t* sp = static_cast<const uintptr_t*>(__builtin_frame_address(0));
+        char line[400];
+        int length = snprintf(line, sizeof(line), "dynamic_call: host stack:");
+        for (unsigned i = 0, found = 0; i < 400 && found < 28 && length < int(sizeof(line)) - 12; ++i)
+            if ((sp[i] & 1) && sp[i] > self - 0x01c00000 && sp[i] < self + 0x01c00000)
+            {
+                length += snprintf(line + length, sizeof(line) - length, " %08x", unsigned(sp[i]));
+                ++found;
+            }
+        pf::logError("%s", line);
+    }
+    pf::logSync();
     if (cpu.edx >= 0x1000 && cpu.edx < 0xfff00000)
     {
         const x86::reg32* v = reinterpret_cast<const x86::reg32*>(g_guestBase + (cpu.edx & ~3u));

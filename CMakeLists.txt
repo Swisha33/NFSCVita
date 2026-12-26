@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.9.0")
-set(VITA_VERSION  "00.90")
+set(NFSU_VERSION  "0.9.1")
+set(VITA_VERSION  "00.91")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)

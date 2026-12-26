@@ -604,6 +604,7 @@ enum HudState : int
 const reg32 HudWrapperPointer = 0x00b42fd4;     // the wrapper 0x730cb0 starts for the HUD
 const reg32 HudThis = 0x00a97a7c;               // ecx of 0x730cb0's call of 0x5915d0
 const reg32 CurrentWrapperWord = 0x00ab0ba4;
+const reg32 DeviceResetWanted = 0x00ab0b25;     // byte: set by the options screens, cleared after the reset
 const reg32 ForgottenCache = 0xdeadbee0;        // no texture, wrapper or state value: the HUD's first set runs
 const reg32 WrittenSentinel = 0xdeadbee1;       // words the HUD only writes: any write differs
 // Words the HUD reads as 0x730cb0 and the 3D view leave them: the runner starts with the values the display thread
@@ -888,6 +889,15 @@ bool hudAheadRun(win32::WinApplication* app, x86::CPU& cpu)
 {
     if (s_hudDisabled || !s_hudSnapValid || rc::ld32(HudRenderFlag) == 0 || cpu.terminate)
         return false;
+    // The game asked for a device reset (leaving the Video options sets this byte; 0x7311b0, the first thing the
+    // display call runs, resets through 0x72b370 and clears it afterwards): the display thread releases and rebuilds
+    // every effect meanwhile, and a HUD drawn beside that called through the released effect of the current wrapper
+    // (0x7141d0: [[0xab0ba4] + 0x44] = 0; crash of 2026-12-26 on leaving the in-race Video page, runs vidopt1-3).
+    if (rc::ld8(DeviceResetWanted) != 0)
+    {
+        ++s_ha.sitOut;
+        return false;
+    }
     if (s_hudBackoff.load(std::memory_order_acquire))
     {
         ++s_ha.sitOut;

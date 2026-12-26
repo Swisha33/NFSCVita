@@ -2902,3 +2902,39 @@ builds gt78-gt83 (gt83 = gt77's freeze capture + 16 kHz default + the bot settin
   safe-house jumps today.
 - **Before publishing v0.9.1:** the same new-career test (both stages) on the release build; test profile "aaa"
   (folder Aaaa on the Vita) to remove afterwards.
+
+## Crash on leaving the in-race Video options (user, v0.9.0, 2026-12-26): fixed
+
+- Route: race, pause, OPTIONS, Audio (Done), Video (Done without a change) -> "dynamic_call: address 0 called".
+  Reproduced at the first try with the bot (runs vidopt1-3, builds gt84-gt86, same registers each time:
+  eax 01a233b8 ecx 0 edx f1000014 edi 01d3f420).
+- Cause: leaving the Video page sets the byte 0xab0b25 (setters 0x4a51cd, 0x5cb71e). 0x7311b0, the first call of
+  the display function 0x699230 (0x69925e), then resets the device through 0x72b370 (every effect released and
+  recreated, about 1.2 s) and clears the byte (0x73123b). With hud_ahead (v0.9.0) the game thread drew the menu
+  (0x5915d0 -> 0x5f9e40 -> 0x5f7000 -> 0x571d80 -> 0x599370 -> 0x71c770 -> 0x714640 -> 0x7141d0) beside that
+  reset: [[0xab0ba4] + 0x44], the wrapper's effect, was 0 and `call [esi + 0xd0]` read its target from guest
+  address 0xd0. The Audio page sets no reset, so it did not crash; run regopt4 (v0.8.6, before hud_ahead) passed
+  the same reset.
+- Fix (display_thread.cpp hudAheadRun): no runner while 0xab0b25 is set (counted as "sat out"). Run vidopt4
+  (gt87): reset done (all 30 effects recreated), 1 sat out, 0 errors, the bot went on through the pause menu.
+- The report for a call of address 0 (winapp.cpp callAddressZero) read guest memory at edx and died there
+  (edx = 0xf1000014), so the user's log ended after the register line. It now prints the guest stack and the host
+  stack (code addresses, to resolve with llvm-nm: host address - (logged callAddressZero - its ELF address)) and
+  syncs the log first. Recompiled calls push no guest return address: the guest stack list shows only handler
+  addresses of live frames, the host stack names the real chain.
+- A release has no ELF: work/crash_1226/self2seg.py unpacks game.bin from the VPK, findfn2.py finds
+  callAddressZero in it by shape (v0.9.0: 0x81b1e6c6).
+
+## v0.9.1 release build: new career from the first screen (2026-12-26)
+
+Build build-release-clangpgo (PGO, with the Video options fix), test profile deleted first, battery 89 % on the
+charger throughout, the user's three saves equal to their copies afterwards.
+- relnew1 (work/nfscvita_newcareer.cfg, 23 min): name entry, opening drive, car choice, crew lesson, crew screen,
+  world map, 5 race loads (4 different). 0 errors, 0 missing functions, fps 3D mean 29.0 (min 22.2). Ended by the
+  watcher: the bot lost the same race twice (no nitrous in this cfg).
+- relnew2 (work/nfscvita_newcareer_cont2.cfg, from the autosave, 12 min): 2 races, the safe house, SAL hired.
+  0 errors, 0 missing functions, fps 3D mean 28.0 (min 19.1). Ended by hand: with SAL hired the crew screen opens
+  on SAL, where `cross` is "View Bio Video" (FEAnyMovie), and the rule pressed it again and again. Route note in
+  docs/MENU-PATHS.md.
+- These fps figures are career races with the boosted test car, not the test race among other cars: the README's
+  26 fps stays as measured on 12-22.
