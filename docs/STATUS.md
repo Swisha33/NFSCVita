@@ -2948,3 +2948,12 @@ vidopt5. Now an unchanged value writes nothing and changed values are written on
 (a key left open: after one second, at the next value). Run vidopt6 (work/gt89.self): Audio page left without a
 change = no write; one Video option changed = one write ("registry: changed values written at the close of the
 key"); 0 errors, 0 missing functions.
+
+## Race figure on the published v0.9.1 build (2026-12-26)
+
+Runs relrace1 / relrace2 (the v0.9.1 game.bin from the VPK, default settings, Quick Race, bot at power 1, no
+diagnostics but race_pack_log): both valid by work/valid_race.py, 28.9 / 29.0 fps mean, median 29.6, slowest 10 s
+window 24.6 / 25.0; two or more cars within 100 m 59 % / 62 % of the time; 0 errors; battery 89 % on the charger.
+Same level as mix8 of 12-24 (16 kHz, 28.8 fps, cars close 100 % of the time); the 22 kHz runs were 26.5 (mix5).
+README figure changed from about 26 / 24 to about 29 / 25. No live picture in these two runs (the cfg had no
+periodic screenshot, look.sh only fetches the newest one): keep screenshot_every in race cfgs.
