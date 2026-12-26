@@ -44,6 +44,7 @@ LSTATUS RegCloseKey(WinApplication* app, x86::CPU& cpu,
                     HKEY hKey)
 {
     RC_USE(cpu);
+    registry::flush();
     if (registry::root(hKey))
         return ERROR_SUCCESS;
     return dynamic_cast<RegistryKey*>(app->getResource(hKey)) && app->freeResource(hKey) ? ERROR_SUCCESS
@@ -70,6 +71,7 @@ LSTATUS RegFlushKey(WinApplication* app, x86::CPU& cpu,
     RC_USE(app);
     RC_USE(cpu);
     RC_USE(hKey);
+    registry::flush();
     return ERROR_SUCCESS;
 }
 

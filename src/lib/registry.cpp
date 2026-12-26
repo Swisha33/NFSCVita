@@ -5,6 +5,7 @@
 #include <platform/sync.h>
 #include <cstdio>
 #include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
 #include <cstring>
 #include <memory>
 #include <strings.h>
@@ -114,6 +115,8 @@ void writeKey(std::string& out, const Key* key)
 // the pause menu, vita_challenge_medium_1219.log), so settings changed in a race were lost. A failed write logs the
 // SCE error code once per run of failures; the next save writes the whole tree again.
 unsigned s_failedSaves = 0;
+bool s_dirty = false;           // values changed since the last save (setValue)
+SceUInt64 s_dirtySince = 0;
 
 void save()
 {
@@ -320,8 +323,40 @@ Key* find(Key* parent, const char* path, bool create)
 void setValue(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size)
 {
     pf::LwLockGuard guard(s_mutex);
+    // The game writes all its options one value at a time when an options page is left (0x711bef: RegCreateKeyA,
+    // about twenty RegSetValueExA, RegCloseKey at 0x711e0f). Writing the file after each value took about 2 s on
+    // the memory card (user, 2026-12-26: "loading suspiciously long" on leaving the in-race Audio page), so an
+    // unchanged value writes nothing and changed ones are written once, when the key is closed (flush()). A key
+    // left open is covered by the one-second limit below.
+    if (const Value* had = findValue(key, name))
+    {
+        if (had->type == type && had->data.size() == size && (size == 0 || memcmp(had->data.data(), data, size) == 0))
+            return;
+    }
     store(key, name, type, data, size);
+    const SceUInt64 now = sceKernelGetProcessTimeWide();
+    if (!s_dirty)
+    {
+        s_dirty = true;
+        s_dirtySince = now;
+    }
+    else if (now - s_dirtySince > 1000000)
+    {
+        save();
+        s_dirty = false;
+    }
+}
+
+void flush()
+{
+    pf::LwLockGuard guard(s_mutex);
+    if (!s_dirty)
+        return;
     save();
+    s_dirty = false;
+    static unsigned s_flushes = 0;
+    if (++s_flushes <= 8)
+        pf::logInfo("registry: changed values written at the close of the key (%u)", s_flushes);
 }
 
 void setDefault(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size)

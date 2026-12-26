@@ -36,8 +36,10 @@ void load(const char* path);
 Key* root(x86::reg32 handle);
 // Key below parent by a path of names separated by backslashes; created when create is set. nullptr if missing.
 Key* find(Key* parent, const char* path, bool create);
-// Stores a value and saves the file.
+// Stores a value; a changed one is saved by the next flush() (or by a later setValue after one second).
 void setValue(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size);
+// Writes the file if setValue changed anything since the last save (RegCloseKey, RegFlushKey).
+void flush();
 // Stores a value unless the key has one of that name (defaults); saves the file when it adds one.
 void setDefault(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size);
 // Removes a value if the key has it and saves the file.

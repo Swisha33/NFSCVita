@@ -2938,3 +2938,13 @@ charger throughout, the user's three saves equal to their copies afterwards.
   docs/MENU-PATHS.md.
 - These fps figures are career races with the boosted test car, not the test race among other cars: the README's
   26 fps stays as measured on 12-22.
+
+## Slow exit from the in-race Audio page (user, v0.9.0, 2026-12-26): settings file written once
+
+Leaving an options page makes the game write all its options one value at a time (0x711bef: RegCreateKeyA, about
+twenty RegSetValueExA, RegCloseKey at 0x711e0f). Each value rewrote registry.txt (temp file, remove, rename): 20
+writes, about 2 s on the memory card in the user's log (a 10 s frame report stretched to 12.0 s), 0.7 s in run
+vidopt5. Now an unchanged value writes nothing and changed values are written once at RegCloseKey / RegFlushKey
+(a key left open: after one second, at the next value). Run vidopt6 (work/gt89.self): Audio page left without a
+change = no write; one Video option changed = one write ("registry: changed values written at the close of the
+key"); 0 errors, 0 missing functions.
