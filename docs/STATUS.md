@@ -3053,3 +3053,73 @@ attract movie's two lines, battery 88 % on the charger in every run.
   "held at xN"). Runs hb1-hb3 (gt104, bot_pack=on, bot_pack_hold=0.6): all valid, two or more cars within 100 m
   97-100 % of the time; in hb2 and hb3 the bot led by 59-98 m after the start, ran at x0.60-0.75 and was back in
   the pack within 30 s. 28.7 29.2 28.6 fps, slowest window 26.7 27.6 25.5. Test races use these two lines from now on.
+
+## Hidden scenery was shaded: solid draws write alpha 0 (2026-12-27)
+Builds gt105-gt109, Quick Race, battery 89 % on the charger in every run, 0 errors apart from the attract movie's lines.
+- Tool: `debug_skip_cycle` with `debug_skip_frames=1` leaves out another group every frame and `gpu_time=on` logs
+  "gpu_group:" lines per round, so one race gives paired GPU times per group (vertex/fragment). Groups: an effect's
+  name, also with +add, +blend or +solid; or a DrawVariant that draws another way: mask_game, sky_blend, sky_old,
+  hl_plain. The picture flickers in such a run. The frame dump's draw line has the primitives and the colour mask.
+- What the fragment time went to (sg1, sg2, sh1, sh2; of 26-29 ms in the launch / 21-22 ms later): IDI_SKY_FX
+  11.4-12.2 / 6.3, IDI_WORLD_FX's additive glows 7.5-9.8 / 2.2-2.3, all of IDI_WORLD_FX 10.4-11.9 / 5.1-5.5.
+- **Cause**: all of the game's solid world, car and sky draws have D3DRS_COLORWRITEENABLE 7 (alpha left alone: the
+  scene's alpha is the bloom mask, DownScaleForBloom's rgb^3 * a; only the additive glows, flares and a few prelit
+  draws write it, mask 0xf). A masked write needs the old pixel, so the GPU handled them as translucent and shaded
+  everything hidden behind them. Now `solid_alpha_zero` (default on): solid depth-writing draws write alpha 0, the
+  clear's value (render::ColorMaskZeroAlpha, blend factors ZERO/ZERO for alpha). Only a glow's alpha under a car drawn
+  over it later is lost.
+  mask_zero against the game's mask, fragment ms per frame: countdown 9.6 / 9.6, launch 8.4 / 9.0, rest of the race
+  5.9 / 5.8 (mz1, mz2); alpha 1 instead saved the same but would have made the whole scene bloom by the shader's text
+  (not visible in the standing pictures of sk3, Low).
+- `sky_lean` (default on, csky2_v / csky2_f): the sky's terms in fewer instructions (largest difference 0.002 of a
+  colour step in a float64 check, half precision not included): 3.1 / 3.5 ms in the launch, 2.1 / 2.0 later (sk1, sk2).
+- `sky_solid` (default on): the sky's second layer, blended by an alpha that is always 1, drawn solid. No gain by itself
+  (sk1, sk2: 0.0 +- 0.2, measured while the masked writes still made it translucent); not measured with the fix.
+- A headlight program with interpolated instead of dependent texture reads (cworldhl2) was SLOWER by 0.7-1.4 ms (sh1,
+  sh2) and is gone. World draws without the headlight term (hl_plain) are the upper bound of leaving it out for
+  distant draws: 2.8-3.3 ms, measured before the alpha fix.
+- Pictures: standing car on High (sk4), new against the game's masks: as far apart as two pictures of the same kind.
+- Races without any switching, all valid, fps of 11 windows:
+  Low: new 28.9 28.9 (ha1, ha2), old 28.5 28.6 (hz1, hz2); lowest launch window 25.5 25.6 against 24.2 23.4; late
+  presents 352 354 against 453 464.
+  High: new 25.0 26.3 (hi1, hi2), old 26.3 25.8 (ho1, ho2): NO gain in the mean; the three launch windows 24.7 24.7
+  against 23.5 21.9. GPU busy 31.0 31.5 ms against 35.4 37.4, fragment 24.2 25.4 against 32.3 34.1: the GPU is no longer
+  the limit after the launch on High; windows of 21-25 fps with 28-31 ms of GPU remain, so the limit is on the CPU side.
+
+## User test of gt109: a crash, the start girl, blinking lights (2026-12-27)
+
+- **Crash "guest memory exhausted (requested 4194304 bytes)"** (work/user_gt109/nfscvita.log, 23 min of career play,
+  third race load): the second of two 4 MB lock buffers (a 1024x1024 car skin composed from another) found 29,620 KB free
+  in 76 ranges, the largest 3,164 KB, after every reclaim step; 7 MB of main memory and 18 MB of contiguous memory lay
+  unused outside the arena. Not from the drawing change: the arena was down to 840 KB in the first minutes.
+  Fix (memmap.cpp placeOutside): a texture lock buffer that fits nowhere gets a memory block of the Vita's own; its guest
+  address is its distance from g_guestBase (mod 2^32). d3d9_resources.cpp keep() frees it once its upload is done.
+  `debug_texlock_outside=on` sends every lock buffer of 3 MB or more there (runs bg1-bg3: 32+ blocks, no errors, car
+  paint right in the pictures).
+- **The start girl "messed up for 1-2 frames"** (user; only in the intro of a freshly loaded race, a restart has none).
+  A skinned record's pose (+0x3c) is the character's live matrix array; 00714cc0 picks 16 matrices from it when the
+  record is drawn, on the queue thread, while the game thread's simulation already writes the next frame's pose.
+  `debug_bone_check=on` (d3dx9_fx.cpp) counts matrices that leave their pose for 1-3 frames and come back, and frames
+  whose meshes disagree about a shared bone. Fix (flush_offload.cpp copyPoses, setting `flush_pose_copies`): each job
+  draws with copies of the poses made when it is queued, like the view blocks. Same test (cfg
+  nfscvita_bg2, 600 s, fresh quick races): without the copies (gt112, bg2) 120 glitches in 5,200 skinned frames, meshes up
+  to 1.8 apart; with them (gt113, bg3) 1 in 5,119, no torn frame, one pose of 51 matrices per job. The 1 (frame 4328) is
+  the detector's: a pause over 6 ms after mesh 0 split one frame in two (mesh 1 counted as mesh 0, the rest shifted by one).
+  Torn-frame counts of the two runs do not compare: gt113 ignores differences under 1e-4.
+- **Some lights are meant to blink** (the irregular beat was the port's fault, next items). 0073a1f0 flips four switches with timers of 0.5, 0.4, 0.45 and 0.33 s
+  (0xb42f08..0xb42f14); the scene's flare pass 007507d0 leaves out flares of types 0x11, 0x12, 0x13 and 0x1d while their
+  switch is off (0x1d = the lamps on the bend signs, per the Mac port; 0x11 and 0x1d pick one of the four by position,
+  so neighbours blink out of step). That the traffic lights are one of the other types is inferred, not checked.
+- **Streetlights going off and on at the launch.** The glow batch 0xb4cf28 holds 128 quads (2 per glow) in the original
+  and drops the rest; near the start up to 268 are wanted. Run fl128: up to 76 views full in 10 s. main.cpp
+  flareBatchLength raises it to 512 (setting `flare_quads`), only the used part is uploaded: never full (fl512, fl3).
+  Whether 512 costs speed is not settled (no paired runs with comparable traffic).
+- **Yellow lamps "sometimes they blink, sometimes they stop"** (user, gt115). The display call's clock step [0xa996f8]
+  was cleared by the frame end 006a2610 while the overlapped call still ran. Everything the display call animates by itself
+  uses it (lamp switches, particles, rain, scrolling textures). Fix: display_thread.cpp worldStepEnd / worldStepDone,
+  setting `display_step`. `flare_log=on` logs the step's sum and the switches ("blink:"). Same race, Medium:
+  without (gt116, bl1) 4.5-6.0 s of clock per 10 s, a switch stood for up to 5.4 s; with (gt120, bl4) 9.9-10.1 s per
+  10 s, all four switches within 0.28-0.58 s. No errors; 26.7 fps without, 27.4 with (no cost seen; single runs).
+  No lamp dropped out of the light list in any run (0 gaps). gt117 (bl2) did nothing: s_started ends at 0x699230,
+  before the frame end.
+- **Low and Medium** (gt113, valid races): Low 28.9 and 29.3 fps, Medium 28.1 and 27.4.

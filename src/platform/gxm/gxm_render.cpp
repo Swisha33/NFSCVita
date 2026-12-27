@@ -44,7 +44,7 @@ int stateReport(char* text, int size);
     X(cworldhl_v) X(cworldhl_f) X(cworldhl_f_atest) \
     X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest) X(cpip_f) X(cpip_f_atest) \
     X(cfe_v) X(cfe_f) X(cfe_f_atest) X(cworldrf_v) X(cworldrf_f) X(cworldrf_f_atest) \
-    X(cvtlut_f) X(cvtlut_f_atest)
+    X(cvtlut_f) X(cvtlut_f_atest) X(csky2_v) X(csky2_f) X(csky2_f_atest)
 
 extern "C" {
 #define NFSU_DECLARE_SHADER(name) extern const unsigned char shader_##name[];
@@ -1597,6 +1597,8 @@ const FrameRenderer::FragmentEntry* FrameRenderer::createFragment(uint64_t key)
     info.colorDst = colorDst;
     info.alphaSrc = alphaFactor(colorSrc);
     info.alphaDst = alphaFactor(colorDst);
+    if (!blend && mask == render::ColorMaskZeroAlpha)
+        info.alphaSrc = info.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
     const bool plain = !blend && mask == 0xf;
     const SceGxmProgram* vertex = m_vertexPrograms[vertexProgram < render::VpCount ? vertexProgram : 0].program;
     SceGxmFragmentProgram* result = nullptr;
@@ -2151,7 +2153,7 @@ uint32_t flushTransitions(const render::Frame& frame, const uint32_t* order, uin
 bool lateSky(const render::DrawCall& d, const render::TextureStorage* target)
 {
     const render::DrawState& s = d.state;
-    if (!d.count || s.fragmentProgram != render::FpCSky || !s.depthEnable || (s.colorMask & 7) != 7
+    if (!d.count || (s.fragmentProgram != render::FpCSky && s.fragmentProgram != render::FpCSky2) || !s.depthEnable || (s.colorMask & 7) != 7
         || (s.depthFunc != 2 && s.depthFunc != 4))
         return false;
     for (const render::TextureStorage* t : s.textures)

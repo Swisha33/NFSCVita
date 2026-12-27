@@ -500,6 +500,13 @@ const reg32 Forgotten = 0xdeadbee0;
 // a fifth of the jobs saw their view's block rewritten before they started; cars drawn with the reflection camera
 // inside the car, wheels and a ghost body off the car), so each job draws with a copy made when it was queued.
 const reg32 ViewBlocks = 0x00b47a90, ViewBlockSize = 0x1e0, ViewBlockCount = (0x00b4af10 - 0x00b47a90) / 0x1e0;
+// A skinned record's pose (+0x3c: matrices of 64 bytes, read by 00714cc0 when the record is drawn, 16 of them picked by
+// the index bytes at +0x1e of its mesh entry, +0x1c) is the character's own, and the animation writes the next frame's
+// into it while the job draws: single body parts of the start girl left her for one frame, 16 to 24 times per race
+// intro (user; run bg2, debug_bone_check). Each job draws with the poses as they were when it was queued: every pose
+// once, up to PoseMatrices matrices in all.
+const reg32 RecordMesh = 0x1c, RecordEffectDraw = 0x20, RecordPose = 0x3c, MeshBoneIndices = 0x1e, MeshBoneCount = 16;
+const uint32_t PoseMatrices = 512, PoseCount = 16;
 // Caches both the job and the game thread use: forgotten on the game thread's side when a job is queued.
 const reg32 ForgetOnSubmit[] = { 0x00ab0b88, 0x00ab0b8c, 0x00a651a4, 0x00b1f2e4, 0x00b1f2e8 };
 const uint32_t TableGroup = 3;
@@ -556,6 +563,7 @@ struct Context
     reg32 groupLo[reloc::GroupCount] = {};
     reg32 list = 0;                             // list copy, RecordCapacity entries of 8 bytes
     reg32 views = 0;                            // copy of the view blocks (ViewBlocks, ViewBlockCount)
+    reg32 poses = 0;                            // copies of the skinned records' poses (PoseMatrices)
     reg32 pool = 0;                             // private pool header
     reg32 realPool = 0;                         // the pool its frees belong to
     reg32 fpscr = 0, fpuControl = 0;
@@ -578,6 +586,7 @@ struct Async
 Async* s_async = nullptr;
 Context* s_jobContext = nullptr;    // the context whose job runs (queue thread)
 bool s_viewCopies = true;           // setting flush_view_copies (default on)
+bool s_poseCopies = true;           // setting flush_pose_copies (default on)
 
 // The pool node chain of a context's job, linked into its pool; game thread, job done.
 void linkFrees(Context& c)
@@ -678,6 +687,7 @@ void startAsync(win32::WinApplication& app)
     s_check = pf::Config::getBool("flush_check", false);
     s_fenceAtPresent = std::string(pf::Config::getString("flush_fence", "render")) == "present";
     s_viewCopies = pf::Config::getBool("flush_view_copies", true);
+    s_poseCopies = pf::Config::getBool("flush_pose_copies", true);
     // Group spans and the context layout.
     reg32 lo[reloc::GroupCount], hi[reloc::GroupCount];
     for (uint32_t g = 0; g < reloc::GroupCount; ++g)
@@ -699,7 +709,8 @@ void startAsync(win32::WinApplication& app)
     }
     const uint32_t listAt = bytes, poolAt = listAt + RecordCapacity * 8;
     const uint32_t viewsAt = (poolAt + PoolHeaderBytes + 15) & ~15u;
-    bytes = viewsAt + ViewBlockCount * ViewBlockSize;
+    const uint32_t posesAt = (viewsAt + ViewBlockCount * ViewBlockSize + 15) & ~15u;
+    bytes = posesAt + PoseMatrices * 64;
     for (uint32_t i = 0; i < a->count; ++i)
     {
         Context& c = a->contexts[i];
@@ -714,6 +725,7 @@ void startAsync(win32::WinApplication& app)
         c.list = base + listAt;
         c.pool = base + poolAt;
         c.views = base + viewsAt;
+        c.poses = base + posesAt;
     }
     // The job CPU: a thread block and stack of its own.
     win32::MemMap* block = new win32::MemMap(win32::teb::Size, win32::MemMap::Low);
@@ -736,6 +748,68 @@ void startAsync(win32::WinApplication& app)
     pf::logInfo("flush_offload: asynchronous flush jobs on the Direct3D queue, %u contexts of %u KB, %u relocated "
                 "ranges in %u groups", unsigned(a->count), unsigned(bytes / 1024), unsigned(reloc::RangeCount),
                 unsigned(reloc::GroupCount));
+}
+
+// Copies the poses of the n records in table (a job's copy) and points the records at them. A pose that no longer fits
+// keeps its live matrices.
+void copyPoses(win32::WinApplication* app, const Context& c, reg32 table, uint32_t n)
+{
+    struct Pose { reg32 from, to; uint32_t count; };
+    Pose poses[PoseCount];
+    uint32_t used = 0, matrices = 0, left = 0;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const reg32 record = table + i * RecordSize;
+            const reg32 from = rc::ld32(record + RecordPose);
+            if (!from || rc::ld32(record + RecordEffectDraw))
+                continue;
+            uint32_t k = 0;
+            while (k < used && poses[k].from != from)
+                ++k;
+            if (pass == 1)
+            {
+                if (k < used && poses[k].to)
+                    rc::st32(record + RecordPose, poses[k].to);
+                continue;
+            }
+            if (k == used)
+            {
+                if (used == PoseCount)
+                {
+                    ++left;
+                    continue;
+                }
+                poses[used++] = Pose{ from, 0, 0 };
+            }
+            const x86::reg8* const indices = &app->getMemory<x86::reg8>(rc::ld32(record + RecordMesh) + MeshBoneIndices);
+            for (uint32_t b = 0; b < MeshBoneCount; ++b)
+                poses[k].count = std::max(poses[k].count, uint32_t(indices[b]) + 1);
+        }
+        if (!used)
+            return;
+        for (uint32_t k = 0; k < used && pass == 0; ++k)
+        {
+            if (matrices + poses[k].count > PoseMatrices
+                || !win32::MemMap::isGuestRange(poses[k].from, poses[k].count * 64))
+            {
+                ++left;
+                continue;
+            }
+            poses[k].to = c.poses + matrices * 64;
+            memcpy(&app->getMemory<x86::reg8>(poses[k].to), &app->getMemory<x86::reg8>(poses[k].from), poses[k].count * 64);
+            matrices += poses[k].count;
+        }
+    }
+    static uint32_t s_most = 0, s_leftLogged = 0;
+    if (matrices > s_most + 32 || (left && !s_leftLogged))
+    {
+        s_most = std::max(s_most, matrices);
+        s_leftLogged |= left;
+        pf::logInfo("flush_offload: %u poses copied for a job, %u matrices of %u; %u left live", unsigned(used),
+                    unsigned(matrices), unsigned(PoseMatrices), unsigned(left));
+    }
 }
 
 // Game thread: queues the flush the guest called (cpu: its call, return address at esp).
@@ -771,6 +845,8 @@ void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
     if (n > RecordCapacity)
         n = RecordCapacity;
     memcpy(&app->getMemory<x86::reg8>(c.groupAt[TableGroup]), &app->getMemory<x86::reg8>(RecordTable), n * RecordSize);
+    if (s_poseCopies)
+        copyPoses(app, c, c.groupAt[TableGroup], n);
     if (s_check)
     {
         c.hashes.resize(size_t(n) * CheckFieldCount);

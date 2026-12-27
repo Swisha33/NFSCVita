@@ -61,6 +61,7 @@ namespace nfsc
 
 void sub_699230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_725b40_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_6a2610_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_5915d0_guest(win32::WinApplication* app, x86::CPU& cpu);
 
 namespace frameparts
@@ -286,6 +287,7 @@ int s_start = 0;                            // 0: after 0x5bb510, 1: after 0x521
 reg32 s_gameBlock = 0;
 std::atomic<bool> s_running{false};
 bool s_started = false;                     // game thread: this frame's display call was started early
+uint32_t s_stepEarly = 0, s_stepLate = 0;   // display calls started with this frame's step there / not yet there
 bool s_releaseDeferred = false;             // game thread: MainLoop's 0x725b40 call waits for the barrier
 uint32_t s_startUs = 0;
 
@@ -533,6 +535,9 @@ void overlapLine(win32::WinApplication* s_app, uint32_t now)
     pf::logInfo("display_overlap: audit %s, 007a0590 %u calls %.1f ms, 007e55e0 %u calls %.1f ms waited",
                 s_auditOn ? "on" : "off", unsigned(s_auditN[0].exchange(0)), double(s_auditUs[0].exchange(0)) / 1000.0,
                 unsigned(s_auditN[1].exchange(0)), double(s_auditUs[1].exchange(0)) / 1000.0);
+    pf::logInfo("display_overlap: time step there when the call started %u times, not yet %u times",
+                unsigned(s_stepEarly), unsigned(s_stepLate));
+    s_stepEarly = s_stepLate = 0;
     if (s_ov.d3dCalls[0])
     {
         c = snprintf(text, sizeof(text), "display_overlap: Direct3D calls that ended the window:");
@@ -1296,6 +1301,52 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
     }
 }
 
+// The frame's time step [0xa996f8], which the display call reads for everything it animates by itself (the switches of
+// blinking lights 0073a1f0, particles, rain, scrolling textures). The world update sets it (006a25f0, only while
+// [0xa62f0c] is 1, which it clears); MainLoop's frame end 006a2610, after the display call, adds it to the game clock,
+// clears it and sets [0xa62f0c]. With the overlap the display call still runs at the frame end and often read 0: its
+// clocks got about half the time and stood for up to 5.7 s (runs bl1, bl2; user: the lamps on the bend signs blink,
+// then stop). So the frame end leaves the step in place while the call runs, and it is cleared after the barrier: the
+// game thread's own readers (FEManager::Update) see what they saw before. A frame without a world update (about 1 in
+// 25) starts with 0, as in the original. Setting display_step (default on).
+const reg32 WorldStep = 0x00a996f8, WorldStepUsed = 0x00a62f0c;
+bool s_stepCall = false;    // game thread: this frame's call started early (s_started ends at 0x699230, before 006a2610)
+bool s_stepKept = false;    // game thread: [0xa996f8] is to be cleared after the barrier
+
+bool keepWorldStep()
+{
+    static pf::LazyBool s_on;
+    return s_on.get("display_step", true);
+}
+
+void worldStepStart()
+{
+    s_stepCall = true;
+    ++(rc::ld32(WorldStepUsed) == 0 ? s_stepEarly : s_stepLate);
+}
+
+// Game thread: MainLoop's call of 006a2610.
+void worldStepEnd(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!s_overlap || !s_stepCall || !keepWorldStep())
+    {
+        sub_6a2610_guest(app, cpu);
+        return;
+    }
+    const reg32 step = rc::ld32(WorldStep);
+    sub_6a2610_guest(app, cpu);
+    rc::st32(WorldStep, step);
+    s_stepKept = true;
+}
+
+// Game thread, after the barrier: the display call is done.
+void worldStepDone()
+{
+    if (s_stepKept)
+        rc::st32(WorldStep, 0);
+    s_stepKept = s_stepCall = false;
+}
+
 // Game thread, after a call MainLoop made (frame_parts.cpp natives; depth 0): starts the frame's display call.
 // The test bot's guest calls (main.cpp botFrame) run outside every MainLoop part, at depth 0. One of them, JumpToSafeHouse
 // 0x64b800, runs the game's loading pump 0x6b7890, which calls FEManager::Update and then the frame render 0x7311b0
@@ -1345,6 +1396,7 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
     d.cpu.esp = d.stackTop() - 16;
     rc::st32(d.cpu.esp, 0x006b7bae);    // MainLoop's return address from its display call
     d.fpscr = readFpscr();
+    worldStepStart();
     hudAheadFrameStart();
     s_gameBlock = cpu.efs;
     // The game thread's calls to runtime code go through lockedCall's gate while the call runs.
@@ -1372,6 +1424,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
         return true;
     case 0x726310:
         barrier(app, cpu, 0x726310);
+        worldStepDone();
         s_started = false;
         overlapLine(app, pf::ticksUsLow());
         botAfterDisplay(app, cpu);
@@ -1381,6 +1434,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
         if (s_started)
         {
             barrier(app, cpu, 0x5bb510);
+            worldStepDone();
             s_started = false;
         }
         return false;

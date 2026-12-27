@@ -648,11 +648,20 @@ void carbonBlockStore(Device* device, uint16_t id, CarbonSlot slot, const float*
 
 // Carbon world draw with the projected headlight (cworldhl programs): the pass projects it (its colour scale, stored
 // by d3dx9_fx.cpp, is above 0) and the setting headlights is on.
-static bool carbonHeadlight(const float* own)
+static bool carbonHeadlight(const EffectDraw& effect, const float* own)
 {
+    if (__builtin_expect(effect.pad[1] & VariantNoHeadlight, 0))
+        return false;
     static pf::LazyBool enabled_setting;
     const bool enabled = enabled_setting.get("headlights", true);
     return enabled && own[s_offsets[PHeadlightWVP]] > 0.0f;
+}
+
+// The sky with csky2_v / csky2_f (setting sky_lean, default on).
+static bool skyLean(const EffectDraw& effect)
+{
+    static pf::LazyBool lean_setting;
+    return !(effect.pad[1] & VariantOldSky) && lean_setting.get("sky_lean", true);
 }
 
 void effectBinding(const EffectDraw& effect, const float* own, const float* shared, bool projected,
@@ -673,7 +682,7 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     }
     if (effect.kind == EffectKindCarbonWorld)
     {
-        const bool headlight = carbonHeadlight(own);
+        const bool headlight = carbonHeadlight(effect, own);
         b.vertexProgram = headlight ? render::VpCWorldHeadlight : render::VpCWorld;
         b.fragmentProgram = headlight ? render::FpCWorldHeadlight : render::FpCWorld;
         b.samplerCount = headlight ? 3 : 1;
@@ -685,8 +694,9 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
     }
     if (effect.kind == EffectKindCarbonSky)
     {
-        b.vertexProgram = render::VpCSky;
-        b.fragmentProgram = render::FpCSky;
+        const bool lean = skyLean(effect);
+        b.vertexProgram = lean ? render::VpCSky2 : render::VpCSky;
+        b.fragmentProgram = lean ? render::FpCSky2 : render::FpCSky;
         b.samplerCount = 2;
         b.samplers[0] = samplerOf(render::AddressWrap, true);
         b.samplers[1] = samplerOf(render::AddressClamp, true);
@@ -837,6 +847,15 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
     }
     if (effect.kind == EffectKindCarbonSky)
     {
+        if (skyLean(effect))
+        {
+            render::CSky2VertexConstants& c = *reinterpret_cast<render::CSky2VertexConstants*>(out);
+            memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
+            memcpy(c.fogFalloff, own + s_offsets[PTextureOffset], sizeof(c.fogFalloff));
+            memcpy(c.eyePos, own + s_offsets[PLocalEyePos], sizeof(c.eyePos));
+            memcpy(c.time, own + s_offsets[PSpecularMin], sizeof(c.time));
+            return;
+        }
         render::CSkyVertexConstants& c = *reinterpret_cast<render::CSkyVertexConstants*>(out);
         memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
         memcpy(c.fogFalloff, own + s_offsets[PTextureOffset], sizeof(c.fogFalloff));
@@ -898,7 +917,7 @@ void effectVertexConstants(const EffectDraw& effect, const float* own, const flo
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
-    if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))
+    if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(effect, own))
     {
         render::CWorldHeadlightVertexConstants& c = *reinterpret_cast<render::CWorldHeadlightVertexConstants*>(out);
         memcpy(c.wvp, own + s_offsets[PWorldViewProj], sizeof(c.wvp));
@@ -1061,7 +1080,7 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(c.fogColour, own + s_offsets[PFogColor], sizeof(c.fogColour));
         return;
     }
-    if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(own))
+    if (effect.kind == EffectKindCarbonWorld && carbonHeadlight(effect, own))
     {
         render::CWorldHeadlightFragmentConstants& c = *reinterpret_cast<render::CWorldHeadlightFragmentConstants*>(out);
         memcpy(c.scale, own + s_offsets[PDiffuseRange], 4 * sizeof(float));

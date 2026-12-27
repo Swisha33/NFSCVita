@@ -91,6 +91,7 @@ enum VertexProgram : uint8_t
     VpCWorldHeadlight,          // Carbon world family with the player's headlight (cworldhl_v.cg)
     VpCFe,                      // Carbon FE quads (cfe_v.cg), with cfe_f
     VpCWorldReflect,            // Carbon world family, shader detail 2: road lighting (cworldrf_v.cg)
+    VpCSky2,                    // VpCSky for csky2_f (csky2_v.cg)
     VpCount
 };
 
@@ -125,6 +126,7 @@ enum FragmentProgram : uint8_t
     FpCFe,                      // Carbon FE quads: texture * doubled colour (cfe_f.cg)
     FpCWorldReflect,            // Carbon world family, shader detail 2: road lighting (cworldrf_f.cg)
     FpCVtLut,                   // FpCVt with its LUT read from the padded atlas (cvtlut_f.cg)
+    FpCSky2,                    // FpCSky in fewer instructions (csky2_f.cg)
     FpCount
 };
 
@@ -366,6 +368,15 @@ struct CSkyVertexConstants
     float fogFalloff[4];        // cfSkyFogFalloff
 };
 
+// csky2_v.
+struct CSky2VertexConstants
+{
+    float wvp[16];
+    float fogFalloff[4];
+    float eyePos[4];            // cvLocalEyePos
+    float time[4];              // x: cfTimeTicker
+};
+
 struct CSkyFragmentConstants
 {
     float alphaTest[4];
@@ -519,6 +530,10 @@ enum Primitive : uint8_t
 
 // Direct3D values: blend factors D3DBLEND (1..13; the layer resolves 14 and 15), compare D3DCMP (1..8), cull
 // D3DCULL (1 none, 2 cw, 3 ccw), colour mask D3DCOLORWRITEENABLE bits (1 r, 2 g, 4 b, 8 a).
+// DrawState::colorMask of an unblended draw: red, green, blue, and alpha written as 0. A draw that leaves alpha alone
+// counts as translucent on the GPU, which then shades what is hidden behind it.
+const uint8_t ColorMaskZeroAlpha = 0x1f;
+
 struct DrawState
 {
     const TextureStorage*   textures[MaxSamplers];

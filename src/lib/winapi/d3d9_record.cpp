@@ -312,6 +312,21 @@ bool Resolver::fillState(render::Frame& f, const DrawRecord& record, render::Dra
             state.blendEnable = rs[D3DRS_ALPHABLENDENABLE] ? 1 : 0;
             state.srcBlend = uint8_t(rs[D3DRS_SRCBLEND]);
             state.dstBlend = uint8_t(rs[D3DRS_DESTBLEND]);
+            // The sky's programs write alpha 1, so its second layer, which the game blends by alpha, replaces what is
+            // under it: drawn without blending, the GPU leaves out the hidden first layer (setting sky_solid).
+            static pf::LazyBool skySolid_setting;
+            if (effect.kind == EffectKindCarbonSky && state.blendEnable && state.srcBlend == 5 && state.dstBlend == 6
+                && rs[D3DRS_BLENDOP] <= 1 && !(effect.pad[1] & VariantSkyBlended) && skySolid_setting.get("sky_solid", true))
+                state.blendEnable = 0;
+            // The game's solid draws leave the target's alpha alone (it holds what blooms, written by the glows only).
+            // Such a draw counts as translucent on the GPU, which then shades everything hidden behind it: 5-9 ms per
+            // race frame. The clear's alpha is 0, so they write 0 (setting solid_alpha_zero); only a glow's alpha
+            // under a car drawn over it is lost.
+            static pf::LazyBool zeroAlpha_setting;
+            if (state.colorMask == 7 && !state.blendEnable && state.depthEnable
+                && (state.depthWrite || effect.kind == EffectKindCarbonSky) && effect.kind != EffectKindCarbonScreen
+                && !(effect.pad[1] & VariantGameMask) && zeroAlpha_setting.get("solid_alpha_zero", true))
+                state.colorMask = render::ColorMaskZeroAlpha;
         }
         else
         {

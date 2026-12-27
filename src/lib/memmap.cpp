@@ -1,5 +1,6 @@
 #include <lib/memmap.h>
 #include <lib/mutex.h>
+#include <platform/config.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <game_layout.h>
@@ -342,10 +343,73 @@ MemMap::MemMap(x86::reg32 size, pf::perf::Alloc kind, Unplaced)
     RC_ASSERT(m_blockCount >= 1);
 }
 
+// Texture lock buffers outside the arena, when no free range in it is long enough: a memory block of the Vita's own.
+// The guest address is the block's distance from g_guestBase (mod 2^32, as every guest access adds it), so m_block
+// lies past s_blockCount and getBlockStart needs no special case. A race load after a long career session (two
+// 1024x1024 car skins locked at once, 2026-12-27) found 29 MB free in the arena but no range over 3.1 MB, with 25 MB
+// unused outside it. Only for lock buffers: the game writes through the pointer and hands it back, nothing looks the
+// block up (findBlock) or keeps it. Not in s_memMaps. s_lock guards the list.
+struct OutsideBlock
+{
+    x86::reg32  block;
+    SceUID      uid;
+};
+static OutsideBlock s_outside[8];
+
+static x86::reg32 placeOutside(Mutex* lock, x86::reg32 blockCount, x86::reg32 addressOffset)
+{
+    static const struct { SceKernelMemBlockType type; x86::reg32 align; const char* name; } pools[] = {
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, 0x1000, "main memory" },
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW, 0x100000, "the contiguous pool" },
+    };
+    x86::reg32 result = x86::reg32(-1);
+    const char* name = "";
+    lock->lock();
+    for (OutsideBlock& slot : s_outside)
+    {
+        if (slot.block)
+            continue;
+        for (const auto& pool : pools)
+        {
+            const SceSize size = SceSize((blockCount * 4096 + pool.align - 1) & ~(pool.align - 1));
+            const SceUID uid = sceKernelAllocMemBlock("guest texlock", pool.type, size, nullptr);
+            void* base = nullptr;
+            if (uid < 0)
+                continue;
+            if (sceKernelGetMemBlockBase(uid, &base) < 0)
+            {
+                sceKernelFreeMemBlock(uid);
+                continue;
+            }
+            const x86::reg32 address = x86::reg32(static_cast<x86::reg8*>(base) - g_guestBase);
+            slot.block = result = (address - addressOffset) / 4096;
+            slot.uid = uid;
+            name = pool.name;
+            break;
+        }
+        break;
+    }
+    lock->unlock();
+    if (result != x86::reg32(-1))
+    {
+        static uint32_t s_logged = 0;
+        if (s_logged++ < 32)
+            pf::logInfo("memory: texture lock buffer of %u KB outside the arena, in %s (guest 0x%08x)",
+                        unsigned(blockCount * 4), name, unsigned(addressOffset + result * 4096));
+    }
+    return result;
+}
+
 MemMap::MemMap(x86::reg32 size, Placement placement, pf::perf::Alloc kind)
     :   MemMap(size, kind, Unplaced())
 {
-    if (!place(size, placement))
+    // Setting debug_texlock_outside=on (test): every lock buffer of 3 MB or more goes there.
+    static pf::LazyBool s_forceOutside;
+    const bool lockBuffer = kind == pf::perf::AllocTextureLock;
+    if (lockBuffer && m_blockCount >= 768 && s_forceOutside.get("debug_texlock_outside", false))
+        m_block = placeOutside(s_lock, m_blockCount, s_addressOffset);
+    if (m_block == x86::reg32(-1) && !place(size, placement)
+        && (!lockBuffer || (m_block = placeOutside(s_lock, m_blockCount, s_addressOffset)) == x86::reg32(-1)))
     {
         report(size);
         pf::fatal("guest memory exhausted (requested %u bytes)", size);
@@ -478,6 +542,21 @@ MemMap::~MemMap()
 {
     if (m_block == x86::reg32(-1))
         return;
+    if (m_block >= s_blockCount)
+    {
+        s_lock->lock();
+        for (OutsideBlock& slot : s_outside)
+        {
+            if (slot.block == m_block)
+            {
+                sceKernelFreeMemBlock(slot.uid);
+                slot = OutsideBlock{ 0, -1 };
+                break;
+            }
+        }
+        s_lock->unlock();
+        return;
+    }
     s_lock->lock();
     for (std::vector<MemMap*>::iterator it = s_memMaps.begin(); it != s_memMaps.end(); ++it)
     {

@@ -1,0 +1,46 @@
+// csky_f (IDI_SKY_FX technique 0) with the same terms in fewer instructions: squared lengths instead of lengths where
+// only a power of them is used, constants folded into the uniform part, colour maths in half precision where the PC
+// shader has _pp. Left out: the "- dot(view, d)" of the moon's distance (at most 1 of 80,000 units). Alpha 1.
+
+float4 main(
+    float2 vCloud : TEXCOORD0,
+    float4 vRay : TEXCOORD1,            // from csky2_v: object position minus the eye, w: fog factor
+    float4 vTangent : TEXCOORD2,        // w: distance to the moon
+    float3 vBitangent : TEXCOORD3,
+    uniform sampler2D uTex0,            // DIFFUSEMAP: clouds
+    uniform sampler2D uTex1,            // MISCMAP1: moon
+    uniform float4 uAlphaTest,
+    uniform float4 uFogColour,          // cvFogColour
+    uniform float4 uPowerBrightness,    // cvVertexPowerBrightness
+    uniform float4 uEyePos) : COLOR     // cvLocalEyePos
+{
+    // From the moon to the point of the view ray at the moon's distance.
+    float3 q = vTangent.w * normalize(vRay.xyz) + (vRay.xyz + (uEyePos.xyz - float3(-50000.0, 60000.0, 30000.0)));
+    float2 moonUv = float2(dot(vTangent.xyz, q), dot(vBitangent, q)) * float2(0.0001890625, 0.00015625) + 0.5;
+    half moonTex = tex2D(uTex1, moonUv).y;
+    // min(1 / (|q| * 0.000477)^0.57, 0.915)
+    half glowBase = min(pow(dot(q, q) * 2.27529e-07, -0.285), 0.915);
+    half glow = moonTex * pow(glowBase, half(1.7));
+
+    half3 sky = half(1.0 - (vRay.z + uEyePos.z) * 0.000142857) * half3(0.02, 0.04, 0.07) + glow * half3(0.99, 1.0, 0.92);
+
+    half halo = glowBase * half(0.357143);
+    half inv = half(1.0) - glowBase;
+    inv = inv * inv;
+    // saturate(|p - (0, 0, 7000)| * 6.80272e-05)^2
+    float3 h = vRay.xyz + (uEyePos.xyz - float3(0.0, 0.0, 7000.0));
+    half horizon = saturate(dot(h, h) * 4.6277e-09);
+    half4 cloud = tex2D(uTex0, vCloud);
+    half cloudAlpha = (half(1.0) - horizon * horizon) * cloud.w;
+    half clear = half(1.0) - cloudAlpha;
+    half rim = halo * halo * (half(3.0) - half(2.0) * halo) * half(200.0) * half(pow(float(cloudAlpha * clear), 3.07));
+    half3 colour = sky * clear + (rim + cloudAlpha * cloud.x * cloud.x * half(0.34) * inv * inv);
+
+    colour = lerp(half3(uFogColour.rgb), colour, half(vRay.w));
+    half4 c = half4(colour * half(uPowerBrightness.y * 0.5), 1.0);
+#ifdef ATEST
+    if (uAlphaTest.x * saturate(c.a) < uAlphaTest.y)
+        discard;
+#endif
+    return c;
+}

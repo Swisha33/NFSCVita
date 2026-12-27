@@ -11,6 +11,8 @@
 
 namespace pf { namespace gxm { namespace gputime {
 
+// Render thread, before a frame's scenes: its number (render::Frame::index), for the "gpu_group:" lines.
+void beginFrame(uint32_t index);
 // Render thread, before the first scene.
 void init(volatile unsigned int* notifications);
 // sceGxmEndScene; fragmentDone: the caller's own notification or null. last: the frame's last scene.

@@ -71,10 +71,13 @@ bool dumpThisFrame(uint32_t index)
 // draws in the list, starting 75 frames before a multiple of 150 so that screenshot_every=150 shows each group
 // missing: "none", an effect name (IDI_SKY_FX), "fixed" (draws without an effect to a texture target) or
 // "fixedbb" (draws without an effect to the back buffer). The group in effect is logged when it changes.
+// debug_skip_frames=N (1-150, default 150): frames per group. Below 150 the groups start at debug_skip_from itself and
+// nothing is logged here: with gpu_time=on, gxm/gpu_time.cpp compares the groups ("gpu_group:" lines), so that a scene
+// of a few seconds (a race launch) holds many rounds of every group.
 struct SkipCycle
 {
     std::vector<std::string> groups;
-    int from = 0;
+    int from = 0, frames = 150;
     int current = -1;
     uint32_t windowStart = 0, windowFrame = 0;
 };
@@ -90,6 +93,7 @@ SkipCycle& skipCycle()
         SkipCycle c;
         const std::string list = pf::Config::getString("debug_skip_cycle", "");
         c.from = pf::Config::getInt("debug_skip_from", 450);
+        c.frames = std::min(std::max(pf::Config::getInt("debug_skip_frames", 150), 1), 150);
         size_t start = 0;
         while (start < list.size())
         {
@@ -105,13 +109,15 @@ SkipCycle& skipCycle()
     return *s_cycle;
 }
 
-bool skipDraw(uint32_t frameIndex, const EffectPass* pass, bool toTexture)
+bool skipDraw(uint32_t frameIndex, const EffectPass* pass, bool toTexture, const DWORD* rs)
 {
     SkipCycle& c = skipCycle();
-    if (c.groups.empty() || int(frameIndex) < c.from - 75)
+    const bool quick = c.frames < 150;
+    const int from = quick ? c.from : c.from - 75;
+    if (c.groups.empty() || int(frameIndex) < from)
         return false;
-    const int group = int((frameIndex - uint32_t(c.from - 75)) / 150) % int(c.groups.size());
-    if (group != c.current)
+    const int group = int((frameIndex - uint32_t(from)) / uint32_t(c.frames)) % int(c.groups.size());
+    if (group != c.current && !quick)
     {
         // With timing_log=on: the GPU time per frame (display callback, gpuBusy) and the frame time of the group that
         // ends, to rank the effects' GPU cost in one run.
@@ -142,7 +148,28 @@ bool skipDraw(uint32_t frameIndex, const EffectPass* pass, bool toTexture)
         return !pass && toTexture;
     if (g == "fixedbb")
         return !pass && !toTexture;
-    return pass && g == pass->effectName();
+    // An effect's name, or its name with +add (blended onto DESTBLEND ONE), +blend (any other blending) or +solid.
+    const size_t plus = g.find('+');
+    if (plus == std::string::npos)
+        return pass && g == pass->effectName();
+    if (!pass || g.compare(0, plus, pass->effectName()) != 0)
+        return false;
+    const char* const kind = !rs[D3DRS_ALPHABLENDENABLE] ? "solid" : rs[D3DRS_DESTBLEND] == 2 /* D3DBLEND_ONE */ ? "add" : "blend";
+    return g.compare(plus + 1, std::string::npos, kind) == 0;
+}
+
+// debug_skip_cycle's groups that skip nothing but draw another way (DrawVariant).
+uint8_t drawVariant(uint32_t frameIndex)
+{
+    const SkipCycle& c = skipCycle();
+    if (__builtin_expect(c.groups.empty(), 1))
+        return 0;
+    const int from = c.frames < 150 ? c.from : c.from - 75;
+    if (int(frameIndex) < from)
+        return 0;
+    const std::string& g = c.groups[size_t((frameIndex - uint32_t(from)) / uint32_t(c.frames)) % c.groups.size()];
+    return g == "mask_game" ? VariantGameMask : g == "sky_blend" ? VariantSkyBlended : g == "sky_old" ? VariantOldSky
+         : g == "hl_plain" ? VariantNoHeadlight : 0;
 }
 
 // Perf builds: game thread time spent in the Draw* methods, logged every 300 frames. One draw in DrawSampleMask + 1
@@ -517,7 +544,7 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
     render::Scene* s = scene();
     if (!s)
         return D3D_OK;
-    if (__builtin_expect(skipDraw(f->index, m_effectPass, s->target.color != nullptr), 0))
+    if (__builtin_expect(skipDraw(f->index, m_effectPass, s->target.color != nullptr, m_state.renderStates), 0))
         return D3D_OK;
     if (f->drawCount == f->drawCapacity)
     {
@@ -547,16 +574,17 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
         const Object* t = m_state.textures[0];
         const Texture* texture = t && t->kind() == KindTexture ? static_cast<const Texture*>(t) : nullptr;
         const DWORD* rs = m_state.renderStates;
-        pf::logInfo("dump: draw %u to %s %ux%u, viewport %lu,%lu %lux%lu, type %lu, %u vertices, positionT %d, "
-                    "texture %ux%u%s, blend %lu (%lu, %lu), alpha test %lu, z %lu/%lu, fvf %lx, effect %d",
+        pf::logInfo("dump: draw %u to %s %ux%u, viewport %lu,%lu %lux%lu, type %lu, %u vertices, %u primitives, positionT %d, "
+                    "texture %ux%u%s, blend %lu (%lu, %lu), alpha test %lu, z %lu/%lu, mask %lx, fvf %lx, effect %d",
                     f->drawCount, s->target.color ? "texture" : "back buffer", unsigned(s->width),
                     unsigned(s->height), (unsigned long)vp.X, (unsigned long)vp.Y, (unsigned long)vp.Width,
-                    (unsigned long)vp.Height, (unsigned long)type, count, int(positionT),
+                    (unsigned long)vp.Height, (unsigned long)type, count, unsigned(primitives), int(positionT),
                     texture ? unsigned(texture->desc().width) : 0u, texture ? unsigned(texture->desc().height) : 0u,
                     texture && texture->desc().linear ? " (movie)" : "", (unsigned long)rs[D3DRS_ALPHABLENDENABLE],
                     (unsigned long)rs[D3DRS_SRCBLEND], (unsigned long)rs[D3DRS_DESTBLEND],
                     (unsigned long)rs[D3DRS_ALPHATESTENABLE], (unsigned long)rs[D3DRS_ZENABLE],
-                    (unsigned long)rs[D3DRS_ZWRITEENABLE], (unsigned long)m_state.fvf, int(m_effectPass != nullptr));
+                    (unsigned long)rs[D3DRS_ZWRITEENABLE], (unsigned long)rs[D3DRS_COLORWRITEENABLE],
+                    (unsigned long)m_state.fvf, int(m_effectPass != nullptr));
         const DWORD* tss = m_state.stageStates[0];
         const DWORD* ss = m_state.samplerStates[0];
         pf::logInfo("dump:   stage 0 colour op %lu (%lx, %lx), alpha op %lu (%lx, %lx), texcoord index %lu, transform "
@@ -586,6 +614,8 @@ HRESULT Device::draw(WinApplication* app, x86::CPU& cpu, DWORD type, UINT primit
     if (m_effectPass)
     {
         m_effectPass->record(r.effect, r.textures);
+        if (r.effect.kind != EffectKindCarbonScreen)
+            r.effect.pad[1] = drawVariant(f->index);
         r.deviceSamplers = m_deviceSamplers;
         if (m_deviceSamplers & 0x01010101u)
         {
@@ -1058,6 +1088,7 @@ HRESULT Device::CreateVertexBuffer(WinApplication* app, x86::CPU& cpu, UINT leng
     RC_USE(sharedHandle);
     if (!buffer || !length)
         return D3DERR_INVALIDCALL;
+    length = Buffer::createLength(cpu, length);
     Buffer* b = new Buffer(this, KindVertexBuffer, length, usage, pool, fvf);
     if (!b->valid())
     {

@@ -279,6 +279,9 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
 - From the career: `...,FeMainMenu_Sub=cross,FeMainMenu=cross,WorldMapMain=circle,@roam=wait` (`circle` leaves the
   map into free roam).
 - Race restart (quick race): `start`, then `FePauseMain=cross down cross`, then `FeDialog/FePauseMain=down cross` (OK; Cancel is the default) (user 12-13; listed before `@6`, which also matches the pause menu). work/restart_loop.sh.
+- Race exit and the same race loaded afresh (quick race, 2026-12-27, run bg2; plays the start cinematic each time, a restart
+  does not): `FePauseMain=wait wait right wait cross`, `FeDialog/FePauseMain=down cross`; the game returns to the main menu and
+  the Quick Race steps run again (work/nfscvita_bg2.cfg, about 70 s a round).
 - Pause menu in free roam: `start` opens FePauseMain (carousel); `left cross` returns to free roam.
 - In-race options (quick race, 2026-12-19 runs regopt1-4): the pause carousel starts on RESTART and does not move
   left (`left cross` = Restart, then `FeDialog=cross` picks Cancel: a loop). Order to the right: EXIT, PHOTO (opens

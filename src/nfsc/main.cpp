@@ -1788,8 +1788,153 @@ void textEntryPresent(win32::WinApplication* app, const std::string& screen, con
 // +0x10 quads written, +0x1c the locked data): it locks the whole buffer (192000 bytes, D3DLOCK_DISCARD), writes 96
 // bytes per quad at the cursor and unlocks with ebp = batch (0074edf7 .. 0074ee11). ~15 locks a second copied
 // 28 MB per 10 s (debug_buffer_copies, run 393) for a few quads each.
+//
+// The light glows (flares) of a view go into one more such batch, 0xb4cf28 (made by 00743ba0; 0xb0 bytes a quad): fixed
+// city lights first (0074e150), then car lights (007cca10), then the lights attached to objects (007507d0). The game
+// makes it for 128 quads, two per glow, and 00749d00 drops every quad past that. Setting flare_quads: its capacity.
+// Setting flare_log=on (diagnostics): every 10 s how full it got.
+const x86::reg32 FlareBatch = 0x00b4cf28;
+const uint32_t FlareQuadBytes = 0xb0, FlareQuadsGame = 128;
+
+win32::UINT flareBatchLength(const x86::CPU& cpu, win32::UINT length)
+{
+    static const uint32_t s_quads = uint32_t(std::min(std::max(pf::Config::getInt("flare_quads", 512), 128), 2048));
+    // 00743be1: esi = the batch (+8 its vertices, +0xc its quads, set just before), edi = the caller's quad count, read
+    // again for the index buffer.
+    if (cpu.esi != FlareBatch || length != (FlareQuadsGame + 3) * FlareQuadBytes
+        || !win32::MemMap::isGuestRange(cpu.edi, 4) || rc::ld32(cpu.edi) != FlareQuadsGame
+        || rc::ld32(FlareBatch + 0xc) != FlareQuadsGame)
+        return length;
+    rc::st32(cpu.edi, s_quads);
+    rc::st32(FlareBatch + 8, s_quads * 4);
+    rc::st32(FlareBatch + 0xc, s_quads);
+    pf::logInfo("flares: room for %u glow quads a view (the game's %u, setting flare_quads)", unsigned(s_quads),
+                unsigned(FlareQuadsGame));
+    return (s_quads + 3) * FlareQuadBytes;
+}
+
+// flare_log=on, main view (0xb4af90) of each frame: the blinking object lights (types 0x11, 0x12, 0x13, 0x1d; 007507d0)
+// within 80 m. Per light: where it is, which of the four switches it follows, and frames it was missing from the list
+// between two it was in. Per switch (0xb42f08 + 4i): how long it stays on or off in real time.
+void blinkLog(const x86::CPU& cpu)
+{
+    bool mainView = false;
+    for (uint32_t i = 0; i < 8; ++i)
+        mainView |= rc::ld32(cpu.esp + 4 * i) == 0x00b4af90;
+    const x86::reg32 camera = rc::ld32(0x00b4afd0);
+    if (!mainView || !win32::MemMap::isGuestRange(camera, 0x4c))
+        return;
+    struct Light { x86::reg32 x, y, z; uint32_t last, seen, gaps; };
+    static std::vector<Light> s_lights;
+    static uint32_t s_frame = 0, s_logged = 0, s_since = 0, s_gaps = 0, s_seen = 0, s_changed[4] = {}, s_count[4] = {},
+                    s_shortest[4] = {}, s_longest[4] = {};
+    static x86::reg32 s_state[4] = {};
+    static float s_step = 0.0f;
+    const uint32_t now = pf::ticksUsLow();
+    ++s_frame;
+    s_step += rc::ldf32(0x00a996f8);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        const x86::reg32 state = rc::ld32(0x00b42f08 + 4 * i);
+        if (state == s_state[i])
+            continue;
+        s_state[i] = state;
+        const uint32_t length = now - s_changed[i];
+        s_changed[i] = now;
+        s_shortest[i] = s_count[i] ? std::min(s_shortest[i], length) : length;
+        s_longest[i] = s_count[i] ? std::max(s_longest[i], length) : length;
+        ++s_count[i];
+    }
+    const float cx = rc::ldf32(camera + 0x40), cy = rc::ldf32(camera + 0x44), cz = rc::ldf32(camera + 0x48);
+    const uint32_t count = std::min<uint32_t>(rc::ld32(0x00b42efc), 300);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const x86::reg32 at = 0x00b43830 + 0x30 * i;
+        const uint32_t type = rc::ld32(at + 0x2c) & 0xff;
+        if ((type != 0x11 && type != 0x12 && type != 0x13 && type != 0x1d) || !(rc::ld32(0x00b42988 + 4 * i) & 2))
+            continue;
+        const float x = rc::ldf32(at + 0x10), y = rc::ldf32(at + 0x14), z = rc::ldf32(at + 0x18);
+        const float away = std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz));
+        if (!(away < 80.0f))
+            continue;
+        ++s_seen;
+        const x86::reg32 kx = rc::ld32(at + 0x10), ky = rc::ld32(at + 0x14), kz = rc::ld32(at + 0x18);
+        size_t k = 0;
+        while (k < s_lights.size() && (s_lights[k].x != kx || s_lights[k].y != ky || s_lights[k].z != kz))
+            ++k;
+        if (k == s_lights.size())
+        {
+            if (k >= 400)
+                continue;
+            s_lights.push_back(Light{ kx, ky, kz, s_frame, 0, 0 });
+            const int by = type == 0x12 ? 0 : type == 0x13 ? 2 : std::abs(int(x) % 4);
+            if (s_logged++ < 400)
+                pf::logInfo("blink: frame %u light %u type 0x%x at %.2f %.2f %.2f, %.0f m away, switch %d",
+                            unsigned(s_frame), unsigned(k), unsigned(type), double(x), double(y), double(z),
+                            double(away), by);
+        }
+        Light& light = s_lights[k];
+        const uint32_t missed = s_frame - light.last;
+        if (missed > 1 && missed < 12)
+        {
+            ++light.gaps;
+            ++s_gaps;
+            if (s_logged++ < 400)
+                pf::logInfo("blink: frame %u light %u was missing for %u frames", unsigned(s_frame), unsigned(k),
+                            unsigned(missed - 1));
+        }
+        light.last = s_frame;
+        ++light.seen;
+    }
+    if (now - s_since < 10000000u)
+        return;
+    pf::logInfo("blink: %.2f s of game time in %.2f s; %u lights known, seen %u times, %u gaps; switches (changes, "
+                "shortest-longest ms): %u %u-%u, %u %u-%u, %u %u-%u, %u %u-%u", double(s_step),
+                double(now - s_since) / 1.0e6, unsigned(s_lights.size()), unsigned(s_seen), unsigned(s_gaps),
+                unsigned(s_count[0]), unsigned(s_shortest[0] / 1000), unsigned(s_longest[0] / 1000),
+                unsigned(s_count[1]), unsigned(s_shortest[1] / 1000), unsigned(s_longest[1] / 1000),
+                unsigned(s_count[2]), unsigned(s_shortest[2] / 1000), unsigned(s_longest[2] / 1000),
+                unsigned(s_count[3]), unsigned(s_shortest[3] / 1000), unsigned(s_longest[3] / 1000));
+    s_since = now;
+    s_step = 0.0f;
+    s_gaps = s_seen = 0;
+    for (uint32_t& n : s_count)
+        n = 0;
+}
+
+void flareLog(const x86::CPU& cpu)
+{
+    static pf::LazyBool s_on;
+    if (!s_on.get("flare_log", false))
+        return;
+    blinkLog(cpu);
+    static uint32_t s_since = 0, s_views = 0, s_most = 0, s_past = 0, s_full = 0, s_objects = 0, s_left = 0;
+    const uint32_t now = pf::ticksUsLow();
+    const uint32_t quads = rc::ld32(FlareBatch + 0x10), room = rc::ld32(FlareBatch + 0xc);
+    ++s_views;
+    s_most = std::max(s_most, quads);
+    s_past += quads > FlareQuadsGame;
+    s_full += quads >= room;
+    s_objects = std::max(s_objects, rc::ld32(0x00b42efc));
+    s_left = std::max(s_left, rc::ld32(0x00b42ef8));
+    if (now - s_since < 10000000u)
+        return;
+    pf::logInfo("flares: %u views in 10 s, at most %u quads of %u; %u views past the game's %u, %u views full; object "
+                "lights at most %u of 300, %u left out", unsigned(s_views), unsigned(s_most), unsigned(room),
+                unsigned(s_past), unsigned(FlareQuadsGame), unsigned(s_full), unsigned(s_objects), unsigned(s_left));
+    s_since = now;
+    s_views = s_most = s_past = s_full = s_objects = s_left = 0;
+}
+
 uint32_t quadBufferExtent(const x86::CPU& cpu, x86::reg32 buffer, x86::reg32 data, win32::UINT size)
 {
+    if (buffer == rc::ld32(FlareBatch))
+    {
+        flareLog(cpu);
+        const x86::reg32 quads = rc::ld32(FlareBatch + 0x10), room = rc::ld32(FlareBatch + 0xc);
+        return rc::ld32(FlareBatch + 0x1c) == data && quads <= room && room * FlareQuadBytes == size
+            ? quads * FlareQuadBytes : 0xffffffffu;
+    }
     const x86::reg32 batch = cpu.ebp;
     if (win32::MemMap::isGuestRange(batch, 0x20) && rc::ld32(batch) == buffer && rc::ld32(batch + 0x1c) == data
         && rc::ld32(batch + 0xc) * 96 == size)
@@ -2175,6 +2320,7 @@ int main(int, char**)
     // Setting sampler=on: the game thread's pc about every sampler_interval_us into samples.bin (NFSUG2_VITA's
     // profiler; needs CapUnlocker), read with tools/samples.py.
     pf::sampler::start(dataPath("samples.bin").c_str());
+    win32::d3d9::Buffer::setCreateLength(&flareBatchLength);
     if (pf::Config::getBool("quad_upload_extent", true))
         win32::d3d9::Buffer::setUnlockExtent(&quadBufferExtent);
 #ifdef NFSU_PGO_GENERATE

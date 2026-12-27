@@ -166,6 +166,12 @@ const UniformField s_cskyVertex[] = {
     FIELD(CSkyVertexConstants, wvp, "uWvp"),
     FIELD(CSkyVertexConstants, fogFalloff, "uFogFalloff"),
 };
+const UniformField s_csky2Vertex[] = {
+    FIELD(CSky2VertexConstants, wvp, "uWvp"),
+    FIELD(CSky2VertexConstants, fogFalloff, "uFogFalloff"),
+    FIELD(CSky2VertexConstants, eyePos, "uEyePos"),
+    FIELD(CSky2VertexConstants, time, "uTime"),
+};
 const UniformField s_cskyFragment[] = {
     FIELD(CSkyFragmentConstants, alphaTest, "uAlphaTest"),
     FIELD(CSkyFragmentConstants, fogColour, "uFogColour"),
@@ -220,6 +226,7 @@ const VertexProgramInfo s_vertexPrograms[VpCount] = {
     { "cworldhl_v", FLOATS(CWorldHeadlightVertexConstants), COUNT(s_cworldHeadlightVertex), s_cworldHeadlightVertex },
     { "cfe_v", FLOATS(CFeVertexConstants), COUNT(s_cfeVertex), s_cfeVertex },
     { "cworldrf_v", FLOATS(CWorldReflectVertexConstants), COUNT(s_cworldReflectVertex), s_cworldReflectVertex },
+    { "csky2_v", FLOATS(CSky2VertexConstants), COUNT(s_csky2Vertex), s_csky2Vertex },
 };
 
 const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
@@ -260,6 +267,7 @@ const FragmentProgramInfo s_fragmentPrograms[FpCount] = {
     { "cworldrf_f", FLOATS(CWorldReflectFragmentConstants), COUNT(s_cworldReflectFragment), s_cworldReflectFragment,
       4, 0 },
     { "cvtlut_f", FLOATS(CVtFragmentConstants), COUNT(s_cvtFragment), s_cvtFragment, 4, 0 },
+    { "csky2_f", FLOATS(CSkyFragmentConstants), COUNT(s_cskyFragment), s_cskyFragment, 2, 0 },
 };
 
 const char* const s_inputNames[UsageCount] = {

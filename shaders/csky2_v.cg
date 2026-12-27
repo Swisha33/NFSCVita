@@ -1,0 +1,28 @@
+// csky_v for csky2_f: the cloud coordinates with their scrolling, the view ray and the moon's distance are linear or
+// computed here, so that the fragment program needs fewer varyings and no dependent read for the clouds.
+
+void main(
+    float3 aPosition,
+    float2 aTex0,
+    uniform float4 uWvp[4],
+    uniform float4 uFogFalloff,         // cfSkyFogFalloff
+    uniform float4 uEyePos,             // cvLocalEyePos
+    uniform float4 uTime,               // x: cfTimeTicker
+    float4 out vPosition : POSITION,
+    float2 out vCloud : TEXCOORD0,
+    float4 out vRay : TEXCOORD1,        // xyz: object position minus the eye, w: fog factor
+    float4 out vTangent : TEXCOORD2,    // w: distance to the moon
+    float3 out vBitangent : TEXCOORD3)
+{
+    vPosition = aPosition.x * uWvp[0] + aPosition.y * uWvp[1] + aPosition.z * uWvp[2] + uWvp[3];
+    vCloud = aTex0 * 2.77 + uTime.x * float2(-0.14, -0.28);
+    vRay = float4(aPosition - uEyePos.xyz, saturate((aPosition.z - uFogFalloff.y) * uFogFalloff.x));
+
+    const float3 moon = float3(-50000.0, 60000.0, 30000.0);
+    const float3 c6 = float3(0.0995037, 0.995037, 0.0);
+    float3 toMoon = moon - aPosition;
+    float3 d = normalize(toMoon);
+    float3 tangent = normalize(d.yzx * c6.yzx - d.zxy * c6.xyz);
+    vTangent = float4(tangent, dot(toMoon, d));
+    vBitangent = normalize(d.yzx * tangent.zxy - d.zxy * tangent.yzx);
+}

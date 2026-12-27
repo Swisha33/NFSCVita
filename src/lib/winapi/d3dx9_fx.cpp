@@ -11,9 +11,12 @@
 #include <winapi/kernel32.h>
 #include <platform/config.h>
 #include <platform/log.h>
+#include <platform/sync.h>
+#include <psp2/kernel/processmgr.h>
 #include "crt.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <set>
@@ -1353,6 +1356,210 @@ void getMatrix(const FxParam& p, uint32_t element, reg32 m, bool transpose)
         }
 }
 
+// Setting debug_bone_check=on: bone matrices of skinned meshes (IDI_WORLDBONE_FX, IDI_UCAP_FX) that leave their pose
+// for one to three frames and come back to it (user, 2026-12-27: the start girl is "messed up sometimes for 1-2
+// frames"). The meshes of a frame are told apart by their order; a pause of 6 ms or more starts a new frame. Also
+// logged: matrices with a number that is not finite, or an axis far from length 1.
+// A frame whose meshes disagree is logged as torn: the meshes of a character share bones, so two matrices that were
+// equal in the frame before must still be equal (else some meshes are drawn with another pose than the rest).
+struct BoneFrame
+{
+    std::vector<float>      m;      // 16 floats per matrix, in draw order
+    std::vector<uint16_t>   mesh;   // the mesh of each matrix
+};
+
+// Frame `now` against the pairs of equal matrices in `before`; returns how many broke, with the first one.
+uint32_t boneTears(const BoneFrame& before, const BoneFrame& now, uint32_t& a, uint32_t& b, float& by)
+{
+    if (before.mesh != now.mesh)
+        return 0;
+    uint32_t broken = 0;
+    const uint32_t n = uint32_t(now.mesh.size());
+    for (uint32_t i = 1; i < n; ++i)
+        for (uint32_t j = 0; j < i; ++j)
+        {
+            if (before.mesh[j] == before.mesh[i] || memcmp(&before.m[16 * i], &before.m[16 * j], 64))
+                continue;
+            float d = 0.0f;
+            for (uint32_t k = 0; k < 16; ++k)
+                d = std::max(d, std::fabs(now.m[16 * i + k] - now.m[16 * j + k]));
+            if (d > 1.0e-4f)    // less is rounding: the same bone computed twice
+            {
+                if (d > by)
+                {
+                    by = d;
+                    a = j;
+                    b = i;
+                }
+                ++broken;
+            }
+            break;      // the first equal one stands for all
+        }
+    return broken;
+}
+
+void boneCheck(const FxEffect& fx, const float* bones, uint32_t count, reg32 source)
+{
+    static pf::LazyBool s_on;
+    if (!s_on.get("debug_bone_check", false))
+        return;
+    struct Palette { float m[256]; uint32_t count; uint32_t frame; };
+    struct Mesh { Palette p[5]; uint32_t frames; };
+    static pf::LwMutex s_mutex("bone_check");
+    static std::vector<Mesh> s_meshes(24);
+    static uint64_t s_last = 0, s_report = 0;
+    static uint32_t s_frame = 0, s_order = 0, s_calls = 0, s_jumps = 0, s_glitches = 0, s_bad = 0, s_logged = 0;
+    pf::LwLockGuard guard(s_mutex);
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    static BoneFrame s_now, s_before;
+    static uint32_t s_torn = 0;
+    if (now - s_last > 6000)
+    {
+        uint32_t one = 0, two = 0;
+        float by = 0.0f;
+        const uint32_t broken = boneTears(s_before, s_now, one, two, by);
+        if (broken)
+        {
+            ++s_torn;
+            if (s_logged++ < 400)
+                pf::logInfo("bone_check: frame %u TORN: %u of %u matrices differ from their equals, most mesh %u and mesh "
+                            "%u by %g", unsigned(s_frame), unsigned(broken), unsigned(s_now.mesh.size()),
+                            unsigned(s_now.mesh[one]), unsigned(s_now.mesh[two]), double(by));
+        }
+        std::swap(s_before, s_now);
+        s_now.m.clear();
+        s_now.mesh.clear();
+        ++s_frame;
+        s_order = 0;
+    }
+    s_last = now;
+    ++s_calls;
+    if (now - s_report > 10000000)
+    {
+        pf::logInfo("bone_check: %u palettes in %u frames, %u jumps, %u glitches, %u broken, %u torn frames",
+                    unsigned(s_calls), unsigned(s_frame), unsigned(s_jumps), unsigned(s_glitches), unsigned(s_bad),
+                    unsigned(s_torn));
+        s_report = now;
+    }
+    const uint32_t order = s_order++;
+    count = std::min<uint32_t>(count, 16);
+    if (order >= s_meshes.size() || !count)
+        return;
+    s_now.m.insert(s_now.m.end(), bones, bones + 16 * count);
+    s_now.mesh.insert(s_now.mesh.end(), count, uint16_t(order));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const float* m = bones + 16 * i;
+        float worst = 0.0f;
+        bool finite = true;
+        for (uint32_t r = 0; r < 4; ++r)
+            for (uint32_t c = 0; c < 3; ++c)
+                finite = finite && std::isfinite(m[r * 4 + c]);
+        for (uint32_t r = 0; r < 3 && finite; ++r)
+            worst = std::max(worst, std::fabs(m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1]
+                                              + m[r * 4 + 2] * m[r * 4 + 2] - 1.0f));
+        if (finite && worst < 0.5f)
+            continue;
+        ++s_bad;
+        if (s_logged++ < 200)
+            pf::logInfo("bone_check: frame %u mesh %u of %s: matrix %u of %u broken: (%g %g %g) (%g %g %g) (%g %g %g) "
+                        "(%g %g %g), from 0x%08x", unsigned(s_frame), unsigned(order), fx.name().c_str(), unsigned(i),
+                        unsigned(count), double(m[0]), double(m[1]), double(m[2]), double(m[4]), double(m[5]),
+                        double(m[6]), double(m[8]), double(m[9]), double(m[10]), double(m[12]), double(m[13]),
+                        double(m[14]), unsigned(source));
+        break;
+    }
+    Mesh& mesh = s_meshes[order];
+    const Palette& before = mesh.p[(mesh.frames + 4) % 5];
+    if (mesh.frames && (before.count != count || before.frame + 1 != s_frame))
+        mesh.frames = 0;    // another mesh at this place, or a gap
+    Palette& cur = mesh.p[mesh.frames % 5];
+    memcpy(cur.m, bones, count * 64);
+    cur.count = count;
+    cur.frame = s_frame;
+    // The largest difference of any matrix entry: axes 0..2, translations in metres.
+    const auto distance = [count](const Palette& a, const Palette& b, uint32_t* where)
+    {
+        float d = 0.0f;
+        for (uint32_t i = 0; i < count * 16; ++i)
+            if ((i & 3) != 3 && !(std::fabs(a.m[i] - b.m[i]) <= d))
+            {
+                d = std::fabs(a.m[i] - b.m[i]);
+                *where = i;
+            }
+        return d;
+    };
+    if (mesh.frames >= 1)
+    {
+        uint32_t at = 0, other = 0;
+        const float step = distance(cur, mesh.p[(mesh.frames - 1) % 5], &at);
+        if (!(step < 1.0f))
+        {
+            ++s_jumps;
+            bool back = false;
+            for (uint32_t n = 2; n <= 4 && n <= mesh.frames && !back; ++n)
+            {
+                const float home = distance(cur, mesh.p[(mesh.frames - n) % 5], &other);
+                back = home < 0.5f * step;
+                if (back)
+                {
+                    ++s_glitches;
+                    if (s_logged++ < 200)
+                        pf::logInfo("bone_check: frame %u mesh %u of %s (%u matrices): %u frames away from its pose and "
+                                    "back (by %g at entry %u of matrix %u, now %g from the pose before), from 0x%08x",
+                                    unsigned(s_frame), unsigned(order), fx.name().c_str(), unsigned(count),
+                                    unsigned(n - 1), double(step), unsigned(at % 16), unsigned(at / 16), double(home),
+                                    unsigned(source));
+                }
+            }
+            if (!back && s_logged++ < 200)
+                pf::logInfo("bone_check: frame %u mesh %u of %s (%u matrices) jumps by %g (entry %u of matrix %u), from "
+                            "0x%08x", unsigned(s_frame), unsigned(order), fx.name().c_str(), unsigned(count),
+                            double(step), unsigned(at % 16), unsigned(at / 16), unsigned(source));
+        }
+    }
+    ++mesh.frames;
+}
+
+// The same for the camera: the skinned draws of a frame use one WorldViewProj per character. Logged when the number of
+// different ones changes from one frame to the next.
+void boneCameraCheck(const FxEffect& fx)
+{
+    static pf::LazyBool s_on;
+    if (!s_on.get("debug_bone_check", false))
+        return;
+    static pf::LwMutex s_mutex("bone_camera_check");
+    static uint64_t s_last = 0;
+    static float s_seen[8][16];
+    static uint32_t s_count = 0, s_before = 0, s_draws = 0, s_drawsBefore = 0, s_logged = 0, s_frame = 0;
+    float m[16];
+    fx.floatsOf("WorldViewProj", m, 16);
+    pf::LwLockGuard guard(s_mutex);
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (now - s_last > 6000)
+    {
+        if (s_draws == s_drawsBefore && s_count != s_before && s_logged++ < 200)
+        {
+            float d = 0.0f;
+            for (uint32_t k = 0; k < 16 && s_count > 1; ++k)
+                d = std::max(d, std::fabs(s_seen[0][k] - s_seen[1][k]));
+            pf::logInfo("bone_check: camera frame %u: %u different matrices in %u skinned draws, %u in the frame before (%g "
+                        "apart)", unsigned(s_frame), unsigned(s_count), unsigned(s_draws), unsigned(s_before), double(d));
+        }
+        s_before = s_count;
+        s_drawsBefore = s_draws;
+        s_count = s_draws = 0;
+        ++s_frame;
+    }
+    s_last = now;
+    ++s_draws;
+    for (uint32_t i = 0; i < s_count; ++i)
+        if (!memcmp(s_seen[i], m, 64))
+            return;
+    if (s_count < 8)
+        memcpy(s_seen[s_count++], m, 64);
+}
+
 reg32 setMatrices(FxEffect& fx, const x86::CPU& cpu, bool array, bool pointers, bool transpose)
 {
     FxParam* p = fx.param(arg(cpu, 1));
@@ -1361,6 +1568,9 @@ reg32 setMatrices(FxEffect& fx, const x86::CPU& cpu, bool array, bool pointers, 
         return D3DERR_INVALIDCALL;
     for (uint32_t i = 0; i < count; ++i)
         putMatrix(*p, i, pointers ? ld(data + 4 * i) : data + 64 * i, transpose);
+    if (count > 1 && (fx.family() == FamilyBone || fx.family() == FamilyUcap))
+        boneCheck(fx, reinterpret_cast<const float*>(p->v().data()), std::min<uint32_t>(count, p->v().size() / 64),
+                  data);
     fx.shareParam(*p);
     return D3D_OK;
 }
@@ -1862,6 +2072,7 @@ void applyFamily(FxEffect& fx, Device& device)
         const float min[4] = { 1.0f, 1.0f, 1.0f, 0.5f }, range[4] = { 0, 0, 0, 0 };
         harmonic[0] = harmonic[1] = harmonic[2] = harmonic[3] = 0.5f;
         fx.paramStore(d, CarbonWvp, "WorldViewProj", 16);
+        boneCameraCheck(fx);
         fx.paramStore(d, CarbonBones, "camBlendMatrices", 256);
         fx.floatsOf("cvLocalEyePos", eye, 3);
         fx.plainStore(d, CarbonLocalEyePos, eye, 4);

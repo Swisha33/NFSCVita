@@ -627,6 +627,10 @@ public:
     // a discarded buffer is undefined in D3D9).
     typedef uint32_t (*UnlockExtent)(const x86::CPU& cpu, x86::reg32 buffer, x86::reg32 data, UINT size);
     static void setUnlockExtent(UnlockExtent extent);
+    // Called at the start of CreateVertexBuffer with the length the guest asks for; returns the length to make.
+    typedef UINT (*CreateLength)(const x86::CPU& cpu, UINT length);
+    static void setCreateLength(CreateLength length);
+    static UINT createLength(const x86::CPU& cpu, UINT length);
 
     HRESULT GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device);
     DWORD SetPriority(WinApplication* app, x86::CPU& cpu, DWORD priority);
@@ -866,6 +870,15 @@ enum : uint8_t
 };
 
 // The active effect pass of a draw: its kind and value blocks (parameters, shared parameters of its pool).
+// EffectDraw::pad[1] of draws that are not screen effects (development): debug_skip_cycle's comparison groups.
+enum DrawVariant : uint8_t
+{
+    VariantGameMask     = 1,    // mask_game: opaque draws leave alpha alone, as the game asks
+    VariantSkyBlended   = 2,    // sky_blend: the sky's second layer blended, as the game asks
+    VariantOldSky       = 4,    // sky_old: csky_v / csky_f
+    VariantNoHeadlight  = 8     // hl_plain: world draws without the projected headlight
+};
+
 struct EffectDraw
 {
     uint16_t    own, shared;

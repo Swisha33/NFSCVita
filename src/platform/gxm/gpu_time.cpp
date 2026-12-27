@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace pf { namespace gxm { namespace gputime {
@@ -31,6 +32,7 @@ struct Entry
     bool                depth, last;
     uint16_t            width, height;
     uint32_t            draws;
+    uint32_t            frame;
     uint32_t            submitted;
     uint32_t            vertexEnd;
 };
@@ -52,6 +54,55 @@ std::atomic<uint32_t>   s_submitted{0}, s_vertexDone{0}, s_consumed{0}, s_lost{0
 uint32_t                s_value = 0;            // render thread
 Semaphore*              s_vertexWork = nullptr;
 Semaphore*              s_fragmentWork = nullptr;
+
+// debug_skip_cycle with debug_skip_frames below 150 (winapi/d3d9_device.cpp skipDraw, the same rule): every frame's GPU
+// time goes to the group its number belongs to; one "gpu_group:" line per round of all groups, so that rounds can be
+// compared in pairs. The last scene (the display's) is left out: its time holds the wait for the display buffer.
+struct SkipGroups
+{
+    std::vector<std::string> names;
+    std::vector<uint64_t>    vertexUs, fragmentUs;
+    std::vector<uint32_t>    frames;
+    uint32_t from = 0, length = 150, round = 0, first = 0;
+};
+SkipGroups              s_groups;
+uint32_t                s_frame = 0;            // render thread
+
+void groupLine(uint32_t lastFrame)
+{
+    SkipGroups& g = s_groups;
+    char text[900];
+    int c = snprintf(text, sizeof(text), "gpu_group: frames %u-%u (without: vertex/fragment ms, frames):",
+                     unsigned(g.first), unsigned(lastFrame));
+    for (size_t i = 0; i < g.names.size() && c > 0 && c < int(sizeof(text)) - 80; ++i)
+    {
+        const double n = std::max<uint32_t>(g.frames[i], 1) * 1000.0;
+        c += snprintf(text + c, sizeof(text) - c, " | %s %.2f/%.2f %u", g.names[i].c_str(), g.vertexUs[i] / n,
+                      g.fragmentUs[i] / n, unsigned(g.frames[i]));
+        g.vertexUs[i] = g.fragmentUs[i] = 0;
+        g.frames[i] = 0;
+    }
+    logInfo("%s", text);
+}
+
+void groupFrame(uint32_t frame, uint32_t vertexUs, uint32_t fragmentUs)
+{
+    static uint32_t s_last = 0;
+    SkipGroups& g = s_groups;
+    if (g.names.empty() || frame < g.from)
+        return;
+    const uint32_t at = (frame - g.from) / g.length, round = at / uint32_t(g.names.size());
+    if (s_last && round != g.round)
+        groupLine(s_last);
+    if (!s_last || round != g.round)
+        g.first = frame;
+    g.round = round;
+    s_last = frame;
+    const size_t i = at % g.names.size();
+    g.vertexUs[i] += vertexUs;
+    g.fragmentUs[i] += fragmentUs;
+    ++g.frames[i];
+}
 
 // debug_skip_cycle's window (perf::takeGpuSceneWindow).
 LwMutex*                s_windowLock = nullptr;
@@ -173,6 +224,8 @@ int fragmentEntry(void*)
         frameVertex += vUs;
         frameFragment += fUs;
         const bool last = e.last;
+        if (last)
+            groupFrame(e.frame, frameVertex - vUs, frameFragment - fUs);
         s_consumed.store(i + 1, std::memory_order_release);
         if (!last)
             continue;
@@ -234,9 +287,27 @@ void init(volatile unsigned int* notifications)
     s_vertexWork = new Semaphore("gpu_time_vertex", 0);
     s_fragmentWork = new Semaphore("gpu_time_fragment", 0);
     s_windowLock = new LwMutex("gpu_time_window");
+    const std::string list = Config::getString("debug_skip_cycle", "");
+    s_groups.length = uint32_t(std::min(std::max(Config::getInt("debug_skip_frames", 150), 1), 150));
+    s_groups.from = uint32_t(std::max(Config::getInt("debug_skip_from", 450), 1));
+    for (size_t at = 0; s_groups.length < 150 && at < list.size();)
+    {
+        const size_t end = std::min(list.find(',', at), list.size());
+        if (end > at)
+            s_groups.names.push_back(list.substr(at, end - at));
+        at = end + 1;
+    }
+    s_groups.vertexUs.resize(s_groups.names.size());
+    s_groups.fragmentUs.resize(s_groups.names.size());
+    s_groups.frames.resize(s_groups.names.size());
     (new Thread("gpu_vertex", &vertexEntry, nullptr, Thread::PriorityHigh, 16 * 1024, Thread::Cpu2))->start();
     (new Thread("gpu_fragment", &fragmentEntry, nullptr, Thread::PriorityHigh, 32 * 1024, Thread::Cpu2))->start();
     logInfo("gpu_time: every scene's vertex and fragment time is recorded");
+}
+
+void beginFrame(uint32_t index)
+{
+    s_frame = index;
 }
 
 void endScene(SceGxmContext* context, const SceGxmNotification* fragmentDone, uint32_t width, uint32_t height,
@@ -269,6 +340,7 @@ void endScene(SceGxmContext* context, const SceGxmNotification* fragmentDone, ui
     e.width = uint16_t(width);
     e.height = uint16_t(height);
     e.draws = draws;
+    e.frame = s_frame;
     e.depth = depth;
     e.last = last;
     // The caller's own notification must be written through its own object (it may live on).

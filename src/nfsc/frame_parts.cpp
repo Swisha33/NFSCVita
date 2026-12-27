@@ -256,6 +256,7 @@ namespace display
 // display_thread.cpp (overlap): MainLoop's calls.
 bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 address);
 void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, x86::reg32 address);
+void worldStepEnd(win32::WinApplication* app, x86::CPU& cpu);
 }
 
 namespace native
@@ -366,6 +367,8 @@ void simServiceRounded(win32::WinApplication* app, x86::CPU& cpu)
         const uint32_t t0 = frameparts::begin(cpu);                             \
         if (0x##a == 0x761150)                                                  \
             simServiceRounded(app, cpu);                                        \
+        else if (0x##a == 0x6a2610)                                             \
+            display::worldStepEnd(app, cpu);                                    \
         else                                                                    \
             sub_##a##_guest(app, cpu);                                          \
         frameparts::end(cpu, 0x##a, t0);                                        \

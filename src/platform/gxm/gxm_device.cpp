@@ -1052,6 +1052,7 @@ void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
 {
     frameShown = true;
     blitFrame = frameIndex;
+    gputime::beginFrame(frame.index);
     // A stretched back buffer without gamma and without the console curve can be drawn to the display directly.
     // (Before 2026-12-09 the console curve was not checked: Brightness exactly in the middle, ramp = identity, skipped
     // it and the picture jumped brighter there than on either side.)

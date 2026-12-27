@@ -213,6 +213,13 @@ MemMap* Texture::takeKept(uint32_t index, uint32_t* ticket)
 
 void Texture::keep(uint32_t index, MemMap* memory, uint32_t ticket)
 {
+    if (!MemMap::isGuestRange(memory->getBlockStart(), memory->getBlockSize()))
+    {
+        // A buffer outside the arena (memmap.cpp placeOutside: the arena is full) goes back once its upload is done.
+        waitTicket(ticket);
+        delete memory;
+        return;
+    }
     KeptLevels& k = KeptLevels::get();
     KeptLevel* level = new KeptLevel{ this, index, memory, memory->getBlockSize(), ticket, nullptr, nullptr };
     pf::LwLockGuard guard(k.mutex);
@@ -1291,6 +1298,18 @@ static Buffer::UnlockExtent s_unlockExtent = nullptr;
 void Buffer::setUnlockExtent(UnlockExtent extent)
 {
     s_unlockExtent = extent;
+}
+
+static Buffer::CreateLength s_createLength = nullptr;
+
+void Buffer::setCreateLength(CreateLength length)
+{
+    s_createLength = length;
+}
+
+UINT Buffer::createLength(const x86::CPU& cpu, UINT length)
+{
+    return s_createLength ? s_createLength(cpu, length) : length;
 }
 
 HRESULT Buffer::Unlock(WinApplication* app, x86::CPU& cpu)
