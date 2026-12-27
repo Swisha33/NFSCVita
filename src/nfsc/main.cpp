@@ -1320,10 +1320,30 @@ void feBotPresent(const std::string& control, const std::string& loaded, unsigne
     {
         static bool s_listLoaded = false;
         const bool listLoaded = loaded.find("FeWorldMapQuickList") != std::string::npos;
+        // bot_qr_event=N (test only): the list's selected entry (an index), kept beside the filter in 0x00a5ec78 (copied to
+        // [list + 0xe0] at 005ce2da, written back from 005c9bb0's result at 005caea6; -1 = none). Without it the list
+        // opens on a different event from run to run, so two runs are not the same race.
+        static const int qrEvent = pf::Config::getInt("bot_qr_event", -2);
+        static int32_t s_eventBefore = -2;
         if (!listLoaded)
+        {
             rc::st32(0x00a5ec74, x86::reg32(qrFilter));
+            s_eventBefore = int32_t(rc::ld32(0x00a5ec78));
+            if (qrEvent >= -1)
+                rc::st32(0x00a5ec78, x86::reg32(qrEvent));
+        }
         else if (!s_listLoaded)
-            pf::logInfo("bot_qr_filter: list opened with filter %d", int32_t(rc::ld32(0x00a5ec74)));
+            pf::logInfo("bot_qr_filter: list opened with filter %d, entry %d (the game's own: %d)",
+                        int32_t(rc::ld32(0x00a5ec74)), int32_t(rc::ld32(0x00a5ec78)), int(s_eventBefore));
+        else if (rc::ld32(0x00a977f4))
+        {
+            // The event under the cursor while the list is open (logged when it changes).
+            static uint32_t s_last = 0xfffffffe;
+            const uint32_t now = rc::ld32(rc::ld32(0x00a977f4) + 0xe0);
+            if (now != s_last)
+                pf::logInfo("bot_qr_filter: list cursor on entry %d", int32_t(now));
+            s_last = now;
+        }
         s_listLoaded = listLoaded;
     }
     // fe_bot_shot_s=N: also a screenshot every N seconds (0 = off).

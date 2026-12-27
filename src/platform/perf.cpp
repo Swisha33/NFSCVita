@@ -615,7 +615,7 @@ void stateSample()
             continue;
         if (info.status & SCE_THREAD_RUNNING)
             ++s.running;
-        else if (info.status & SCE_THREAD_READY)
+        else if (info.status & (SCE_THREAD_READY | SCE_THREAD_STANDBY))    // standby: next on its core, not running yet
             ++s.ready;
         else if (info.status & SCE_THREAD_WAITING)
         {

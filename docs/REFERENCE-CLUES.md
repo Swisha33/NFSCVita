@@ -69,3 +69,17 @@ problems is listed; addresses are for our NFSC.exe v1.4 (the Mac and Android por
   audio chunks.
 - Safehouse: 00730840 unmasks FPU exceptions (_controlfp(3, 0x8001f)) before CreateDevice; D3D9 masks them again
   unless D3DCREATE_FPU_PRESERVE.
+
+## PC mods checked for performance ideas (2026-12-26)
+
+No PC mod for Carbon targets the frame rate ("performance" mods on nfsmods.xyz change car performance). Two
+open-source mods document v1.4 addresses:
+- Extra Options (github.com/ExOptsTeam/NFSCExOpts, NFSCExtraOptions/dllmain.cpp): traffic density bytes 0x7a9e40 /
+  44 / 48 (already used), opponent count caps 0x4ac87d..., world animation speed float 0xa798b4 (45.0), sound /
+  music / voice switches 0xa631b8 / bc / c0, rain floats 0xa797d0.... Nothing for smoke, particles, shadows, LOD,
+  draw distance, pools or streaming.
+- NFS HD Reflections (github.com/AeroWidescreen/NFSHDReflections, SOURCE/NFSC): car cube size 0x70de39 (game: 256
+  or 16 by [0xa65340]), front-end cube 0x70de50, mirror 0x70db04 / 0x70db62, road reflection 0x71be28 / 0x71be2f /
+  0x71bdf1 / 0x71bdf8, picture-in-picture 0xa63b00 / 04, reflection LOD hooks 0x79fb5a / 0x79aedb / 0x79ae94,
+  traffic sign distance 0x79b257. The mod raises these; the port is CPU-bound and already skips the cube faces
+  nothing samples (frame_natives.cpp), so smaller targets gain nothing measurable.

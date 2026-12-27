@@ -2957,3 +2957,53 @@ window 24.6 / 25.0; two or more cars within 100 m 59 % / 62 % of the time; 0 err
 Same level as mix8 of 12-24 (16 kHz, 28.8 fps, cars close 100 % of the time); the 22 kHz runs were 26.5 (mix5).
 README figure changed from about 26 / 24 to about 29 / 25. No live picture in these two runs (the cfg had no
 periodic screenshot, look.sh only fetches the newest one): keep screenshot_every in race cfgs.
+
+## Stutter at the race launch: the render thread stood behind the display thread (2026-12-26/27)
+
+Quick Race, 8 cars, Low. From the pre-start camera to a few seconds after the launch every third present took
+80-95 ms (hitch_log: "resolve" 25-33 ms instead of 5-8, "lists" 31-39 instead of ~10, the render thread's CPU time
+only 20-25 ms): 23-38 presents of 70 ms and more per run in nine runs (hit1-hit7, psl*, lend0, mv0).
+
+What it was not:
+- Not the particles as such. With g_ParticleSystemEnable off (debug_poke=a6536c=0) the slow presents drop to 3 / 6
+  (hit3, hit5), but the particles only add the last few ms: ~200 draw calls at the launch (1715-1771 calls a frame
+  against 1539 without). Frame dump pd1: the peak triangle count is the pre-start camera (eight cars close up,
+  IDI_WORLDBONE_FX), the particles are one draw of 2288 vertices there.
+- Not fill rate: a size limit for the particle quads (65 / 40 / 25 % of the screen, runs psl65/40/25) gave 25 / 23 /
+  23 slow presents with the same breakdown; "scenes" stays at 1 ms. The setting was dropped again.
+
+What it is (sampler_thread=render, runs hit6, hit7, corel2, corel3; the sampler now records the status of a thread
+that is not running and has no wait type, and takes its stack): the render thread stands by (status 4,
+SCE_THREAD_STANDBY: it has work, in the middle of resolveFrame / memcpy / recordLists, and no core) for 12-17 ms at a
+time, twice per three frames. In those samples the display thread (priority 64, core 1, the render thread's core)
+runs in 93 %, the game thread on core 0 in ~40 %: it waits for the display call, 22-23 ms of a launch frame (10 ms
+of a normal race frame), and its core runs nothing. At the launch the display call (27 ms, half of it CPU) and the
+render thread (20 ms of CPU) do not fit on one core, the render thread falls a frame behind (three frame slots) and
+catches up two frames at once.
+
+Fix: `render_lend` (default on with core 3; platform/corelend.h, gxm_device.cpp, display_thread.cpp). The game
+thread moves the render thread to core 0 right before it blocks for the display call at MainLoop's frame end
+0x726310; the display thread moves it back to core 1 at the end of its call, before it wakes the game thread.
+- A mask of both cores does nothing: the kernel leaves the standing thread on core 1 (lend1 / lend0, gt93: 26
+  against 27 slow presents; the thread was on core 0 at 7-32 % of its checks). The mask has to exclude core 1.
+- gt97 / gt98, on and off alternating (mv1, mv0, ev1, tra1, trb0, trc1, trd0), 0 errors in all. The runs are not
+  one race: the list entry does not fix it (below), and two start grids came up, a long one (cars 3-26 m from the
+  bot at 0 s, "L") and a compact one (3-9 m, "C"). Slow presents by grid:
+  | | on | off |
+  |---|---|---|
+  | L | 1, 1 (mv1, ev1) | 19, 23 (trb0, trd0); earlier builds 27, 21, 28 (lend0, corel2, corel3) |
+  | C | 2, 1 (tra1, trc1) | 22 (mv0) |
+  Longest frame of the launch windows ~80 ms on against ~103 off.
+  Race fps by valid_race.py (mean / slowest window): L on 28.9 / 26.7 (mv1), L off 27.3 / 22.8 and 28.1 / 22.7;
+  C on 28.0 / 25.0 (trc1; tra1 invalid, five windows), C off 28.0 / 23.8 (mv0). The mean is unchanged within the
+  run-to-run spread; the slowest window (the launch) is 2-4 fps better.
+- Career soak with it (lendsoak, gt99, 25 min, the soak's own career): 0 crashes, 0 missing functions, the only
+  error line the soak cfg's unknown setting bot_trap_log; 28.5 fps mean in 3D (137 windows, min 21.5), battery 88 %
+  on the charger throughout. (The soak's "Aname differs from the backup" was the user's own play on 2026-12-26
+  between runs hit1 and hit2; the reference copy in work/soak_backup_1220 is updated.)
+- The log line "display_overlap: 10 s ..." ends with "core lent to the render thread N times, on it at P per mille of
+  its checks".
+
+Test tooling from this: `bot_qr_event=N` (the Quick Race list's entry, 0x00a5ec78; it does not fix the race), sampler: status of typeless
+waits (wait id 0xf5000000 | status) with stack, and "sampler: the sampled thread stood by in 2000 samples" with every
+thread's state in those samples; work/render_timeline.py prints the sampled thread ms by ms between frame marks.

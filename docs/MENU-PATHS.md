@@ -79,6 +79,12 @@ on the "Pursuit Knockout" filter), so index paths and R1 counts are unreliable. 
 14 pursuit tag, 15 pursuit knockout. In R1 order Sprint, Circuit, Checkpoint and Speedtrap
 come before Drift, Canyon, Pursuit Tag and Pursuit Knockout after it (R1/L1 skip empty types).
 
+`bot_qr_event=N` (test only, 2026-12-27): the list's entry, which the game keeps beside the filter (0x00a5ec78,
+-1 = none; log: "bot_qr_filter: list opened with filter 0, entry 3"). It does NOT make two runs the same race: with
+`bot_qr_filter=0` and `bot_qr_event=3` four runs in a row (tra1-trd0) still came up with two different start grids
+(cars 3-9 m or 3-26 m from the bot in the first "race_order: 0 s" line), as the runs without it did. Open: what else
+picks the race. Until then compare runs of the same grid only (the 0 s line tells them apart).
+
 Drift race with the test-only win (bot_drift_win, see below):
 
 ```

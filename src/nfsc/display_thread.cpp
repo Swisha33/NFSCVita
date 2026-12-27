@@ -33,6 +33,7 @@
 #include <lib/winapp.h>
 #include <winapi/d3d9_native.h>
 #include <platform/config.h>
+#include <platform/corelend.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/timeline.h>
@@ -180,6 +181,8 @@ int displayEntry(void* argument)
         pf::timeline::span(pf::timeline::KindDisplayCall, t0, t1);
         d.fpscr = readFpscr();
         std::atomic_thread_fence(std::memory_order_seq_cst);
+        // The game thread runs again on its core: the render thread goes back to this one first.
+        pf::corelend::lend(false);
         d.done->post();
     }
     return 0;
@@ -515,6 +518,11 @@ void overlapLine(win32::WinApplication* s_app, uint32_t now)
     for (unsigned i = 0; i < s_ov.siteCount && c > 0 && c < int(sizeof(text)) - 32; ++i)
         c += snprintf(text + c, sizeof(text) - c, " %06x %u/%.1f", unsigned(s_ov.sites[i]), unsigned(s_ov.siteN[i]),
                       double(s_ov.siteUs[i]) / 1000.0);
+    unsigned lends = 0, onCore = 0;
+    pf::corelend::counts(lends, onCore);
+    if (lends && c > 0 && c < int(sizeof(text)) - 64)
+        c += snprintf(text + c, sizeof(text) - c, "; core lent to the render thread %u times, on it at %u per mille of "
+                      "its checks", lends, onCore);
     if (c > 0 && c < int(sizeof(text)) - 64)
     {
         c += snprintf(text + c, sizeof(text) - c, "; allocator lock waits (block count/ms):");
@@ -1247,10 +1255,17 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         releaseAll(app, cpu, depth);
         if (s_hudAhead)
             hudAheadRun(app, cpu);
+        // This core is idle until the display call ends: the render thread, which stands behind the display thread
+        // on core 1, may use it (platform/corelend.h). Only at the frame end, the wait of every race frame.
+        const bool lend = site == 0x726310;
+        if (lend)
+            pf::corelend::lend(true);
         for (uint32_t slow = 1; !d.done->waitFor(2000); ++slow)
             if (slow <= 3)
                 pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
                             unsigned(slow * 2), unsigned(site));
+        if (lend)
+            pf::corelend::lend(false);
         retakeAll(app, cpu, depth);
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);

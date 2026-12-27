@@ -28,6 +28,15 @@ int sceKernelGetThreadContextForVM(SceUID thid, void* cpuRegisters, void* vfpReg
 int sceKernelGetCondInfo(SceUID cond, SceKernelCondInfo* info);   // in the stub, not in the headers
 }
 
+// platform/perf.cpp, declared here to keep the widely included perf.h out of the change (as gxm_render.cpp does): what
+// every thread does in one sample.
+namespace pf { namespace perf
+{
+void stateBegin();
+void stateSample();
+int stateReport(char* text, int size);
+}}
+
 namespace pf { namespace sampler
 {
 
@@ -304,6 +313,35 @@ uint32_t scanStack(uint32_t sp, uint32_t stackLo, uint32_t stackSize)
     return k;
 }
 
+// The sampled thread stands by (status 4: it has work, in the middle of its own code, and no core): what every other
+// thread does in those samples, a line per 2000 of them. Run corel1 (2026-12-26): 15 ms at a time at a race launch.
+void standbyStates()
+{
+    static uint32_t s_n = 0, s_logs = 0;
+    static bool s_begun = false;
+    if (!s_begun)
+    {
+        perf::stateBegin();
+        s_begun = true;
+    }
+    perf::stateSample();
+    if (++s_n < 2000)
+        return;
+    char text[1800];
+    perf::stateReport(text, sizeof(text));
+    // A log line holds ~1000 characters: the report in pieces.
+    if (++s_logs <= 40)
+    {
+        logInfo("sampler: the sampled thread stood by in %u samples; the threads in those samples (priority, last core, "
+                "ms run since the first of them, samples running/ready/waiting):", unsigned(s_n));
+        const int length = int(strlen(text));
+        for (int at = 0; at < length; at += 800)
+            logInfo("sampler: standby %d: %.800s", at / 800, text + at);
+    }
+    s_n = 0;
+    s_begun = false;
+}
+
 int samplerEntry(void*)
 {
     while (s_run.load(std::memory_order_relaxed))
@@ -337,13 +375,47 @@ int samplerEntry(void*)
                     s_stackWaitCount = 0;
                 }
             }
+            // A wait without a type (inside a system module: the graphics driver's own waits read as type 0, id -1)
+            // names nothing, so its stack is taken too: a stack record after the waiting sample, second word the pc
+            // (tools/samples_stack.py counts it under "wait <id>").
+            if (s_stack && (info.status & SCE_THREAD_STANDBY))
+                standbyStates();
+            uint32_t k = 0, pc = 0, lr = 0;
+            bool stacked = false;
+            if (s_stack && info.waitType == 0 && s_layout.sp >= 0 && sceKernelSuspendThreadForVM(target) >= 0)
+            {
+                if (getContext(target, s_cpu, s_vfp) >= 0)
+                {
+                    k = scanStack(s_cpu[s_layout.sp], uint32_t(uintptr_t(info.stack)), uint32_t(info.stackSize));
+                    pc = s_cpu[s_pcWord];
+                    lr = s_cpu[s_layout.lr];
+                    stacked = true;
+                }
+                sceKernelResumeThreadForVM(target);
+            }
             const uint32_t n = s_count.load(std::memory_order_relaxed);
-            if (n + 2 <= MaxSamples)
+            // The stack words start with lr; an id of -1 says nothing, so the thread's status goes there instead
+            // (0xf5000000 | status: 8 waiting, 256 suspended).
+            const uint32_t words = k + 1;
+            const uint32_t extra = stacked ? 2 + ((words + 1) & ~1u) : 0;
+            if (n + 2 + extra <= MaxSamples)
             {
                 s_samples[n] = WaitingSample | info.waitType;
-                s_samples[n + 1] = uint32_t(info.waitId);
-                s_count.store(n + 2, std::memory_order_relaxed);
+                s_samples[n + 1] = info.waitType == 0 && uint32_t(info.waitId) == 0xffffffffu
+                                 ? 0xf5000000u | (uint32_t(info.status) & 0xffffu) : uint32_t(info.waitId);
+                if (stacked)
+                {
+                    s_samples[n + 2] = StackSample | words;
+                    s_samples[n + 3] = pc;
+                    s_samples[n + 4] = lr;
+                    memcpy(s_samples + n + 5, s_stackWords, k * 4);
+                    if (words & 1)
+                        s_samples[n + 4 + words] = 0;
+                }
+                s_count.store(n + 2 + extra, std::memory_order_relaxed);
             }
+            if (s_count.load(std::memory_order_relaxed) - s_written >= ChunkWords)
+                writeSamples();
             continue;
         }
         if (sceKernelSuspendThreadForVM(target) < 0)

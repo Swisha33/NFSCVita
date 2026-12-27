@@ -1,3 +1,4 @@
+#include <platform/corelend.h>
 #include <platform/cores.h>
 #include <platform/config.h>
 #include <platform/gxm.h>
@@ -11,6 +12,7 @@
 #include "gpu_time.h"
 #include <psp2/gxm.h>
 #include <psp2/display.h>
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -40,6 +42,8 @@ static const float& consoleGamma()
 }
 
 namespace pf { namespace gxm {
+
+static void corelendNote();
 
 void Rect::unite(const Rect& r)
 {
@@ -821,6 +825,7 @@ void Device::Impl::run()
         if (frame && frame->resolve)
         {
             frame->resolve(*frame);
+            corelendNote();
             if (parts)
                 perf::renderPart(perf::RenderResolve, perf::now() - start);
         }
@@ -1078,6 +1083,7 @@ void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
     // The frame is not read after drawFrame: its last scene may let the game thread reuse it.
     const FrameRenderer::Shown drawn =
         frames.drawFrame(frame, &displaySurface[backBuffer], displaySync[backBuffer], stretched && gammaBits.load() == 0x3f800000 && consoleGamma() == 0.0f);
+        corelendNote();
     if (drawn.presentScene)
     {
         sceGxmBeginScene(context, 0, displayTarget, nullptr, nullptr, displaySync[backBuffer], &displaySurface[backBuffer],
@@ -1155,6 +1161,78 @@ Device::~Device()
 {
 }
 
+// ---- core lending (platform/corelend.h) --------------------------------------------------------------------------
+
+namespace
+{
+
+Thread*     s_lendThread = nullptr;
+LwMutex     s_lendLock("render_lend");
+bool        s_lent = false;
+unsigned    s_lends = 0, s_returns = 0;
+
+std::atomic<unsigned> s_lendOnGameCore{0}, s_lendNotes{0};
+
+void corelendSetup(Thread* thread)
+{
+    // Without core 3 the Direct3D queue thread shares core 1 and the layout was not measured: off there.
+    // Measured 2026-12-27 (same Quick Race entry, on / off / on / off): 2 and 1 presents of 70 ms and more at the race
+    // launch against 19 and 23; frames at the launch at most ~80 ms against ~103.
+    const bool on = Config::getBool("render_lend", true) && cores::hasCore3()
+                 && cores::core(cores::Game) != cores::renderCore();
+    logInfo("gxm: render_lend %s: the render thread %s core %d while the game thread waits for the display call",
+            on ? "on" : "off", on ? "moves to" : "does not use", cores::core(cores::Game));
+    if (on)
+        s_lendThread = thread;
+}
+
+}
+
+// Render thread, after a frame's resolve and after its draw: which core it is on (the share goes into the log line).
+static void corelendNote()
+{
+    if (!s_lendThread)
+        return;
+    s_lendNotes.fetch_add(1, std::memory_order_relaxed);
+    if (sceKernelGetCpuId() == cores::core(cores::Game))
+        s_lendOnGameCore.fetch_add(1, std::memory_order_relaxed);
+}
+
+}}
+
+namespace pf { namespace corelend
+{
+
+using namespace pf::gxm;
+
+void lend(bool on)
+{
+    if (!s_lendThread)
+        return;
+    s_lendLock.lock();
+    // The game thread's core alone, not both: with both allowed the kernel left the thread standing by on core 1 and
+    // nothing changed (runs lend1 / lend0: 26 against 27 slow presents); a mask without its core moves it at once.
+    if (s_lent != on && s_lendThread->setCpuMask(on ? cores::mask(cores::Game) : cores::renderMask()))
+    {
+        s_lent = on;
+        ++(on ? s_lends : s_returns);
+    }
+    s_lendLock.unlock();
+}
+
+void counts(unsigned& lends, unsigned& onGameCorePerMille)
+{
+    s_lendLock.lock();
+    lends = s_lends;
+    onGameCorePerMille = s_lendOnGameCore.exchange(0) * 1000u / std::max(1u, s_lendNotes.exchange(0));
+    s_lends = s_returns = 0;
+    s_lendLock.unlock();
+}
+
+}}
+
+namespace pf { namespace gxm {
+
 bool Device::init()
 {
     if (m_impl)
@@ -1176,6 +1254,7 @@ bool Device::init()
     m_impl->thread = new Thread("render", &Impl::threadEntry, m_impl, renderPriority, 256 * 1024,
                                 cores::renderMask());
     m_impl->thread->start();
+    corelendSetup(m_impl->thread);
     logInfo("gxm device ready: %dx%d", DisplayWidth, DisplayHeight);
     return true;
 }
