@@ -177,6 +177,7 @@ __attribute__((weak)) void installMixerSplit(win32::WinApplication& app);
 namespace display { void configure(); bool presentOnDisplayThread(const x86::CPU& cpu); void holdStarts(int delta); }
 void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);
 float botPackShare();       // race_cars.cpp
+float botPackHold();        // race_cars.cpp
 namespace sound { void configure(); }
 void flushOffloadPresent(win32::WinApplication* app);
 void installWidescreen(win32::WinApplication& app);
@@ -640,7 +641,7 @@ void engineUpdate(win32::WinApplication* app, x86::CPU& cpu)
     }
     float k = player || crew ? s_botPower : s_botOpponentPower;
     if ((player || crew) && share >= 0.0f)
-        k = 1.0f + (s_botPower - 1.0f) * share;
+        k = (1.0f + (s_botPower - 1.0f) * share) * nfsc::botPackHold();
     if ((player || crew) && (s_botPowerGear != 0.0f || s_botPowerGearMul != 1.0f))
     {
         // bot_power_gear: the factor grows with each gear above first ([engine + 0x7c]: 0 reverse, 1 neutral,

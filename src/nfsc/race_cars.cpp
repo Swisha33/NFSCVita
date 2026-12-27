@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <string>
 
@@ -261,8 +262,9 @@ bool inRace()
 
 // Setting race_pack_log (development, on with bot_pack): how close the player's car is to the other racers (crew car
 // included), sampled at every AI step, one line per 10 s of race. Setting bot_pack (development, for the test bot;
-// NOT tested on the device yet, standard power already keeps the bot among them): keeps it among them: its engine runs between x1 and x bot_power, by how far the middle car of the others is ahead,
-// and it uses the nitrous only while behind (main.cpp engineUpdate).
+// runs hb1-hb3 of 2026-12-27): keeps it among them: its engine runs between x1 and x bot_power, by how far the
+// middle car of the others is ahead, and it uses the nitrous only while behind (main.cpp engineUpdate); with
+// bot_pack_hold below 1 it also runs below x1 while it leads.
 struct Pack
 {
     struct Car { reg32 self; float along, distance; bool fresh; };
@@ -270,11 +272,11 @@ struct Pack
     unsigned count = 0;
     float    x = 0, y = 0, z = 0, dx = 0, dy = 0, dz = 0;   // player: position, unit direction of travel
     bool     known = false, moving = false;
-    float    power = 1.0f, ahead = 0.0f;
+    float    power = 1.0f, ahead = 0.0f, hold = 1.0f;
     reg32    race = 0;
     // 10 s sums
     uint32_t since = 0, samples = 0, inPack = 0;
-    double   nearest = 0, second = 0, in50 = 0, in100 = 0, middle = 0, powers = 0, leading = 0;
+    double   nearest = 0, second = 0, in50 = 0, in100 = 0, middle = 0, powers = 0, leading = 0, holds = 0;
 };
 Pack s_pack;
 
@@ -282,6 +284,22 @@ bool packDrive()
 {
     static pf::LazyBool setting;
     return setting.get("bot_pack", false);
+}
+
+// Setting bot_pack_hold (development, with bot_pack; default 1 = off): the bot's engine power while it leads. At
+// standard power the bot broke away in 5 of 16 Quick Races (the others 100-500 m behind, runs lp0a, lp0b, em3a,
+// em9b, em3b of 2026-12-27), which makes the race useless for a figure among other cars.
+float packHold()
+{
+    static float s_hold = -1.0f;
+    if (s_hold < 0.0f)
+    {
+        s_hold = std::min(std::max(float(atof(pf::Config::getString("bot_pack_hold", "1"))), 0.2f), 1.0f);
+        if (s_hold < 1.0f)
+            pf::logInfo("bot_pack_hold: the bot's engine runs down to x%.2f while it leads the middle car of the "
+                        "others by 10-60 m", double(s_hold));
+    }
+    return s_hold;
 }
 
 bool packLog()
@@ -427,6 +445,10 @@ void packStep()
     }
     // From x1 level with the middle car to the full power 80 m behind it.
     p.power = p.ahead <= 0.0f ? 0.0f : p.ahead >= 80.0f ? 1.0f : p.ahead / 80.0f;
+    // bot_pack_hold: from x1 with the middle car 10 m behind down to the setting's factor 60 m behind.
+    const float lead = -p.ahead - 10.0f;
+    p.hold = lead <= 0.0f ? 1.0f : 1.0f - (1.0f - packHold()) * std::min(lead / 50.0f, 1.0f);
+    p.holds += p.hold;
     ++p.samples;
     p.nearest += distance[0];
     p.second += distance[n > 1 ? 1 : 0];
@@ -444,10 +466,10 @@ void packStep()
     const double s = p.samples;
     pf::logInfo("race_pack: 10 s, %u other cars: nearest %.0f m, second %.0f m; within 50 m %.1f, within 100 m %.1f cars; "
                 "two or more within 100 m %.0f %% of the time; %.1f cars in front; the middle car %.0f m ahead; extra "
-                "power %.0f %%", n, p.nearest / s, p.second / s, p.in50 / s, p.in100 / s, p.inPack * 100.0 / s,
-                p.leading / s, p.middle / s, p.powers * 100.0 / s);
+                "power %.0f %%, held at x%.2f", n, p.nearest / s, p.second / s, p.in50 / s, p.in100 / s,
+                p.inPack * 100.0 / s, p.leading / s, p.middle / s, p.powers * 100.0 / s, p.holds / s);
     p.samples = p.inPack = 0;
-    p.nearest = p.second = p.in50 = p.in100 = p.middle = p.powers = p.leading = 0;
+    p.nearest = p.second = p.in50 = p.in100 = p.middle = p.powers = p.leading = p.holds = 0;
     p.since = now;
 }
 
@@ -511,6 +533,12 @@ void packSample(win32::WinApplication* app, x86::CPU& cpu, reg32 self)
 float botPackShare()
 {
     return packDrive() ? s_pack.power : -1.0f;
+}
+
+// main.cpp engineUpdate: bot_pack_hold's factor for the bot's engine (1 without bot_pack or while not leading).
+float botPackHold()
+{
+    return packDrive() ? s_pack.hold : 1.0f;
 }
 
 namespace native

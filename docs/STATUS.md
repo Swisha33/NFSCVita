@@ -3007,3 +3007,49 @@ thread moves the render thread to core 0 right before it blocks for the display 
 Test tooling from this: `bot_qr_event=N` (the Quick Race list's entry, 0x00a5ec78; it does not fix the race), sampler: status of typeless
 waits (wait id 0xf5000000 | status) with stack, and "sampler: the sampled thread stood by in 2000 samples" with every
 thread's state in those samples; work/render_timeline.py prints the sampled thread ms by ms between frame marks.
+
+## After the launch fix: where the race stands, and what did not help (2026-12-27)
+All on Quick Race, Low, standard power, builds gt100-gt103 (16e8834 plus diagnostics), 0 errors apart from the
+attract movie's two lines, battery 88 % on the charger in every run.
+- New in the hitch log (`hitch_log=on`): "hitch: 10 s, N presents came 41.7 ms or more after the one before, M of them
+  58 ms or more (longest X)": every late picture, whatever held it up (frame_parts.cpp). A race of 120 s has 200-530
+  late presents (6-15 % of the frames), 23-72 of them two refreshes late.
+- Lending the core at every barrier site instead of the frame end only (runs rsb1, lf1, lf2, lp1a, lp1b): lends in
+  every frame (263-291 per 10 s against 102-136), the render thread's standby 1.30 against 1.53 ms a frame with the
+  sampler on, but the races are the same: 28.9 29.1 29.1 28.7 fps (11 windows) against 28.9 29.2 (mv1, ev1), 0-1 slow
+  presents in both. Not taken; the tree keeps the frame-end site.
+- What a long game-thread frame is made of (hitch_ms=55, runs lf1, lf2: ~105 frames over 55 ms and ~35 over 66 ms in
+  130 s of race): the largest part is "outside the calls" in 45 of 104, then the loading service 6b68d0 (18), the
+  sound update 521fe0 (15, 30-47 ms: the sound lock), 7dcd20 (12), the streamer 7a7e10 (9, up to 58 ms), the sim
+  5612c0 (5; the first frame after GO is 135-140 ms with 90 ms of sim). 7a7e10, 7dcd20 and 6b68d0 hold barrier
+  sites (7a7060, 7a2a20, 6ad8f0): their long times, like "outside", are the wait for the display call. A display
+  call of 30-48 ms (a temporary line, not in the tree) spent 15-25 ms waiting for a frame slot, i.e. for the GPU or
+  for the 30 cap: the long frames are mostly back-pressure from the picture side, one missed refresh each.
+- Slow windows are now the ones where the display waits for the GPU: per 10 s window the share of frames that waited
+  is 0-24 % at 29.3-30.0 fps, 33-50 % at 28.2-28.6, 55-76 % at 27.2-27.8, ~100 % in the launch window (24-25 fps).
+- Window by window at equal traffic (work/pair_stats.py) the race is at the cap now: 29.2-29.9 fps a run, each car
+  within 100 m costs 0.04-0.09 fps (0.70 on 12-22).
+- Car reflection at half rate (`envmap_interval` above 6, a face every second frame; tried, not in the tree): 300
+  faces per 600 frames instead of 600. No gain seen, but NOT settled: three of the four races (em3a, em9b, em3b) were
+  invalid (the bot led alone); the one valid race with it, em9a, had 29.0 fps, as the valid ones without (28.7-29.1).
+- The launch (three 10 s windows after "race_order: 0 s", work/launchcmp.py; the lowest of the three): 24.3-26.2 fps
+  in 13 runs with render_lend on (mean 25.1), 21.7 and 22.2 with it off (lp0a, lp0b, same build gt102): the fix is
+  worth about 3 fps there. The GPU is waited for in ~85-100 % of that window's frames, 32-53 thousand triangles a
+  frame against 21-32 later.
+  `race_car_lod=1` (opponents one model level lower, 1..4 -> 2..4): 24.1 25.6 25.7 (cp1, cl1a, cl1b; mean 25.1): NO
+  gain, and in the close-ups before the start the opponents' bodies are visibly angular (shots cp1). Stays off.
+- One frame 1.2 s after GO taken apart (debug_frame_dump, run fd1, frame 2551: 2100 draws; 150 and 300 frames later
+  1097 and 1038): world with normal map 585 draws (207-248 later), opponents (IDI_CAR_FX lowlod) 317 draws for seven
+  cars (81 and 10 later), prelit world 156 (20, 13), plain world 288 (174, 122), the player's car 58, seven skinned
+  draws (IDI_WORLDBONE_FX: the flag girl), particles 2. The launch is heavy because the whole grid and a long street
+  are in view, not because of smoke.
+- gpu_time caveat: the display target's scene ("960x544#0") counts the wait for its display buffer as fragment time
+  (fStart = the scene before it ending), so it reads 11 ms in a capped window (pd2, before the start) against 2.6-3.1
+  when the GPU is the limit; "GPU busy" of such a window is too high by the same amount.
+- Test races: at standard power the bot broke away in 5 of 16 Quick Races of this day (lp0a, lp0b, em9b, em3b: a clean
+  start, first at 15 s with 9.5-9.7 % of the race against 5.7-8.3 %; em3a later): invalid for a figure among other
+  cars. New `bot_pack_hold` (with `bot_pack=on`; default 1 = off): the bot's engine
+  runs down to that factor while it leads the middle car of the others by 10-60 m ("race_pack:" lines end with
+  "held at xN"). Runs hb1-hb3 (gt104, bot_pack=on, bot_pack_hold=0.6): all valid, two or more cars within 100 m
+  97-100 % of the time; in hb2 and hb3 the bot led by 59-98 m after the start, ran at x0.60-0.75 and was back in
+  the pack within 30 s. 28.7 29.2 28.6 fps, slowest window 26.7 27.6 25.5. Test races use these two lines from now on.

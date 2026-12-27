@@ -17,6 +17,7 @@
 #include <recomp.h>
 #include <x86.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -60,6 +61,7 @@ uint32_t s_frames = 0, s_sinceUs = 0;
 // largest parts ("hitch:" lines, at most 20 per 10 s), to find the 80-1000 ms frames of AI races (runs sr_*).
 uint32_t s_frameUs[PartCount] = {};
 uint32_t s_lastFrameEnd = 0, s_hitchLogs = 0, s_hitchSince = 0;
+uint32_t s_latePresents = 0, s_latePresents4 = 0, s_latePresentMaxUs = 0;
 
 void hitchCheck(uint32_t now)
 {
@@ -88,12 +90,22 @@ void hitchCheck(uint32_t now)
                         q[pf::perf::RenderCpu] / 1000.0, unsigned(q[pf::perf::RenderSceneCount]),
                         unsigned(q[pf::perf::RenderDrawCount]));
         }
+        // Every late present, whatever held it up: what the screen shows (a picture held for three refreshes or more).
+        ++s_latePresents;
+        s_latePresentMaxUs = std::max(s_latePresentMaxUs, p->intervalUs);
+        if (p->intervalUs >= 58000)
+            ++s_latePresents4;
         pf::perf::popSlowPresent();
     }
     const uint32_t frameUs = s_lastFrameEnd ? now - s_lastFrameEnd : 0;
     s_lastFrameEnd = now;
     if (now - s_hitchSince >= 10000000u)
     {
+        if (s_hitchSince && pf::perf::hitch())
+            pf::logInfo("hitch: 10 s, %u presents came %.1f ms or more after the one before, %u of them 58 ms or more "
+                        "(longest %.1f ms)", unsigned(s_latePresents), pf::perf::HitchUs / 1000.0,
+                        unsigned(s_latePresents4), s_latePresentMaxUs / 1000.0);
+        s_latePresents = s_latePresents4 = s_latePresentMaxUs = 0;
         s_hitchSince = now;
         s_hitchLogs = 0;
     }
