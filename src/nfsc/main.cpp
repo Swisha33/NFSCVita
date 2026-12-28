@@ -1167,6 +1167,22 @@ void timelinePresent(win32::WinApplication* app)
     pf::timeline::poll();
 }
 
+// The Video menu's World Detail [0xa65370] (0-3; 007110c0 treats 2 and 3 alike) above 1 makes a race's textures need over
+// 110 MB of graphics memory (level 1: 49 MB): the race load ended in "out of texture memory" and a call to address 0 (run
+// r92 with a player's settings, 2026-12-28; hi_env2, 2026-12-15). Setting world_detail_max (default 1; 3 = the game's).
+void worldDetailPresent()
+{
+    static pf::LazyInt s_max_setting;
+    const int s_max = s_max_setting.get("world_detail_max", 1);
+    const x86::reg32 level = rc::ld32(0x00a65370);
+    if (s_max < 0 || level > 3 || level <= x86::reg32(s_max))
+        return;
+    rc::st32(0x00a65370, x86::reg32(s_max));
+    static uint32_t s_logged = 0;
+    if (s_logged++ < 10)
+        pf::logInfo("video options: World Detail %u -> %d (setting world_detail_max)", unsigned(level), s_max);
+}
+
 // Setting sim_hz (default 30 since 2026-12-15, user drive test; 60 = the game): the rate of the fixed simulation steps. The sim service 00761150 runs
 // floor(acc * [0x9ec0a8]) steps of [0x9ebb6c] seconds (max 8), and 0076ad60 makes each step's time from
 // [0x9ebb6c]; nothing else reads either constant. At ~19 fps a 60 Hz sim runs ~3 steps per drawn frame (~3.6 ms
@@ -2208,6 +2224,7 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     racingResolutionPresent(app);
     poolFillPresent(app);
     simRatePresent(app);
+    worldDetailPresent();
     timelinePresent(app);
     if (app->getMemory<uint32_t>(0x00a99bbc) != 3)
         pf::video::releaseCache();             // a movie's decoder stays only while in the front end

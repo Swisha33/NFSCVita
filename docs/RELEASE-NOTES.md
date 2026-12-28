@@ -1,5 +1,47 @@
 # Release notes
 
+## v0.9.2 — Steady Lights (pre-release)
+
+**Three crashes when memory runs out are fixed, and the lights and the start girl behave as they should.** Update from the
+launcher, or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay.
+Required plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **The game closing itself at a race load after longer play ("guest memory exhausted").** A large car texture found
+  no free range of its size. It now gets memory of its own.
+- **The game closing itself at a race load on Medium details when graphics memory was full.** The game can now borrow
+  the memory kept back for the movie player. If a movie starts while that memory is borrowed, it may play more slowly.
+- **The game closing itself at a race load with World Detail turned up in the Video options.** The two highest steps need
+  more graphics memory than the Vita has. World Detail now stays at the step Medium and High use; a higher choice is
+  set back (`world_detail_max` in `nfscvita.cfg`).
+- **The yellow lamps on the bend signs blinked unevenly and sometimes stopped.** The clock behind them got only about half
+  its time. They now blink at their proper rate. Smoke, rain and moving textures use the same clock and also run at full
+  speed again.
+- **Streetlights going off and on at the start of a race.** The original game draws at most 64 light glows at a time and
+  leaves out the rest; there is now room for 256.
+- **The start girl was distorted for a frame or two** in the scene before a race.
+
+### Improved
+- **Less stutter at the race start.** The part that draws the picture now uses a processor core the game leaves idle while
+  it waits.
+- **Less work for the graphics chip:** scenery that is completely transparent is no longer shaded, and the sky is
+  cheaper to draw.
+- **Changing settings in the in-race options pages writes the settings file once** instead of once for every value.
+
+### Tested
+- 40 minutes of career on Medium (10 races, about 28.5 fps) and 7 minutes of free roam (about 30 fps) without a crash,
+  and a race with 26 MB of graphics memory taken away on purpose. These runs used the test builds of the last two days.
+
+### Known issues
+- Medium and High details use much more graphics memory than Low. If the game closes itself, please send
+  `ux0:data/NFSCVITA/nfscvita.log` and try Low.
+- On Medium details, parts of the map can appear late while driving.
+- Neighbouring yellow lamps blink out of step with each other; the original game does that too.
+- Very rarely the game can stay on a loading screen when returning to the safe house. The log records what the loader was
+  waiting for; if it happens to you, please send the log.
+- The first movie (the EA logo) still starts with a short pause (about 0.3 s): it sets up the decoder.
+- `frame_rate=60` makes races no faster; it only helps where the game already runs above 30 fps (free roam).
+
 ## v0.9.1 — Clear Signal (pre-release)
 
 **Sound no longer repeats itself in busy races, the eighth racer has a car again, and two crashes are fixed.** Update

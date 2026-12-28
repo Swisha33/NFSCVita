@@ -270,6 +270,10 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
   when it was won, so `cross` repeats the same race (gsoak: one circuit race 4 times). Career runs therefore use the
   list, one race further each time: `WorldMapMain=wait wait wait start wait wait,FeWorldMapQuickList=shot rightv shot
   cross` (work/nfscvita_career2.cfg).
+- Steering the map cursor (2026-12-28, runs mc1 / mc2 / mv6): `sleft` / `sright` / `sup` / `sdown` move it about 60 pixels a
+  step and it snaps to a nearby event, but the way depends on the frame times: the same steps reached the boss Wolf's race
+  in mc2 and a normal sprint in mv6. Not usable to pick a certain event. For story movies start a new career instead
+  (work/newcareer_movie.sh: seq01 after 1 min, seq02 after 2.5 min).
 - PC (same menus, for mapping them live): Enter accept, Esc back, Space quick list, 1 territory control, 2 legend (a held 2 minimized the window once).
   Synthetic key presses must be held ~0.25 s, a plain tap does not register on the title screen.
 

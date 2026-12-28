@@ -26,11 +26,11 @@
 
 </div>
 
-> **Version 0.9.1, pre-release: sound is mixed at 16 kHz and no longer repeats itself in busy races, the eighth racer has a car again, crashes at a race load and on leaving the in-race Video options are fixed, there are fewer short stalls while driving, the race display is drawn beside the 3D view, a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
+> **Version 0.9.2, pre-release: three crashes when memory runs out are fixed, the yellow lamps and streetlights no longer cut out, the race-start girl is no longer distorted, race starts stutter less, sound is mixed at 16 kHz and no longer repeats itself in busy races, the eighth racer has a car again, crashes at a race load and on leaving the in-race Video options are fixed, there are fewer short stalls while driving, the race display is drawn beside the 3D view, a stuck main menu after the online login is fixed, the mouse arrow in the menus and the keyboard's wrong "crew name" line are gone, career movies play smoothly again (the video decoder always has its memory), the track streaming pool is as large as on PC (70 MB, the city's 72 MB texture section loads in pieces), buttons work again after cancelling the login keyboard, crash fixes for long career sessions (leaving a race, the end of a race, the start of a movie), movies start without a stutter and the start-screen movie plays smoothly, settings changed in a race are saved, the on-screen keyboard closes after Done (online sign-in), races with many AI cars no longer freeze, and the
 > game can update itself.** Quick Races among the AI cars run at about 29 fps on Low, about 25 in the slowest
 > stretches (measured 2026-12-26 on v0.9.1 in our test race, with the test car driving among the other cars; the higher figures
-> this README gave before, up to 28, came from tests that did not check that). High is slower and has not been measured
-> this way yet.
+> this README gave before, up to 28, came from tests that did not check that). Medium runs at about 27 to 28 fps in the same
+> race. High is slower and has not been measured this way yet.
 > **DMR is required** (see Requirements). Online play works on the
 > [Warehouse](https://warehouse.games) community server (see [Online play](#online-play-optional)). The career (players
 > have beaten the first boss and gone on), races, free roam and police chases work. In free roam the game holds its
@@ -229,6 +229,7 @@ in its Options menu and are kept between starts.
 |---------|--------|--------|
 | `cpu_clock` | `0` (default), `333`, `444`, `500` | `0` leaves the CPU clock to PSVshell; the others set it at start |
 | `gfx_detail` | `low` (default), `medium`, `high` | The game's detail preset, applied on the next start after a change; changes made in the game's Video options are kept after that. Free-roam speed: about 29 / 29 / 28 fps; Quick Race among AI cars about 29 fps on Low; High is slower, not measured among other cars yet (High uses Medium's world detail, which keeps it within memory) |
+| `world_detail_max` | `1` (default), `0` to `3` | Highest World Detail the game's Video options may use. `2` and `3` need more graphics memory than the Vita has and crash at the loading of a race with AI cars |
 | `motion_blur` | `off` (default), `game` | Motion blur (High preset) costs about a quarter of the speed in races; `game` keeps the Video options' choice |
 | `shader_detail` | `game` (default), `vita` | `game` keeps the Video options' choice (Medium and High draw per-pixel road lighting); `vita` keeps the Low preset's level |
 | `racing_resolution` | `640x480` (default), `960x544`, `manual` | Resolution races are drawn in. `640x480` and `960x544` (the Vita's screen) are fixed, the Video options cannot change them; `manual` takes the Video options' choice. `960x544` is sharper but runs at about 25 fps in free roam where `640x480` holds 30; High picks 800x600, which nearly halves the speed |
@@ -286,7 +287,8 @@ in its Options menu and are kept between starts.
 - Movies play at about half speed without the `.mp4` copies from the converter (see [Movies](#movies-optional)). With
   them they play at full speed (intro movies 30 fps, the start-screen movie 20 fps); only the first movie (the EA
   logo) starts with a short pause of about 0.3 s.
-- Memory is tight. The track streaming pool has the PC's size (70 MB with DMR); the car pool is smaller (46 MB, PC
+- Memory is tight, most of all on Medium and High details (if the game closes itself, please send the log and try
+  Low). The track streaming pool has the PC's size (70 MB with DMR); the car pool is smaller (46 MB, PC
   65), which is enough for all eight racers of a race, and the world can fill in late after a fast move into a new area. Small scenery is drawn to half the PC's distance
   by default for speed: `scenery_scale=1` draws it as far as the PC does. Report crashes with the log, please.
 - Very rarely the game can stay on a loading screen when returning to the safe house (seen once in several hundred

@@ -3135,3 +3135,8 @@ Builds gt105-gt109, Quick Race, battery 89 % on the charger in every run, 0 erro
      tested). Proof with `debug_gpu_squat_kb=26624` (gt124): off (sq0) the same crash in the first race load; on (sq1) 11
      chunks borrowed, race to the end, no errors, 27.0 fps.
   Vertex/index data peaks at 45-52 MB on Medium, 33 MB on Low (lw1).
+- **World Detail above 1 crashes at a race load** (run r92, 2026-12-28, first v0.9.2 build): a player's registry with
+  g_WorldLodLevel 3 (gfx_detail unchanged, so no preset is written over it): textures 113 MB, everything incl. the movie
+  reserve used up, call to address 0. Test cfgs whose gfx_detail differs from the registry's VitaDetail overwrite the
+  value, so no earlier run saw it. Fix: main.cpp worldDetailPresent keeps [0xa65370] at `world_detail_max` (default 1).
+  Same registry with it (r93): textures 48 MB, no errors, 26.3 fps (the player's other options near maximum).
