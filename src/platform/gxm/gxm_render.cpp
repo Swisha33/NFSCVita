@@ -426,6 +426,20 @@ bool GpuHeap::addChunk(uint32_t minimum)
                     unsigned(UserFloor / 1024), unsigned(freeUser / 1024));
         }
     }
+    if (uid < 0 && (phycont || m_type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW))
+    {
+        // Everything else is full: the movie decoder's phycont reserve, in the smallest chunks. A vertex buffer that
+        // fails ends the game (a race load on Medium details, run cs30 2026-12-28: 173 KB missing, 18 MB in the reserve);
+        // a movie without the reserve plays from the software decoder. The chunk goes back once it is empty (trimEmpty).
+        // Setting gpu_reserve_borrow (default on).
+        static const bool s_borrow = Config::getBool("gpu_reserve_borrow", true);
+        size = alignUp(std::max<uint32_t>(minimum, 1024u * 1024u), 1024u * 1024u);
+        if (s_borrow)
+            uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, &size, minimum);
+        if (uid >= 0)
+            logInfo("gxm: %s heap: all other memory used up, +%u KB chunk from the movie decoder's reserve", m_name,
+                    unsigned(size / 1024));
+    }
     if (uid < 0)
         return false;
     void* base = nullptr;
@@ -617,6 +631,12 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
     logInfo("gxm: sky draws %s (sky_draw_order=%s)", m_skyLate ? "after the opaque world" : "in game order",
             m_skyLate ? "late" : "game");
     m_sortToggle = uint32_t(std::max(0, Config::getInt("debug_sort_toggle", 0)));
+    // debug_gpu_squat_kb: takes that much video memory out of use, to test what happens when it runs out.
+    const int squat = Config::getInt("debug_gpu_squat_kb", 0);
+    if (squat > 0)
+        logInfo("gxm: debug_gpu_squat_kb: %d KB of video memory taken: 0x%08X", squat,
+                unsigned(sceKernelAllocMemBlock("squat", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                                alignUp(uint32_t(squat) * 1024u, 256u * 1024u), nullptr)));
     m_textureHeap = new GpuHeap("gxm_textures", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 16 * 1024 * 1024,
                                 SCE_GXM_MEMORY_ATTRIB_RW);
     // Phycont memory: nothing else uses that pool, and every MB the buffers leave in main memory goes to the guest

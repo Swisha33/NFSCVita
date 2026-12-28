@@ -1209,7 +1209,7 @@ HRESULT Buffer::Lock(WinApplication* app, x86::CPU& cpu, UINT offset, UINT size,
     {
         // Evicted (evictShadows): back from the GPU copy, which holds every byte written so far.
         m_shadow = new MemMap(m_size ? m_size : 1, MemMap::Low, pf::perf::AllocBuffer);
-        memcpy(host(m_shadow->getBlockStart()), m_storage->data, m_size);
+        memcpy(host(m_shadow->getBlockStart()), m_storage->data, std::min<UINT>(m_storage->size, m_size));
     }
     if (m_locks++ == 0)
     {
@@ -1300,6 +1300,11 @@ void Buffer::setUnlockExtent(UnlockExtent extent)
     s_unlockExtent = extent;
 }
 
+// Set in a lock's flags when the UnlockExtent hook cut it to the bytes written: the rest of the discarded buffer is
+// undefined, so its new GPU copy needs room for these bytes only (store). Whole copies filled the GPU buffer heap once the
+// glow batch held 512 quads: 88 KB for each view's few dozen (career run cs29, 2026-12-28, over 900 failed allocations).
+static const DWORD TrimmedLock = 0x80000000u;
+
 static Buffer::CreateLength s_createLength = nullptr;
 
 void Buffer::setCreateLength(CreateLength length)
@@ -1331,7 +1336,10 @@ HRESULT Buffer::Unlock(WinApplication* app, x86::CPU& cpu)
     {
         const uint32_t written = s_unlockExtent(cpu, guest(), m_shadow->getBlockStart(), m_lockSize);
         if (written <= m_lockSize)
+        {
             m_lockSize = written;
+            m_lockFlags |= TrimmedLock;
+        }
     }
     store(m_lockOffset, m_lockSize, m_lockFlags);
     return D3D_OK;
@@ -1346,7 +1354,9 @@ void Buffer::store(UINT offset, UINT size, DWORD flags)
         unlockStats(m_size, size, flags, m_usage);
         // Frames in flight read the current copy: a new one with every byte the guest has written (with
         // D3DLOCK_DISCARD only the locked range: the rest of a discarded buffer is undefined).
-        render::BufferStorage* fresh = gpu().createBuffer(m_size);
+        // A trimmed one is as large as its bytes (rounded up to 1 KB, for fewer hole sizes).
+        const UINT room = discard && (flags & TrimmedLock) ? std::min((offset + size + 1024) & ~1023u, m_size) : m_size;
+        render::BufferStorage* fresh = gpu().createBuffer(room);
         if (fresh)
         {
             if (discard)
@@ -1357,6 +1367,21 @@ void Buffer::store(UINT offset, UINT size, DWORD flags)
             m_storage = fresh;
             return;
         }
+    }
+    if (offset + size > m_storage->size)
+    {
+        // The current copy was made for a shorter trimmed write.
+        render::BufferStorage* whole = gpu().createBuffer(m_size);
+        if (whole)
+        {
+            memcpy(whole->data, shadow, m_size);
+            gpu().release(m_storage);
+            m_storage = whole;
+            return;
+        }
+        if (offset >= m_storage->size)
+            return;
+        size = m_storage->size - offset;
     }
     unlockStats(0, size, flags, m_usage);
     memcpy(static_cast<uint8_t*>(m_storage->data) + offset, shadow + offset, size);
@@ -1408,7 +1433,10 @@ bool Buffer::unlockPrivate(const x86::CPU& cpu, UINT& offset, UINT& size, DWORD&
     {
         const uint32_t written = s_unlockExtent(cpu, guest(), m_private->getBlockStart(), m_privateSize);
         if (written <= m_privateSize)
+        {
             m_privateSize = written;
+            m_privateFlags |= TrimmedLock;
+        }
     }
     offset = m_privateOffset;
     size = m_privateSize;
@@ -1423,7 +1451,7 @@ void Buffer::upload(UINT offset, UINT size, DWORD flags, const void* bytes)
     if (!m_shadow)
     {
         m_shadow = new MemMap(m_size ? m_size : 1, MemMap::Low, pf::perf::AllocBuffer);
-        memcpy(host(m_shadow->getBlockStart()), m_storage->data, m_size);
+        memcpy(host(m_shadow->getBlockStart()), m_storage->data, std::min<UINT>(m_storage->size, m_size));
     }
     memcpy(host(m_shadow->getBlockStart()) + offset, bytes, size);
     m_unlockUs = sceKernelGetProcessTimeWide();

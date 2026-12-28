@@ -3113,7 +3113,7 @@ Builds gt105-gt109, Quick Race, battery 89 % on the charger in every run, 0 erro
 - **Streetlights going off and on at the launch.** The glow batch 0xb4cf28 holds 128 quads (2 per glow) in the original
   and drops the rest; near the start up to 268 are wanted. Run fl128: up to 76 views full in 10 s. main.cpp
   flareBatchLength raises it to 512 (setting `flare_quads`), only the used part is uploaded: never full (fl512, fl3).
-  Whether 512 costs speed is not settled (no paired runs with comparable traffic).
+  512 costs no speed: 27.2 and 27.9 fps against 27.0 and 27.6 with 128 (gt121, Medium, runs fq*).
 - **Yellow lamps "sometimes they blink, sometimes they stop"** (user, gt115). The display call's clock step [0xa996f8]
   was cleared by the frame end 006a2610 while the overlapped call still ran. Everything the display call animates by itself
   uses it (lamp switches, particles, rain, scrolling textures). Fix: display_thread.cpp worldStepEnd / worldStepDone,
@@ -3123,3 +3123,15 @@ Builds gt105-gt109, Quick Race, battery 89 % on the charger in every run, 0 erro
   No lamp dropped out of the light list in any run (0 gaps). gt117 (bl2) did nothing: s_started ends at 0x699230,
   before the frame end.
 - **Low and Medium** (gt113, valid races): Low 28.9 and 29.3 fps, Medium 28.1 and 27.4.
+- **The lamp clock equals the game's own clock** ([0xa62f04]), slow motion included: 636.9 s each over 68 windows (cs29).
+- **Free roam and career with the new drawing** (gt120, Medium): 7 min free roam 29.8 fps (fr28), 40 min career, 10
+  races, 28.5 fps (cs28); no errors but the known last frame of the attract movie.
+- **Graphics memory full on Medium** (career runs cs29, cs30). Two faults:
+  1. Every glow upload took 88 KB (512 quads) for a few dozen used ones: 900+ failed allocations, rescued. Now an upload cut
+     by the UnlockExtent hook takes only its own bytes (d3d9_resources.cpp TrimmedLock).
+  2. A race load found no 173 KB for a vertex buffer and the game stopped (call to address 0), with 18 MB free in the
+     movie decoder's phycont reserve. The heaps now borrow from it in 1 MB chunks when all else is full (gxm_render.cpp
+     addChunk, setting `gpu_reserve_borrow`); a movie that then finds too little should play from the software decoder (not
+     tested). Proof with `debug_gpu_squat_kb=26624` (gt124): off (sq0) the same crash in the first race load; on (sq1) 11
+     chunks borrowed, race to the end, no errors, 27.0 fps.
+  Vertex/index data peaks at 45-52 MB on Medium, 33 MB on Low (lw1).

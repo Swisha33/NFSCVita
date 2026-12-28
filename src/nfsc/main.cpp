@@ -1888,6 +1888,11 @@ void blinkLog(const x86::CPU& cpu)
     }
     if (now - s_since < 10000000u)
         return;
+    // [0xa62f04]: the game clock in ticks, which 006a2610 advances by every step, slow motion included.
+    static x86::reg32 s_ticks = 0;
+    const x86::reg32 ticks = rc::ld32(0x00a62f04);
+    pf::logInfo("blink: the game's own clock ran %.2f s", double(x86::reg32(ticks - s_ticks)) * rc::ldf32(0x009cbc14));
+    s_ticks = ticks;
     pf::logInfo("blink: %.2f s of game time in %.2f s; %u lights known, seen %u times, %u gaps; switches (changes, "
                 "shortest-longest ms): %u %u-%u, %u %u-%u, %u %u-%u, %u %u-%u", double(s_step),
                 double(now - s_since) / 1.0e6, unsigned(s_lights.size()), unsigned(s_seen), unsigned(s_gaps),
