@@ -25,8 +25,10 @@ public:
     GpuHeap(const char* name, SceKernelMemBlockType type, uint32_t chunkSize, uint32_t attributes);
     ~GpuHeap();
     void* allocate(uint32_t size, uint32_t alignment, bool grow = true);   // null when no block fits (or can be added)
+    static bool onlyReserveLeft();        // a new chunk would come from the movie decoder's reserve
     void free(void* pointer);
     uint32_t largestHole() const;
+    uint32_t holesFor(uint32_t size) const;       // blocks of that size the holes can take
     void appendHostUse(std::string& line, const char* name) const;
     uint32_t usedBytes() const { return m_usedBytes; }
     uint32_t totalBytes() const { return m_totalBytes; }
@@ -166,6 +168,9 @@ public:
     void* allocateTexture(uint32_t bytes, uint32_t alignment);
     void* allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignment);
     bool waitForPending();
+    // How many textures of that size still find memory: holes, then the ways addChunk grows the heap. Any thread that
+    // holds the execution lock.
+    uint32_t texturesFit(uint32_t bytes) const;
     void appendHostUse(std::string& line) const;
     // Bytes in use and reserved in the texture and buffer heaps together.
     void heapBytes(uint32_t& used, uint32_t& total) const

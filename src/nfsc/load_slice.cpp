@@ -89,6 +89,12 @@ namespace display
 {
 void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, uint32_t site);
 }
+namespace trackorder
+{
+uint32_t nearBudgetUs();    // track_order.cpp
+}
+void loadFence();           // flush_offload.cpp
+void wrapperPulse(const char* where, x86::reg32 value);
 
 namespace
 {
@@ -136,7 +142,9 @@ bool enabled()
 uint32_t budgetUs()
 {
     static pf::LazyInt setting;
-    return uint32_t(setting.get("load_slice_ms", 4)) * 1000u;
+    const uint32_t us = uint32_t(setting.get("load_slice_ms", 4)) * 1000u;
+    const uint32_t near = trackorder::nearBudgetUs();
+    return near > us ? near : us;
 }
 
 // The solids pack list (00a9017c: +0 next, +4 prev): a ring back to the head. Returns its length, or -1 when the
@@ -337,6 +345,8 @@ bool run(win32::WinApplication* app, x86::CPU& cpu, Function function)
                     unsigned(f.passFrames));
     s_stepSumUs = 0;
     s_stepWorst = StepNote();
+    if (f.passFrames)
+        loadFence();            // a pass parked in an earlier frame: this frame's draw jobs end first
     const uint64_t cpu0 = threadCpuUs();
     switchIn(app, cpu);
     const uint32_t slice = pf::ticksUsLow() - t0;
@@ -539,6 +549,8 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
     uint32_t stepStart = pf::ticksUsLow();
     display::siteBarrier(app, cpu, 0x6ad8f0);
     sound::barrier(app, cpu, 0x6ad8f0);
+    loadFence();
+    wrapperPulse("before the load of block", rc::ld32(cpu.esp + 4));
     loadslice::step("the display and sound barriers of block", rc::ld32(cpu.esp + 4), rc::ld32(cpu.esp + 8), stepStart);
     // Another section load outside the fiber (the game's wait loops complete requests themselves: 006b5f00,
     // 006b7be0): the parked one ends first, so section loads stay one after the other (run slice4: the solids pack
@@ -586,6 +598,7 @@ void sub_6ad8f0(win32::WinApplication* app, x86::CPU& cpu)
             pf::logError("load_slice: chunk %08x id %08x refused by its loader (the game asserts here)",
                          unsigned(chunk), unsigned(rc::ld32(chunk)));
         loadslice::step("chunk id / size", chunkId, chunkSize, stepStart);
+        wrapperPulse("after chunk", chunkId);
         chunk += rc::ld32(chunk + 4) + 8;
         if (loadslice::insideFiber())
             loadslice::checkChunk(chunk);

@@ -19,6 +19,7 @@
 #include <platform/log.h>
 #include <platform/perthread.h>
 #include <platform/perf.h>
+#include <platform/sync.h>
 #include <algorithm>
 #include <recomp.h>
 #include <x86.h>
@@ -160,7 +161,9 @@ struct Routine
 // The audio thread runs bank code without the execution lock (bank_unlocked, default on), so the cache, its
 // counters and the translation lookup are guarded by s_cacheLock. It is never held while guest code runs (routines
 // call back into the game). A routine that is running is never dropped.
-std::mutex s_cacheLock;
+// pf::LwMutex, not std::mutex: nothing here links the pthread library, so libstdc++ takes the program for
+// single-threaded and std::mutex / std::condition_variable do nothing (__gthread_active_p, found 2026-12-30).
+pf::LwMutex s_cacheLock("bank code");
 std::unordered_map<uint64_t, std::unique_ptr<Routine>> s_routines;
 const size_t MaxRoutines = 512;
 const size_t MaxRoutineBytes = 0x10000;
@@ -763,7 +766,7 @@ void runRoutine(win32::WinApplication* app, x86::CPU& cpu)
     else if (!findRoutine(cpu.ip, range))
         unsupported(cpu.ip, "no loaded bank routine");
     thread.resolvedAddress = 0;
-    std::unique_lock<std::mutex> cacheGuard(s_cacheLock);
+    std::unique_lock<pf::LwMutex> cacheGuard(s_cacheLock);
     if (++s_runs == 1)
         pf::logInfo("bank code: first routine 0x%08x-0x%08x in the bank at 0x%08x (%u translations, bank_native %s)",
                     unsigned(range.begin), unsigned(range.end), unsigned(range.bank), unsigned(g_translationCount),

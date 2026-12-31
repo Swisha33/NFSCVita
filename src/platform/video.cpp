@@ -4,6 +4,7 @@
 #include <lib/file.h>
 #include <platform/config.h>
 #include <platform/cores.h>
+#include <platform/gxm.h>
 #include <platform/log.h>
 #include <platform/mp4.h>
 #include <platform/sync.h>
@@ -111,7 +112,7 @@ struct Decoder
     bool created = false;
     int width = 0, height = 0;
 
-    bool create(int w, int h);
+    bool create(int w, int h, int refs = RefFrames);
     void destroy();
 };
 
@@ -119,7 +120,7 @@ pf::Mutex s_cacheLock("video cache", false);
 Decoder s_cache;                               // created when a decoder waits for the next movie (s_cacheLock)
 std::atomic<bool> s_cached{false};
 
-bool Decoder::create(int w, int h)
+bool Decoder::create(int w, int h, int refFrames)
 {
     if (!s_libraryLoaded)
     {
@@ -133,7 +134,7 @@ bool Decoder::create(int w, int h)
     init.size = sizeof(init);
     init.horizontal = uint32_t(w);
     init.vertical = uint32_t(h);
-    init.numOfRefFrames = RefFrames;
+    init.numOfRefFrames = uint32_t(refFrames);
     init.numOfStreams = 1;
     auto freePhycontKb = []() -> unsigned {
         SceKernelFreeMemorySizeInfo info;
@@ -156,7 +157,7 @@ bool Decoder::create(int w, int h)
     SceAvcdecQueryDecoderInfo query = {};
     query.horizontal = uint32_t(w);
     query.vertical = uint32_t(h);
-    query.numOfRefFrames = RefFrames;
+    query.numOfRefFrames = uint32_t(refFrames);
     SceAvcdecDecoderInfo decoderInfo = {};
     result = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &query, &decoderInfo);
     if (result < 0)
@@ -199,10 +200,11 @@ bool Decoder::create(int w, int h)
     created = true;
     width = w;
     height = h;
-    pf::logInfo("video: decoder %dx%d created in %.1f ms (library %.1f, memory %.1f, decoder %.1f), frame memory %u KB",
+    pf::logInfo("video: decoder %dx%d created in %.1f ms (library %.1f, memory %.1f, decoder %.1f), frame memory %u KB, "
+                "%d reference frames",
                 w, h, double(sceKernelGetProcessTimeWide() - t0) / 1000.0, double(tLibrary - t0) / 1000.0,
                 double(tAlloc - tLibrary) / 1000.0, double(sceKernelGetProcessTimeWide() - tAlloc) / 1000.0,
-                unsigned(decoderInfo.frameMemSize / 1024));
+                unsigned(decoderInfo.frameMemSize / 1024), refFrames);
     return true;
 }
 
@@ -331,9 +333,15 @@ bool Stream::start(const char* path)
     if (!reused && !dec.create(w, h))
     {
         // Not enough memory for the large one: once more at the movie's own size.
+        // Then with 3 reference frames, all our converter's x264 files use: a boss movie 1 MB short of the 4-frame decoder
+        // played from the software decoder, 60 ms a picture with lagging sound (user's session, 2026-12-30).
         dec.destroy();
         if ((w == track.width && h == track.height) || !dec.create(track.width, track.height))
-            return false;
+        {
+            dec.destroy();
+            if (!dec.create(track.width, track.height, 3))
+                return false;
+        }
     }
     const uint64_t tDecoder = sceKernelGetProcessTimeWide();
     slotSize = uint32_t(track.width * track.height * 3 / 2);
@@ -371,6 +379,19 @@ bool Stream::start(const char* path)
         }
         for (int i = 0; i < Slots; ++i)
             slots[i] = base + size_t(i) * slotSize;
+    }
+    // The game makes two 32-bit pictures for the movie after this. When the decoder took the last memory, the first one
+    // failed and the game ended with a call to address 0 (run mv8, 2026-12-28, 40 MB blocked). Without room for both the
+    // decoder goes back and libavcodec decodes the movie: slower, but its memory is not graphics memory.
+    {
+        const uint32_t fit = gxm::Device::get().texturesFit(uint32_t(track.width) * uint32_t(track.height) * 4u);
+        if (fit < 2)
+        {
+            pf::logInfo("video: only %u of the movie's 2 pictures would find memory beside the hardware decoder: given back",
+                        unsigned(fit));
+            dec.destroy();
+            return false;
+        }
     }
     thread = new Thread("video decode", threadMain, this, Thread::PriorityNormal, 64 * 1024,
                         cores::mask(cores::Io));

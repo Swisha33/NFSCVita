@@ -1740,7 +1740,7 @@ HRESULT Device::DrawPrimitive(WinApplication* app, x86::CPU& cpu, DWORD type, UI
     Buffer* vb = m_state.stream;
     VertexDeclaration* decl = m_state.declaration ? m_state.declaration
                             : m_state.fvf ? fvfDeclaration(m_state.fvf) : nullptr;
-    if (!vb || !decl || !m_state.streamStride)
+    if (!vb || !decl || !m_state.streamStride || !vb->storage())
         return D3DERR_INVALIDCALL;
     const uint32_t vertices = vertexCount(type, count);
     const uint8_t* data = static_cast<const uint8_t*>(vb->storage()->data) + m_state.streamOffset
@@ -1757,7 +1757,7 @@ HRESULT Device::DrawIndexedPrimitive(WinApplication* app, x86::CPU& cpu, DWORD t
     Buffer* ib = m_state.indices;
     VertexDeclaration* decl = m_state.declaration ? m_state.declaration
                             : m_state.fvf ? fvfDeclaration(m_state.fvf) : nullptr;
-    if (!vb || !ib || !decl || !m_state.streamStride)
+    if (!vb || !ib || !decl || !m_state.streamStride || !vb->storage() || !ib->storage())
         return D3DERR_INVALIDCALL;
     const uint8_t* data = static_cast<const uint8_t*>(vb->storage()->data) + m_state.streamOffset
                         + ptrdiff_t(baseVertex) * ptrdiff_t(m_state.streamStride);
@@ -1787,7 +1787,7 @@ HRESULT Device::drawIndexedFrameVertices(WinApplication* app, x86::CPU& cpu, DWO
     Buffer* ib = m_state.indices;
     VertexDeclaration* decl = m_state.declaration ? m_state.declaration
                             : m_state.fvf ? fvfDeclaration(m_state.fvf) : nullptr;
-    if (!vb || !ib || !decl || !m_state.streamStride)
+    if (!vb || !ib || !decl || !m_state.streamStride || !ib->storage())
         return D3DERR_INVALIDCALL;
     if (!data)
         return D3D_OK;

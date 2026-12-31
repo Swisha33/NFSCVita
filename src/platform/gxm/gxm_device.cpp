@@ -1435,6 +1435,11 @@ void Device::gpuHeapBytes(uint32_t& used, uint32_t& total)
         m_impl->frames.heapBytes(used, total);
 }
 
+uint32_t Device::texturesFit(uint32_t bytes)
+{
+    return m_impl ? m_impl->frames.texturesFit(bytes) : 0u;
+}
+
 render::TextureStorage* Device::createTexture(const render::TextureDesc& desc)
 {
     return m_impl->frames.createTexture(desc);

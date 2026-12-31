@@ -251,6 +251,8 @@ void end(const x86::CPU& cpu, uint32_t address, uint32_t t0)
 
 }
 
+void wrapperPulse(const char* where, x86::reg32 value);     // flush_offload.cpp
+
 namespace display
 {
 // display_thread.cpp (overlap): MainLoop's calls.
@@ -372,6 +374,7 @@ void simServiceRounded(win32::WinApplication* app, x86::CPU& cpu)
         else                                                                    \
             sub_##a##_guest(app, cpu);                                          \
         frameparts::end(cpu, 0x##a, t0);                                        \
+        wrapperPulse("after call", 0x##a);                                      \
         display::afterMainLoopCall(app, cpu, 0x##a);                            \
     }
 FRAME_PART_NATIVES(DEFINE_NATIVE)

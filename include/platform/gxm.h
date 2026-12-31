@@ -72,6 +72,8 @@ public:
     void appendHostUse(std::string& line);
     // Bytes in use and reserved in the GPU texture and buffer heaps together (0 before init).
     void gpuHeapBytes(uint32_t& used, uint32_t& total);
+    // How many textures of that many bytes still find graphics memory (with the execution lock held).
+    uint32_t texturesFit(uint32_t bytes);
     bool busy(const render::Resource& resource) { return resource.lastUse > completedFrame(); }
 
     // Null when out of memory. Target textures are rendered to and sampled; the others are written by

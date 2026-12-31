@@ -7,9 +7,14 @@
 #include <platform/config.h>
 #include <platform/gxm.h>
 #include <platform/log.h>
+#include <platform/perf.h>
+#include <platform/sync.h>
+#include <atomic>
 #include <cstdio>
 #include <string>
+#include <vector>
 #include <mutex>
+#include <psp2/kernel/processmgr.h>
 #include <unordered_map>
 
 namespace win32 { namespace d3d9
@@ -39,10 +44,16 @@ x86::reg32              s_objectEnd = 0;
 std::vector<Object*>    s_objects(1, nullptr);      // handle 0 is never used
 std::vector<uint32_t>   s_freeHandles;
 std::vector<x86::reg32> s_freeBlocks;
+// Handle and block lists (publish, ~Object): with buffer_queue the game thread publishes buffers while a flush job on
+// the queue thread may publish one too.
+// pf::LwMutex, not std::mutex: nothing here links the pthread library, so libstdc++ takes the program for
+// single-threaded and std::mutex / std::condition_variable do nothing (__gthread_active_p, found 2026-12-30).
+// Two buffers with one handle: the loader's vertices went into a smaller buffer (crashes cs36, cs38, ova1).
+pf::LwMutex             s_tableMutex("d3d9 objects");
 x86::reg32              s_blockNext = 0;
 WinApplication*         s_app = nullptr;
 uint8_t                 s_lastKind[1024 * 1024 / 8] = {};   // per object block: kind of the object released there last
-std::mutex                                      s_deadMutex;
+pf::LwMutex                                      s_deadMutex("d3d9 history");
 std::unordered_map<x86::reg32, Object::RefLog>  s_deadLogs;  // per object block: history of the last texture there
 // Setting ref_log (default off): the reference history above. About 560 bytes of the 30 MB host heap per texture,
 // live and dead (kept per object block): several MB with Carbon's thousands of textures (issue #5 ran the host heap
@@ -58,7 +69,7 @@ void logRefEvent(const char* what, const Object::RefEvent& e)
 
 void logRefLog(x86::reg32 block)
 {
-    std::lock_guard<std::mutex> lock(s_deadMutex);
+    std::lock_guard<pf::LwMutex> lock(s_deadMutex);
     auto it = s_deadLogs.find(block);
     if (it == s_deadLogs.end())
     {
@@ -102,13 +113,59 @@ x86::reg32 allocateBlock()
 
 uint32_t g_objectGeneration = 0;
 
+// What each guest block held (describeBlock; crash of run cs38, 2026-12-29: the game released a buffer whose block was
+// empty already). Written under s_tableMutex.
+namespace
+{
+struct BlockPast
+{
+    uint32_t madeMs = 0, goneMs = 0;
+    uint16_t made = 0, refs = 0, bindings = 0;
+    uint8_t kind = 0xff, goneOnQueue = 0;
+};
+std::vector<BlockPast> s_past;
+
+BlockPast* pastOf(x86::reg32 block)
+{
+    if (block - s_objectStart >= s_objectEnd - s_objectStart)
+        return nullptr;
+    const uint32_t i = (block - s_objectStart) / ObjectBytes;
+    if (i >= s_past.size())
+        s_past.resize(i + 256);
+    return &s_past[i];
+}
+}
+
+bool blockAlive(x86::reg32 guest)
+{
+    return guest - s_objectStart < s_objectEnd - s_objectStart && s_app->getMemory<x86::reg32>(guest) != 0;
+}
+
+void describeBlock(x86::reg32 guest, char* text, size_t size)
+{
+    std::lock_guard<pf::LwMutex> table(s_tableMutex);
+    const BlockPast* const p = pastOf(guest);
+    if (!p)
+    {
+        snprintf(text, size, "not a Direct3D block");
+        return;
+    }
+    const uint32_t now = uint32_t(sceKernelGetProcessTimeWide() / 1000);
+    snprintf(text, size, "words %08x %08x; use %u of the block, kind %u, made %u ms ago, deleted %u ms ago on %s thread "
+             "with %u references, %u bindings", unsigned(s_app->getMemory<x86::reg32>(guest)),
+             unsigned(s_app->getMemory<x86::reg32>(guest + 4)), unsigned(p->made), unsigned(p->kind),
+             unsigned(now - p->madeMs), unsigned(p->goneMs ? now - p->goneMs : 0),
+             p->goneOnQueue ? "the queue" : "a game", unsigned(p->refs), unsigned(p->bindings));
+}
+
 Object::~Object()
 {
-    ++g_objectGeneration;
+    __atomic_fetch_add(&g_objectGeneration, 1, __ATOMIC_RELAXED);     // two threads with buffer_queue
     if (m_boundOnly)
         bridge::countBoundOnly(-1);
     if (!m_guest || !s_app)
         return;
+    std::lock_guard<pf::LwMutex> table(s_tableMutex);
     const uint32_t handle = s_app->getMemory<x86::reg32>(m_guest + 4);
     if (handle < s_objects.size() && s_objects[handle] == this)
     {
@@ -117,10 +174,17 @@ Object::~Object()
     }
     if (m_refLog)
     {
-        std::lock_guard<std::mutex> lock(s_deadMutex);
+        std::lock_guard<pf::LwMutex> lock(s_deadMutex);
         s_deadLogs[m_guest] = *m_refLog;
         delete m_refLog;
         m_refLog = nullptr;
+    }
+    if (BlockPast* const p = pastOf(m_guest))
+    {
+        p->goneMs = uint32_t(sceKernelGetProcessTimeWide() / 1000);
+        p->refs = uint16_t(m_refs);
+        p->bindings = uint16_t(m_bindings);
+        p->goneOnQueue = bridge::onQueueThread() ? 1 : 0;
     }
     s_app->getMemory<x86::reg32>(m_guest) = 0;
     s_app->getMemory<x86::reg32>(m_guest + 4) = 0;
@@ -265,7 +329,8 @@ ULONG Object::Release(WinApplication* app, x86::CPU& cpu)
 x86::reg32 publish(WinApplication* app, Object* object)
 {
     initInterfaces(app);
-    ++g_objectGeneration;
+    std::lock_guard<pf::LwMutex> table(s_tableMutex);
+    __atomic_fetch_add(&g_objectGeneration, 1, __ATOMIC_RELAXED);     // two threads with buffer_queue
     uint32_t handle;
     if (!s_freeHandles.empty())
     {
@@ -284,6 +349,13 @@ x86::reg32 publish(WinApplication* app, Object* object)
     app->getMemory<x86::reg32>(block) = s_vtables[object->kind()];
     app->getMemory<x86::reg32>(block + 4) = handle;
     object->m_guest = block;
+    if (BlockPast* const p = pastOf(block))
+    {
+        p->madeMs = uint32_t(sceKernelGetProcessTimeWide() / 1000);
+        p->goneMs = 0;
+        p->kind = uint8_t(object->kind());
+        ++p->made;
+    }
     object->noteRef('c');
     return block;
 }
@@ -337,6 +409,123 @@ void buildInterface(WinApplication* app, Kind kind, const char* interfaceName, c
 
 namespace
 {
+
+// ---- Setting buffer_queue: new static buffers without waiting for the queue thread ----
+//
+// The solid loader 0072af50 makes an index buffer (0072b060) and vertex buffers (0072b1a5) per model, all with usage
+// D3DUSAGE_WRITEONLY and D3DPOOL_MANAGED: create, Lock(0, 0, 0), copy, Unlock. The first of them in a frame waited for
+// every queued call of the display call that had just ended (runs so8-so13: 75 waits of ~9 ms per 10 s in the slow
+// third of the race windows, all of it in the game thread's serial part). Here the game thread makes the object and its guest
+// copy, and two records make and fill the GPU copy on the queue thread, before any later draw.
+
+std::atomic<bool> s_bufferQueue{false};
+uint32_t s_freshBuffers = 0, s_freshBytes = 0;      // game thread
+
+Buffer* asBuffer(Object* object)
+{
+    return object && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer)
+        ? static_cast<Buffer*>(object) : nullptr;
+}
+
+// Queue thread (bridge::queueGuestCall): self; self, offset, size.
+void runFinishFresh(WinApplication* app, x86::CPU& cpu)
+{
+    if (Buffer* const b = asBuffer(lookup(app->getMemory<x86::reg32>(cpu.esp + 4))))
+        b->finishFresh();
+    cpu.eax = D3D_OK;
+}
+
+void runStoreFresh(WinApplication* app, x86::CPU& cpu)
+{
+    if (Buffer* const b = asBuffer(lookup(app->getMemory<x86::reg32>(cpu.esp + 4))))
+        b->storeFresh(app->getMemory<x86::reg32>(cpu.esp + 8), app->getMemory<x86::reg32>(cpu.esp + 12));
+    cpu.eax = D3D_OK;
+}
+
+// CreateVertexBuffer / CreateIndexBuffer(this, length, usage, fvf or format, pool, out, shared); false: the usual way.
+bool createFresh(WinApplication* app, x86::CPU& cpu, Kind kind)
+{
+    const auto arg = [&](unsigned i) { return app->getMemory<x86::reg32>(cpu.esp + 4 + 4 * i); };
+    const x86::reg32 length = arg(1), usage = arg(2), format = arg(3), pool = arg(4), out = arg(5);
+    if (usage != 8 || pool != 1 || !length || !out || (kind == KindIndexBuffer && format != D3DFMT_INDEX16)
+        || !bridge::drainWouldWait(cpu))
+        return false;
+    Object* const device = lookup(arg(0));
+    if (!device || device->kind() != KindDevice)
+        return false;
+    MemMap* const shadow = MemMap::tryCreate(length, MemMap::Low, pf::perf::AllocBuffer);
+    if (!shadow)
+        return false;       // the usual way reports it
+    bridge::gate(cpu);
+    noteMethod(app, cpu);
+    Buffer* const b = new Buffer(static_cast<Device*>(device), kind, length, usage, pool, format, shadow,
+                                 Buffer::Fresh());
+    const x86::reg32 guest = publish(app, b);
+    app->getMemory<x86::reg32>(out) = guest;
+    b->noteFreshQueued();
+    bridge::queueGuestCall(&runFinishFresh, guest, nullptr, 0, 0xff, nullptr, 0);
+    ++s_freshBuffers;
+    s_freshBytes += length;
+    cpu.eax = D3D_OK;
+    cpu.esp += 32;          // stdcall: the return address, this and 6 arguments
+    return true;
+}
+
+void deviceCreateVertexBuffer(WinApplication* app, x86::CPU& cpu)
+{
+    if (s_bufferQueue.load(std::memory_order_relaxed) && createFresh(app, cpu, KindVertexBuffer))
+        return;
+    drained<&Wrapper<decltype(&Device::CreateVertexBuffer), &Device::CreateVertexBuffer>::stdcall>(app, cpu);
+}
+
+void deviceCreateIndexBuffer(WinApplication* app, x86::CPU& cpu)
+{
+    if (s_bufferQueue.load(std::memory_order_relaxed) && createFresh(app, cpu, KindIndexBuffer))
+        return;
+    drained<&Wrapper<decltype(&Device::CreateIndexBuffer), &Device::CreateIndexBuffer>::stdcall>(app, cpu);
+}
+
+// Lock of a buffer without an Unlock yet; false: the usual way (an ordinary buffer from now on).
+bool lockFresh(WinApplication* app, x86::CPU& cpu, Buffer* b)
+{
+    const x86::reg32 out = app->getMemory<x86::reg32>(cpu.esp + 16);
+    const x86::reg32 flags = app->getMemory<x86::reg32>(cpu.esp + 20);
+    if (!out || (flags & (D3DLOCK_DISCARD | D3DLOCK_READONLY)) || !bridge::deferringLock(cpu))
+    {
+        bridge::drain();
+        if (!b->freshLocked())
+            b->endFresh();
+        return false;
+    }
+    x86::reg32 data = 0;
+    cpu.eax = static_cast<x86::reg32>(b->freshLock(app->getMemory<x86::reg32>(cpu.esp + 8),
+                                                   app->getMemory<x86::reg32>(cpu.esp + 12), &data));
+    app->getMemory<x86::reg32>(out) = data;
+    cpu.esp += 24;
+    return true;
+}
+
+void unlockFresh(WinApplication* app, x86::CPU& cpu, Buffer* b)
+{
+    UINT offset = 0, size = 0;
+    if (b->freshUnlock(offset, size))
+    {
+        const x86::reg32 args[2] = { offset, size };
+        b->noteFreshQueued();
+        if (bridge::deferringLock(cpu))
+        {
+            bridge::queueGuestCall(&runStoreFresh, app->getMemory<x86::reg32>(cpu.esp + 4), args, 2, 0xff, nullptr, 0);
+            bridge::publishQueue();
+        }
+        else
+        {
+            bridge::drain();
+            b->storeFresh(offset, size);
+        }
+    }
+    cpu.eax = D3D_OK;
+    cpu.esp += 8;
+}
 
 #define D3D_UNKNOWN(cls) D3D_NAMED("QueryInterface", Object, QueryInterface), D3D_NAMED("AddRef", Object, AddRef), \
                          D3D_NAMED("Release", Object, Release)
@@ -408,8 +597,8 @@ const MethodEntry s_device[] = {
     D3D_METHOD(Device, CreateTexture),
     D3D_METHOD(Device, CreateVolumeTexture),
     D3D_METHOD(Device, CreateCubeTexture),
-    D3D_METHOD(Device, CreateVertexBuffer),
-    D3D_METHOD(Device, CreateIndexBuffer),
+    { "CreateVertexBuffer", &deviceCreateVertexBuffer },
+    { "CreateIndexBuffer", &deviceCreateIndexBuffer },
     D3D_METHOD(Device, CreateRenderTarget),
     D3D_METHOD(Device, CreateDepthStencilSurface),
     D3D_TRAP(UpdateSurface),
@@ -580,6 +769,11 @@ void bufferLock(WinApplication* app, x86::CPU& cpu)
     const x86::reg32 out = app->getMemory<x86::reg32>(cpu.esp + 16);
     const x86::reg32 flags = app->getMemory<x86::reg32>(cpu.esp + 20);
     Object* const object = lookup(self);
+    Buffer* const buffer = asBuffer(object);
+    if (buffer && __builtin_expect(buffer->fresh(), 0) && lockFresh(app, cpu, buffer))
+        return;
+    if (buffer && __builtin_expect(buffer->freshQueued(), 0))
+        bridge::drain();    // locked again before its records ran
     static pf::LazyBool s_locks_setting;
     if (s_locks_setting.get("defer_locks", true) && out && (flags & D3DLOCK_DISCARD) && !(flags & D3DLOCK_READONLY) && object
         && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer) && bridge::deferringLock(cpu))
@@ -615,6 +809,14 @@ void bufferUnlock(WinApplication* app, x86::CPU& cpu)
     bridge::gate(cpu);
     const x86::reg32 self = app->getMemory<x86::reg32>(cpu.esp + 4);
     Object* const object = lookup(self);
+    if (Buffer* const buffer = asBuffer(object))
+    {
+        if (__builtin_expect(buffer->freshLocked(), 0))
+        {
+            unlockFresh(app, cpu, buffer);
+            return;
+        }
+    }
     if (object && (object->kind() == KindVertexBuffer || object->kind() == KindIndexBuffer)
         && static_cast<Buffer*>(object)->lockedPrivate())
     {
@@ -684,6 +886,23 @@ const MethodEntry s_query[] = {
 };
 
 #define D3D_BUILD(kind, name, table) buildInterface(app, kind, name, table, sizeof(table) / sizeof(table[0]))
+
+}
+
+namespace bridge
+{
+
+void setBufferQueue(bool on)
+{
+    s_bufferQueue.store(on, std::memory_order_relaxed);
+}
+
+void takeBufferQueueStats(uint32_t& buffers, uint32_t& bytes)
+{
+    buffers = s_freshBuffers;
+    bytes = s_freshBytes;
+    s_freshBuffers = s_freshBytes = 0;
+}
 
 }
 

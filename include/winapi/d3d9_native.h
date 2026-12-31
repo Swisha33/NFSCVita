@@ -359,6 +359,12 @@ inline void drain(reg32 site = 0)
     if (__builtin_expect(g_deferPending | g_sideWindow, 0))
         drainSlow(site);
 }
+// True when a drain of the game thread's queued calls (cpu's) would have to wait now.
+bool drainWouldWait(const x86::CPU& cpu);
+// Setting buffer_queue (d3d9.cpp): new static buffers get their GPU copy on the queue thread. Set per race frame by
+// display_thread.cpp, off in every other flow; the counts are taken by its log line. Game thread.
+void setBufferQueue(bool on);
+void takeBufferQueueStats(uint32_t& buffers, uint32_t& bytes);
 // Hook run before every Direct3D and effect method a guest calls (flush offload: the game thread waits there for a
 // flush running on another thread); null: none.
 typedef void (*GateHook)(x86::CPU& cpu);

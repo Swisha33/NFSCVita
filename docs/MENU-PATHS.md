@@ -85,6 +85,9 @@ come before Drift, Canyon, Pursuit Tag and Pursuit Knockout after it (R1/L1 skip
 (cars 3-9 m or 3-26 m from the bot in the first "race_order: 0 s" line), as the runs without it did. Open: what else
 picks the race. Until then compare runs of the same grid only (the 0 s line tells them apart).
 
+A long run with a different race each time (2026-12-30): `FeWorldMapQuickList=rightv cross` presses `right` once more
+on each visit. `down` does nothing in this list: the runs ln1 / ln2 with `down cross` raced one route 9 times. Checked in run ln3 (filter 0: 4 races, 4 routes, finishes in different places). The logged "list cursor" stays at -1 all the same.
+
 Drift race with the test-only win (bot_drift_win, see below):
 
 ```

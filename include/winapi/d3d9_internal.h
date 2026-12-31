@@ -654,6 +654,23 @@ public:
     // The bytes of an unlock into the shadow and the GPU copy (the queue thread, in queue order).
     void upload(UINT offset, UINT size, DWORD flags, const void* bytes);
 
+    // Fresh buffers (d3d9.cpp createFresh, setting buffer_queue): made by the game thread with the guest copy only,
+    // while the queue thread still runs. finishFresh (queue thread, a record of its own) adds the GPU copy, the device
+    // reference and the entry in the buffer list; the first Lock hands out the guest copy, and its Unlock queues
+    // storeFresh (guest copy to GPU copy). Nothing queued before the creation can name the buffer, so none of this
+    // waits for the queue. Everything after the first Unlock goes the usual way.
+    struct Fresh {};
+    Buffer(Device* device, Kind kind, UINT size, DWORD usage, DWORD pool, DWORD format, MemMap* shadow, Fresh);
+    bool fresh() const                      { return m_fresh; }             // game thread: no Unlock yet
+    bool freshLocked() const                { return m_freshLocks != 0; }   // game thread
+    bool freshQueued() const                { return m_freshQueued.load(std::memory_order_acquire) != 0; }
+    void noteFreshQueued()                  { m_freshQueued.fetch_add(1, std::memory_order_relaxed); }
+    HRESULT freshLock(UINT offset, UINT size, x86::reg32* data);
+    bool freshUnlock(UINT& offset, UINT& size);     // true at the last Unlock: the range to store
+    void endFresh();                                // game thread, queue drained: an ordinary buffer from now on
+    void finishFresh();
+    void storeFresh(UINT offset, UINT size);
+
 private:
     // The shadow's range into the GPU copy (a fresh one when frames in flight read it); buffers().mutex held.
     void store(UINT offset, UINT size, DWORD flags);
@@ -671,6 +688,10 @@ private:
     UINT                    m_privateOffset = 0, m_privateSize = 0;
     DWORD                   m_privateFlags = 0;
     std::atomic<int>        m_privateLocks{0};     // game thread locks, the game or the queue thread unlocks
+    bool                    m_fresh = false;
+    bool                    m_deviceRef = true;     // the constructor or finishFresh took a device reference
+    int                     m_freshLocks = 0;
+    std::atomic<int>        m_freshQueued{0};       // fresh records queued and not run yet
 };
 
 // IDirect3DVolumeTexture9 (Carbon: the colour-grading LUT made by 0073c1a0 and filled by D3DXFillVolumeTexture, and

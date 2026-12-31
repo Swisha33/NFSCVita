@@ -251,7 +251,7 @@ void AudioDevice::run()
 {
     // timing_log: output level and playing buffers about every 5 s.
     const bool levels = pf::perf::enabled();
-    x86::reg32 levelFrames = 0;
+    x86::reg32 levelFrames = 0, lossFrames = 0;
     x86::reg32 peak = 0;
     double squares = 0.0;
     x86::reg32 fullScale = 0;
@@ -322,6 +322,21 @@ void AudioDevice::run()
                 fullScale = 0;
                 saturated = 0;
             }
+        }
+        // Without timing_log: one line per 10 s in which the game's mixer fell behind and old sound was heard again
+        // (played - written of its buffer, see UnderrunSlot), so a player's log shows when the sound doubled.
+        else if ((lossFrames += m_grain) >= m_rate * 10)
+        {
+            for (UnderrunSlot& slot : g_underrunSlots)
+            {
+                const x86::reg32 writes = slot.writes.exchange(0), played = slot.played.exchange(0);
+                const x86::reg32 written = slot.written.exchange(0), events = slot.events.exchange(0);
+                if (writes >= 100 && played > written + played / 50)
+                    pf::logInfo("audio: old sound played again: %u of %u frames in %u s (%u gaps, buffer 0x%x)",
+                                unsigned(played - written), unsigned(played), unsigned(lossFrames / m_rate),
+                                unsigned(events), unsigned(slot.key.load()));
+            }
+            lossFrames = 0;
         }
         sceAudioOutOutput(m_port, m_output);
     }

@@ -1829,6 +1829,13 @@ bool deferringLock(const x86::CPU& cpu)
     return deferring(cpu);
 }
 
+bool drainWouldWait(const x86::CPU& cpu)
+{
+    const Deferral& d = s_defer;
+    return d.mode == DeferThread && deferring(cpu) && !__atomic_load_n(&g_sideWindow, __ATOMIC_ACQUIRE)
+        && !onQueueThread() && int32_t(d.read.load(std::memory_order_acquire) - d.head) < 0;
+}
+
 bool deferringFrame(const x86::CPU& cpu)
 {
     return deferring(cpu) && prod().frameOpen;

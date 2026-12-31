@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.9.2")
-set(VITA_VERSION  "00.92")
+set(NFSU_VERSION  "0.9.3")
+set(VITA_VERSION  "00.93")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)
@@ -171,6 +171,10 @@ target_link_options(NFSCVita.elf PRIVATE -Wl,--gc-sections -Wl,--undefined=sceUs
 # memcpy, memmove and memset go to the small-copy versions in src/platform/memfuncs.cpp (from NFSUG2_VITA: the
 # system library's sceClibMemcpy costs ~190 ns per call before copying; it was 6-8 % of the game thread here).
 target_link_options(NFSCVita.elf PRIVATE -Wl,--wrap=memcpy,--wrap=memmove,--wrap=memset)
+# Guest functions 007a4680 and 007a0370 run under the track region lock (src/nfsc/display_thread.cpp).
+target_link_options(NFSCVita.elf PRIVATE
+  -Wl,--wrap=_ZN4nfsc10sub_7a4680EPN5win3214WinApplicationERN3x863CPUE
+  -Wl,--wrap=_ZN4nfsc10sub_7a0370EPN5win3214WinApplicationERN3x863CPUE)
 if(NFSU_CLANG)
   target_link_options(NFSCVita.elf PRIVATE ${NFSU_CLANG_LINK_FLAGS})
   target_link_libraries(NFSCVita.elf ${NFSU_CLANG_LIBRARIES})

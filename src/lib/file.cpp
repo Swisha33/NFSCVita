@@ -4,6 +4,7 @@
 #include <platform/config.h>
 #include <strings.h>
 #include <platform/log.h>
+#include <platform/sync.h>
 #include <platform/time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -14,7 +15,6 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
-#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -79,11 +79,13 @@ static std::string normalizeGuestDirectory(const std::string& path)
 
 // Makes a guest path absolute ("X:\...") using the current directory.
 // s_currentDirectory is read by file opens that run without the execution lock (kernel32 CreateFileA).
-static std::mutex s_directoryLock;
+// pf::LwMutex, not std::mutex: nothing here links the pthread library, so libstdc++ takes the program for
+// single-threaded and std::mutex / std::condition_variable do nothing (__gthread_active_p, found 2026-12-30).
+static pf::LwMutex s_directoryLock("current directory");
 
 static std::string currentDirectory()
 {
-    std::lock_guard<std::mutex> guard(s_directoryLock);
+    std::lock_guard<pf::LwMutex> guard(s_directoryLock);
     return s_currentDirectory;
 }
 
@@ -289,7 +291,7 @@ int File::openCount()
 // open while driving (track streams, sound banks, engine .abk/.gin of traffic cars) and open() then failed with
 // EMFILE (errno 24), which crashed the game (runs 158-160). When open() runs out, the least recently used idle
 // read-only file gives up its descriptor (parked) and is opened again at its position on its next use.
-static std::mutex s_cacheLock;
+static pf::LwMutex s_cacheLock("file cache");
 static std::vector<File*> s_tracked;            // read-only files that may be parked
 static unsigned long long s_useTick = 0;
 static std::atomic<int> s_parked{0};
@@ -310,14 +312,14 @@ void File::reopenStats(unsigned& count, unsigned long long& micros)
 
 void File::track()
 {
-    std::lock_guard<std::mutex> guard(s_cacheLock);
+    std::lock_guard<pf::LwMutex> guard(s_cacheLock);
     m_lastUse = ++s_useTick;
     s_tracked.push_back(this);
 }
 
 void File::untrack()
 {
-    std::lock_guard<std::mutex> guard(s_cacheLock);
+    std::lock_guard<pf::LwMutex> guard(s_cacheLock);
     s_tracked.erase(std::remove(s_tracked.begin(), s_tracked.end(), this), s_tracked.end());
     if (m_parked)
         s_parked.fetch_sub(1, std::memory_order_relaxed);
@@ -333,7 +335,6 @@ void File::untrack()
 // open: runs hitch11-13 with an fstat there had 315-379 sound underruns while driving, the runs without 140-294.
 static const long long SizeUnknown = -1;
 static std::map<std::string, long long> s_known;
-static std::condition_variable s_opened;            // a parked file's open has ended (FileUse)
 static std::atomic<unsigned> s_lazyOpens{0};
 
 static bool lazyOpenSetting()
@@ -360,7 +361,7 @@ static std::set<std::string> s_changed;     // guarded by s_cacheLock
 
 void File::forget(const std::string& hostPath)
 {
-    std::lock_guard<std::mutex> guard(s_cacheLock);
+    std::lock_guard<pf::LwMutex> guard(s_cacheLock);
     s_known.erase(hostPath);
     s_changed.insert(hostPath);
 }
@@ -408,7 +409,7 @@ static int listingEntry(SceSize, void*)
         }
         sceIoDclose(dir);
         {
-            std::lock_guard<std::mutex> guard(s_cacheLock);
+            std::lock_guard<pf::LwMutex> guard(s_cacheLock);
             for (const auto& file : found)
                 if (!s_changed.count(file.first) && rememberable(file.first))
                     s_known[file.first] = file.second;
@@ -458,7 +459,7 @@ bool parkOneLocked()
 
 bool File::parkIdle()
 {
-    std::lock_guard<std::mutex> guard(s_cacheLock);
+    std::lock_guard<pf::LwMutex> guard(s_cacheLock);
     return parkOneLocked();
 }
 
@@ -470,7 +471,7 @@ static int hostOpen(const char* path, int flags, int mode, bool locked)
         const int file = open(path, flags, mode);
         if (file >= 0 || errno != EMFILE || attempt >= 16)
             return file;
-        std::unique_lock<std::mutex> guard(s_cacheLock, std::defer_lock);
+        std::unique_lock<pf::LwMutex> guard(s_cacheLock, std::defer_lock);
         if (!locked)
             guard.lock();
         if (!parkOneLocked())
@@ -486,12 +487,16 @@ struct FileUse
     {
         if (!f.m_readOnly)
             return;
-        std::unique_lock<std::mutex> guard(s_cacheLock);
+        std::unique_lock<pf::LwMutex> guard(s_cacheLock);
         ++f.m_busy;
         f.m_lastUse = ++s_useTick;
         // Another call is opening this file: wait for it (two calls at once on one handle are rare).
         while (f.m_opening)
-            s_opened.wait(guard);
+        {
+            guard.unlock();
+            sceKernelDelayThread(500);
+            guard.lock();
+        }
         if (!f.m_parked)
             return;
         // Opened without the cache lock: every file call of every thread takes that lock, and an open takes
@@ -510,7 +515,6 @@ struct FileUse
         const int error = errno;
         guard.lock();
         f.m_opening = false;
-        s_opened.notify_all();
         if (fd >= 0)
         {
             const uint64_t took = pf::ticksUs() - start;
@@ -535,7 +539,7 @@ struct FileUse
     {
         if (!f.m_readOnly)
             return;
-        std::lock_guard<std::mutex> guard(s_cacheLock);
+        std::lock_guard<pf::LwMutex> guard(s_cacheLock);
         --f.m_busy;
     }
 };
@@ -603,7 +607,7 @@ File::File(const char* path, x86::reg32 mode, x86::reg32 flags, x86::reg32 creat
     else if (lazyOpenSetting())
     {
         // Known from an earlier open: no descriptor until its first read (FileUse opens it, at m_position).
-        std::lock_guard<std::mutex> guard(s_cacheLock);
+        std::lock_guard<pf::LwMutex> guard(s_cacheLock);
         const auto known = s_known.find(m_filename);
         if (known != s_known.end())
         {
@@ -631,7 +635,7 @@ File::File(const char* path, x86::reg32 mode, x86::reg32 flags, x86::reg32 creat
         {
             if (rememberable(m_filename))
             {
-                std::lock_guard<std::mutex> guard(s_cacheLock);
+                std::lock_guard<pf::LwMutex> guard(s_cacheLock);
                 s_known.insert(std::make_pair(m_filename, SizeUnknown));
             }
             track();
@@ -654,19 +658,20 @@ File::~File()
     }
 }
 
+static pf::LwMutex s_statLock("file seeks");
+
 x86::reg32 File::seek(x86::reg32 mode, x86::sreg32 offset)
 {
     // Vita newlib's lseek dereferences a null descriptor for an invalid fd (unlike read/write/fstat),
     // e.g. the stdin handle: fd 0 cannot be dup'ed. Fail like Windows does for a console handle.
     // Every 10 s: how long the seeks took, and how much of that was getting the file ready (the cache lock, a
     // parked file opened again) and how much the seek itself (run hitch2: single seeks of up to 0.85 s).
-    static std::mutex s_statLock;
     static uint32_t s_count = 0, s_slow = 0, s_since = 0;
     static uint64_t s_useUs = 0, s_seekUs = 0, s_maxUs = 0;
     // A parked read-only file is not opened for a seek: the position is kept for its next read.
     if (m_readOnly)
     {
-        std::lock_guard<std::mutex> guard(s_cacheLock);
+        std::lock_guard<pf::LwMutex> guard(s_cacheLock);
         if (m_parked && !m_opening && mode <= 2 && (mode != 2 || m_sizeKnown))
         {
             const long long base = mode == 0 ? 0 : mode == 1 ? (long long)m_position : (long long)m_size;
@@ -687,7 +692,7 @@ x86::reg32 File::seek(x86::reg32 mode, x86::sreg32 offset)
         ~Note()
         {
             const uint64_t t2 = pf::ticksUs();
-            std::lock_guard<std::mutex> guard(s_statLock);
+            std::lock_guard<pf::LwMutex> guard(s_statLock);
             ++s_count;
             s_slow += t2 - t0 >= 20000;
             s_useUs += t1 - t0;
@@ -809,7 +814,7 @@ x86::reg32 File::size() const
     if (read && m_readOnly && S_ISREG(buffer.st_mode))
     {
         File& self = const_cast<File&>(*this);
-        std::lock_guard<std::mutex> guard(s_cacheLock);
+        std::lock_guard<pf::LwMutex> guard(s_cacheLock);
         self.m_size = x86::reg32(buffer.st_size);
         self.m_sizeKnown = true;
         const auto known = s_known.find(m_filename);
@@ -840,7 +845,7 @@ bool File::setCurrentDirectory(const char* path)
         return false;
     }
     {
-        std::lock_guard<std::mutex> guard(s_directoryLock);
+        std::lock_guard<pf::LwMutex> guard(s_directoryLock);
         s_currentDirectory = directory;
     }
     pf::logDebug("current directory %s", directory.c_str());

@@ -477,6 +477,27 @@ uint32_t GpuHeap::largestHole() const
     return largest;
 }
 
+uint32_t GpuHeap::holesFor(uint32_t size) const
+{
+    uint32_t n = 0;
+    for (const Chunk* c : m_chunks)
+        for (auto it = c->bySize.lower_bound(std::make_pair(size, 0u)); it != c->bySize.end(); ++it)
+            n += it->first / size;
+    return n;
+}
+
+// addChunk's order: phycont above the reserve, video memory, main memory above its 6 MB floor; then only the reserve.
+bool GpuHeap::onlyReserveLeft()
+{
+    static const int s_reserve = std::max(0, Config::getInt("phycont_reserve_kb", 18432)) * 1024;
+    const int megabyte = 1024 * 1024;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetFreeMemorySize(&info) >= 0 && info.size_phycont < s_reserve + megabyte
+        && info.size_cdram < megabyte && info.size_user < 7 * megabyte;
+}
+
 void GpuHeap::failed(uint32_t size)
 {
     // The first few, then every 64th: a run out of memory can fail every frame.
@@ -637,6 +658,12 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
         logInfo("gxm: debug_gpu_squat_kb: %d KB of video memory taken: 0x%08X", squat,
                 unsigned(sceKernelAllocMemBlock("squat", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                                                 alignUp(uint32_t(squat) * 1024u, 256u * 1024u), nullptr)));
+    // debug_phycont_squat_kb: the same for physically contiguous memory (the movie decoder's).
+    const int phycontSquat = Config::getInt("debug_phycont_squat_kb", 0);
+    if (phycontSquat > 0)
+        logInfo("gxm: debug_phycont_squat_kb: %d KB taken: 0x%08X", phycontSquat,
+                unsigned(sceKernelAllocMemBlock("squat2", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
+                                                alignUp(uint32_t(phycontSquat) * 1024u, 1024u * 1024u), nullptr)));
     m_textureHeap = new GpuHeap("gxm_textures", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 16 * 1024 * 1024,
                                 SCE_GXM_MEMORY_ATTRIB_RW);
     // Phycont memory: nothing else uses that pool, and every MB the buffers leave in main memory goes to the guest
@@ -984,6 +1011,7 @@ void FrameRenderer::destroy(int kind, void* object)
     {
         Buffer* b = static_cast<Buffer*>(object);
         m_bufferHeap->free(b->data);
+        m_textureHeap->free(b->data);          // allocateFrom's last resort; does nothing for another heap's memory
         delete b;
     }
 }
@@ -1009,6 +1037,22 @@ void FrameRenderer::release(render::BufferStorage* buffer)
 }
 
 // ---- Resources (game thread) ---------------------------------------------------------------------------------------
+
+uint32_t FrameRenderer::texturesFit(uint32_t bytes) const
+{
+    const uint32_t need = bytes + 256;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) < 0)
+        return m_textureHeap->holesFor(need);
+    // addChunk's order and granularity: video memory, main memory above its 6 MB floor, phycont.
+    const uint32_t cdram = info.size_cdram > 0 ? uint32_t(info.size_cdram) : 0u;
+    const uint32_t user = info.size_user > 6 * 1024 * 1024 ? uint32_t(info.size_user) - 6u * 1024u * 1024u : 0u;
+    const uint32_t phycont = info.size_phycont > 0 ? uint32_t(info.size_phycont) : 0u;
+    return m_textureHeap->holesFor(need) + cdram / alignUp(need, 256u * 1024u) + user / alignUp(need, 4096u)
+         + phycont / alignUp(need, 1024u * 1024u);
+}
 
 // Textures the game released wait in m_pending until the frame after their release is finished, so a load that
 // releases one world and creates the next can run the heap dry with megabytes about to be freed. Before failing:
@@ -1041,6 +1085,16 @@ void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignm
             return p;
         }
     }
+    // Before a buffer borrows from the movie decoder's reserve: a hole in the texture heap. Three 1 MB chunks of buffers
+    // were what the boss movie's decoder lacked, with 6 MB of holes there (user's session, 2026-12-30).
+    if (heap == m_bufferHeap && GpuHeap::onlyReserveLeft() && (p = m_textureHeap->allocate(bytes, alignment, false)))
+    {
+        static uint32_t s_spared = 0;
+        if (++s_spared <= 4 || s_spared % 256 == 0)
+            logInfo("gxm: %u KB of buffers placed in the texture heap instead of the movie decoder's reserve (%u times)",
+                    bytes / 1024, unsigned(s_spared));
+        return p;
+    }
     p = heap->allocate(bytes, alignment);
     if (p)
         return p;
@@ -1069,6 +1123,17 @@ void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignm
     p = heap->allocate(bytes, alignment);
     if (p)
         return p;
+    // A vertex or index buffer that fails ends the game (call to address 0), a texture that fails is only missing: the
+    // buffer takes a hole in the texture heap (run mv2, 2026-12-28: 4 KB missing, 8 MB of holes there). destroy()
+    // gives it back to the heap that holds it.
+    if (heap == m_bufferHeap && (p = m_textureHeap->allocate(bytes, alignment, false)))
+    {
+        static uint32_t s_lent = 0;
+        if (++s_lent <= 4 || s_lent % 256 == 0)
+            logInfo("gxm: buffer memory used up, %u KB placed in the texture heap (%u times)", bytes / 1024,
+                    unsigned(s_lent));
+        return p;
+    }
     heap->failed(bytes);
     return nullptr;
 }
@@ -1340,18 +1405,25 @@ void FrameRenderer::waitUpload(uint32_t ticket, bool worker)
 {
     if (!ticket)
         return;
-    LockGuard guard(*m_uploadLock);
-    if (!std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
-        return;
     const bool raise = m_uploadBoost && !worker;
     const uint32_t t0 = ticksUsLow();
+    // Without the lock (uploadDone may take it): the raise comes before it, as in waitWrites.
+    if (ticket < m_firstUploading.load(std::memory_order_acquire))
+        return;
     if (raise)
         jobs::raise(true, m_raisePriority);
-    while (std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
-        m_uploadDone->wait();
+    bool waited = false;
+    {
+        LockGuard guard(*m_uploadLock);
+        while (std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
+        {
+            waited = true;
+            m_uploadDone->wait();
+        }
+    }
     if (raise)
         jobs::raise(false, 0);
-    if (!worker)
+    if (!worker && waited)
         noteWriteWait(ticksUsLow() - t0, raise);
 }
 
@@ -1385,26 +1457,33 @@ void FrameRenderer::waitWrites(const render::TextureStorage* texture)
 {
     if (!texture->uploads.load(std::memory_order_acquire))
         return;
-    LockGuard guard(*m_uploadLock);
-    if (!texture->uploads.load(std::memory_order_acquire))
-        return;
     // Runs hitch7-9: once per run a present waited 280-475 ms here at a race start. The writes are posted tasks of the
     // job workers, which run them at priority 81, below every other thread of cores 2 and 3 (the sound thread at 72
     // keeps core 2 for 100-240 ms). While a thread waits here the workers run at the render thread's priority, as
     // the list workers do (raiseWorkers); jobs::raise holds it through the worker's own priority changes.
+    // Raised before the lock is taken: a worker that loses its core while it holds m_uploadLock kept this thread
+    // waiting at the lock itself, unraised and in no log line (timeline tl1, 2026-12-28: 251 ms, all cores idle).
     const uint32_t t0 = ticksUsLow();
     if (m_uploadBoost)
         jobs::raise(true, m_raisePriority);
-    while (texture->uploads.load(std::memory_order_acquire))
-        m_uploadDone->wait();
+    uint32_t lockUs;
+    {
+        LockGuard guard(*m_uploadLock);
+        lockUs = ticksUsLow() - t0;
+        while (texture->uploads.load(std::memory_order_acquire))
+            m_uploadDone->wait();
+    }
     if (m_uploadBoost)
         jobs::raise(false, 0);
+    static std::atomic<uint32_t> s_lockLogs{0};
+    if (lockUs >= 20000 && s_lockLogs.fetch_add(1, std::memory_order_relaxed) < 40)
+        logInfo("gxm: a thread waited %.1f ms for the lock of the texture writes", lockUs / 1000.0);
     noteWriteWait(ticksUsLow() - t0, m_uploadBoost);
 }
 
 void FrameRenderer::settle(const Texture* texture)
 {
-    if (uploadDone(texture->lastTicket))
+    if (texture->lastTicket < m_firstUploading.load(std::memory_order_acquire))
         return;
     const bool timed = perf::timed();
     const uint32_t start = timed ? perf::now() : 0;

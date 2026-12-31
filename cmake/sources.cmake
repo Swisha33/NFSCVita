@@ -120,6 +120,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/online.cpp
   src/nfsc/load_trace.cpp
   src/nfsc/load_slice.cpp
+  src/nfsc/track_order.cpp
   src/nfsc/city_packs.cpp
   src/nfsc/solids_lookup.cpp
   src/nfsc/race_cars.cpp

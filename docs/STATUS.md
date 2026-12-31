@@ -3140,3 +3140,201 @@ Builds gt105-gt109, Quick Race, battery 89 % on the charger in every run, 0 erro
   reserve used up, call to address 0. Test cfgs whose gfx_detail differs from the registry's VitaDetail overwrite the
   value, so no earlier run saw it. Fix: main.cpp worldDetailPresent keeps [0xa65370] at `world_detail_max` (default 1).
   Same registry with it (r93): textures 48 MB, no errors, 26.3 fps (the player's other options near maximum).
+- **Graphics memory completely used up (after v0.9.2; gt126).** Tests with `debug_gpu_squat_kb` on Medium:
+  - mv3 (v0.9.2, 20 MB blocked, 29 min, 8 races): 58 chunks borrowed, 0 errors, 28.7 fps.
+  - mv2 (v0.9.2, 26 MB): crash at the second race load, 4 KB index buffer failed with 8 MB of holes in the texture heap.
+    Fix: gxm_render.cpp allocateFrom puts a buffer into a texture-heap hole as the last resort. Same save, mv4: 4 races,
+    over 256 buffers placed there, no crash (two 4 MB skins missing).
+  - mv8 (v0.9.2, 40 MB, new career): a movie with the reserve borrowed plays from libavcodec at 54 ms a picture (slow, no
+    crash). The next movie's hardware decoder took the last memory, then the movie's own 2 MB texture failed: call to
+    address 0. Fix: video.cpp Stream::start gives the decoder back unless both movie pictures still fit
+    (Device::texturesFit). mv9: that movie plays from libavcodec, no crash.
+  - Without a block (gt126): mv10 both story movies from the hardware decoder; cs33 (Medium career, 29 min, 8 races) no errors.
+  - work/newcareer_movie.sh = two story movies within 3 minutes, no map route needed.
+
+## What could still shorten the display call (2026-12-28, after v0.9.2)
+
+- Profile dp1 (gt126, Medium, Quick Race among the other cars, valid, 25.5 fps, sampler_thread=display): the display
+  call takes 18-22 ms, the game thread has 8-9 ms of its own work beside it and waits 10-13 ms. Self time is flat:
+  native 0079fdb0 1.9 ms, 0079afa0 1.4, 007de460 1.1, lockedCall 0.9, 00746a00 0.8 per frame.
+- **Display call beside the next frame's simulation (overlap B): not worth it.** The simulation flush 005612c0 against
+  the census of 2026-12-13 (guest stacks left out; work/sim_order.py): counting every known conflict, 1.6 ms (median 1)
+  of it could run before the first conflict; with only the conflicts seen in 20 or more of 541 frames 4.0 ms. That is
+  hundreds of shared places to guard for at most 4 ms.
+- The game thread's CreateIndexBuffer still ends the window early in 21-31 % of the race frames. window_buffers
+  (12-22) removed exactly this wait and gave +0.2 +- 0.3 fps: not tried again.
+- Order of the call (work/display_order.py): scenery walk 007a4ba0 first, then the main view 0072e5b0; the game thread
+  is idle from about 40 % of the call on. After that point run the cars 007cca20 (~2.8 ms) and the particles 0075aa10
+  (~1.3 ms): candidates for the game thread, as the HUD (hud_ahead). The cars write the shared draw list.
+- **What a millisecond is worth (delay_probe=3000, gt127, runs pr1 26.3 fps and pr2 27.7 fps, both valid, Medium).** Blocks
+  of 24 race frames in turn: nothing, the display call 3 ms longer, nothing, the game thread 3 ms longer before it starts
+  the call. 78 rounds, the capped rounds after the finish left out: display +0.78 +- 0.30 ms per frame, game thread
+  +1.71 +- 0.39 ms. So 0.26 ms of frame per ms of display call and 0.57 per ms of the game thread's own part. A saving
+  should give no more than a delay costs (the frame follows the longest chain): cars and particles on the game thread
+  (~4 ms) = about 1 ms, +0.7 fps at best: **not built**. It agrees with hud_ahead (~4 ms moved, +1 fps). The game
+  thread's part before the display call (simulation, front end) is worth about twice as much per ms.
+- The simulation flush (10-11 ms per frame) is flat as well (samples_fps1, self time under 005612c0): 00817090 0.27 ms,
+  008078f0 0.26, 00813290 0.19, the next ones below 0.2. Its five largest collision functions made twice as fast would give
+  about 0.5 ms, so about 0.3 ms of frame. No single function left on either thread is worth a native by itself.
+
+## Long frames: the render thread behind the display thread again (2026-12-28 evening)
+
+- Timeline tl1 (gt127, Medium pack race, 45 s; work/late_frames.py, work/late_detail.py): 400 of 1104 pictures one
+  refresh late, 62 more than one. 28 render frames took 54 ms instead of 27: the display call ran beside them for 36 ms,
+  14.7 of that with the core lent, so ~22 ms standing behind it (~5 in normal frames), with the GPU idle for 20-45 ms.
+- `render_late_ms` (work/render_late_1228.patch, not in the tree): a display call that starts while the render thread is
+  15 ms into a frame runs below it until that frame is done. On and off in turns of 4 s in one run, driving windows only
+  (work/late_ab2.py; rl1, rl2, cs34): one refresh late 14.2 % off, 15.4 % on (+1.1 points, 95 % -1.2 to +3.4); more
+  than one 3.5 % off, 2.9 % on (-0.6, -1.3 to +0.1). At 8 ms (rl3) 15.7 % against 17.8 %. **No proven gain, dropped.**
+  Trap: with the loading screens counted cs34 showed 270 against 161; the loads had fallen into the off turns.
+- One present stood 251 ms in "texture writes" with every other thread waiting for it, and no line named the wait: the
+  wait for m_uploadLock itself was neither measured nor raised. Likely (not proven) a worker that lost its core with the
+  lock held. waitWrites / waitUpload raise the workers before they take the lock now, and a lock wait of 20 ms or more is
+  logged. cs34 (gt130, career, stopped after 11 min because the same race came twice): 0 errors, 28.0 fps, no such wait;
+  cs33 without the fix had none either, so this is not a proof. Waits of 70-85 ms for the writes themselves remain.
+
+## Map pieces missing in races: asked for too late; look-ahead loading (2026-12-29)
+
+User report (v0.9.2, Medium): grey, missing map that appears as the car comes near. All races below: same event, Medium,
+opponents close (work/valid_race.py), 160 s and 5.5 km counted, logs work/vita_so8.log to so27.log, script
+work/so_chain.sh, evaluation work/so_cmp.py. Whole races repeat within about 10 %; on / off turns inside one race do
+not work here, because the place on the track decides (so2 to so7).
+
+- `track_late` (stream_log=on) names the pieces: the same ones are late in every race and are first wanted with the car 0
+  to 58 m away (J68 56 m, J43 21 m, J66 0-12 m, J49 0 m). The list only changes when the car enters the next road section.
+- `stream_refill` (reading and unpacking overlap; so9, so10, so13): the wait before a read is 19 % shorter, the missing time is the
+  same. Off.
+- `stream_ahead` (src/nfsc/track_order.cpp): the pieces of the road section up to `stream_ahead_s` = 3 s ahead go on the list
+  early.
+
+| mean per race | off (7 races) | ahead, everything (so14, 17, 18) | ahead, within 80 m (so24, 25, 27) |
+|---|---|---|---|
+| missing within 100 m | 18.3 s | 11.2 s | 9.9 s (7.3 to 14.0) |
+| missing within 50 m | 11.9 s | 6.6 s | 5.1 s |
+| fps | 27.1 | 26.4 | 26.8 |
+| frames over 58 ms per 10 s | 13.8 | 19.2 | 16.9 |
+| longest frame at the results screen | 0.18 to 0.51 s | 1.47 to 1.67 s | 0.50 to 0.89 s |
+
+- The pause at the results screen: 007a7e80 runs the loader until the whole list is loaded. `dropForWait` takes our entries
+  that nobody has begun to read off the list when the loader runs a third time without a picture.
+- The own pieces first (gt140, `ownMissing`): asking ahead starts the stages again with the shared textures, so J79 (wanted at 100 m)
+  waited 5 to 6 s behind a 6 MB section of the next road section (so28, so30, so31). Nothing is asked ahead now while a piece the game
+  itself wants within 120 m of the way is missing. so32, so33, so34 (defaults, buffer_queue on): missing within 100 m **6.4 s** (5.6 to 7.8)
+  against 18.3 s without look-ahead, the car inside a missing piece's circle 1.4 s against 4.8 s, 28.3 fps, J79 about 2 s.
+- Still open: half of the shared sections (letters U-Z) asked for ahead are not needed by the next plan (needed / asked in the
+  `track_ahead` line).
+
+## New static buffers without waiting for the Direct3D queue (2026-12-29)
+
+`buffer_queue` (d3d9.cpp createFresh; idea and evidence in work/agents/fps_next/report.md): the solid loader's first
+CreateIndexBuffer of a frame waited about 9 ms for the queue, 2.9 ms per frame in the slow third of the race windows. The object and
+its guest copy are now made at once, the GPU copy on the queue thread. Four races with turns of 2.5 s (so20 to so23, build
+gt137, `ab` and `ab2`): 36.2 -> 34.7 ms per frame, -1.47 ms (95 %: -2.06 to -0.94), faster in all four; frames late by one refresh
+-6 points; 0 errors.
+
+Both on together (gt138): so28 28.2 fps, 14 pictures without wrong scenery; so29 with 26 MB of graphics memory blocked, five chunks
+borrowed from the reserve, 27.7 fps; cs35 career, 29 min, 8 races, 28.3 fps over all windows, 0 errors. **Both default on from here
+(v0.9.3).** The longest pauses of cs35 (4.4 s after a race, behind the loading screen) are of the kind of cs29 and cs31 (1.8, 3.3 s).
+The attract movie's "ended after 191/192 frames" is no error any more: the last one or two pictures are missing, nothing else.
+
+## What the late frames are made of (2026-12-29)
+
+- Timeline tl2 (one race, 28.6 fps): 281 of 1705 display-call starts were late, but only 144 of 1704 pictures (8.5 %) stood 3 or more refreshes.
+  They are the whole gap to 30 fps and fall into two heavy stretches; no single cause.
+- Tried and dropped: one simulation step per frame inside a dead band (`sim_pace`, not in the tree). so35, so36, so37 with turns inside the
+  race: frames without a step 3.0 -> 0.4 %, but the frame 0.57 ms longer (95 %: +0.15 to +0.97) and two-step frames only 8.7 -> 7.7 %.
+- Profile of the game thread (sp1, race part only, the sampler itself costs about 5 fps): long frames (>= 52 ms) against short ones (<= 42 ms)
+  have 5.9 ms more work, 3.5 of it under 00672de0, spread over many small functions (largest self time 0.4 ms), and 8.5 ms more waiting:
+  a guest lock 3.4 -> 7.0 ms (by its size probably the sound lock 0x00bc9a50), the display call 2.0 -> 4.4, the Direct3D queue 0.05 -> 1.7.
+  No candidate for a native version. Tools: work/samples_race2.py, sp_tree.py, sp_wait.py.
+
+## std::mutex did nothing: the crashes of the v0.9.3 test version (2026-12-30)
+
+- Three crashes in five career runs with the new features: cs36 after 22:36 (queue thread, 0071ecb0: the effect pointer of a long-lived
+  wrapper overwritten by a float), cs38 after 3:50 (game thread, 00725b40: Release of a buffer already deleted), ova1 after 17:40 (queue
+  thread, Buffer::Unlock from 0070ec20 without a GPU copy). In ova1 the flush job had just made a vertex buffer of its own, and the lookup
+  of its handle gave an index buffer the solid loader was making on the game thread: two objects with one handle.
+- Cause: nothing links the pthread library, so libstdc++ takes the program for single-threaded. `std::mutex` compiled to a test of a weak
+  symbol that is always 0 (disassembly of `publish`), `std::condition_variable` likewise. Until buffer_queue only one thread at a time made
+  objects, so the dead lock of the object table did no harm; vertices written through the wrong handle ran past a smaller buffer.
+- All of them are pf::LwMutex now (d3d9.cpp, file.cpp, bankcode.cpp). The file cache and the bank-code cache had been without a lock in
+  v0.9.2 too; whether that ever crashed is not known. Do not use std::mutex, std::condition_variable or shared_ptr across threads here.
+- New: `release_check` (always on: a deleted buffer on the game's release list 0xb1dbf8 is logged with its past and skipped),
+  `flush_wrapper_check` (diagnostics, off), `load_fence` (default off, see below: draw jobs end before a section's chunks load and before a parked
+  pass goes on; the fence in load_trace.cpp only looked at the callback queue, 006b4760 loads without it).
+- Races on the fixed build gt145 (Medium, valid_race ok, no errors, no dumps): load_fence on 28.1 / 27.9 / 27.9 fps (lf1, lf4, lf5), off 28.5 /
+  28.9 / 28.7 (lf2, lf3, lf6): the fence costs 0.7 fps (350 to 650 ms of waiting per 10 s). Career runs without (fxa*) and with it (fxb*) decide.
+- Career runs on gt145 (29 min and 8 different races each, bot_power=2, so their fps are no race measurement): fxa1-4 without load_fence and
+  fxb1-3 with it, 0 errors, 0 dumps, release_check and wrapper_check silent, saves put back. Before the lock fix 3 of 5 such runs crashed.
+  load_fence is therefore off by default (from gt146). What stays open: without it a section can load while a draw job runs; if a crash in a
+  flush job during loading ever shows up again, try load_fence=on first. Long runs with normal power: below.
+- The night ended at 32 % battery: from about 04:00 the Vita ran on battery although plugged in (loose port).
+- Recorded a new profile on the fixed source (work/pgo_1230.profdata, build pgo7). Races, Medium, cars close: gt146 28.4 / 28.7 / 28.2 fps
+  (pha1-3), pgo7 28.6 / 28.9 / 28.4 (phb1-3): +0.2, inside the scatter.
+- Long runs of quick races, normal power, cars close, no load_fence: ln1 (gt146) 28.3 fps, ln2 (pgo7, on battery) 28.1; 29 min and 9 full
+  races each, 0 errors, 0 dumps. All on one route with new opponents: the quick list opens at entry -1 and `down cross` picked the same event.
+
+## Freeze in the road section list: the planner had no lock (2026-12-30)
+
+- Quick race runs now change the route (`FeWorldMapQuickList=rightv cross`; `down` does nothing there): ln3 12 min, 4 routes, clean, 28.1 fps.
+  ln4 (pgo7) froze after 15:50 in its fifth race: no new frame, game thread 100 % busy, esp 01180954, stack words = the entry of 007a0590
+  (id 0x267), ecx/ebx 00b69cd0. 007a0590 walks the ring at 0xb69ce0 for a road section and moves the hit to the front.
+- The ring is changed by the display thread too (007a3290), under the track region lock since 2026-12-17. The streamer's plan 007a4680 has its own
+  inline copy of the search and move (007a4798..007a4847), which had no lock. Also in v0.9.2. Inferred from the code; the overlap itself was
+  not caught in the act.
+- Fix (gt147, uncommitted): 007a4680 and 007a0370 run under that lock, by linker --wrap (CMakeLists.txt, display_thread.cpp), no regeneration.
+  Checked in the disassembly of 007a7f10. Setting region_plan_lock (default on).
+- Proof with region_stress (test only, gt148: a thread moves entries from the start of every plan until just after it, then checks the ring).
+  A first version that moved them at random times met no plan in 400 s (rs0). rs2, region_plan_lock=off: ring broken at plan 23, the game hung
+  at once with ln4's signature (esp 01180954, ecx/ebx 00b69cd0, 007a0590). rs3, lock on: 80 plans, ring whole, 3 races, 27.9 fps, clean.
+
+## User session on gt148 (2026-12-30 evening): laggy boss movie, 97 min without a crash
+
+- 97 minutes, Medium, 29.0 fps over all windows, no crash, no freeze. ln5 before it (29 min, 8 races, 6 routes, 28.1 fps) was clean too.
+- Movie boss_exotic_wolf in software (60 ms a picture, sound lagging): decoder library 6 MB, then 9 MB of phycont left for a 10 MB block and
+  0 KB of video memory. The buffer heap had borrowed 3 MB of the reserve shortly before, with about 6 MB of holes in the texture heap.
+- Fix (gt149, uncommitted): buffers take a texture heap hole before they borrow (`GpuHeap::onlyReserveLeft`); a decoder that finds no
+  memory is made once more with 3 reference frames (1024x512: 7680 instead of 9472 KB; the converter's x264 files use 3).
+- mm1 (41 MB blocked, new test setting debug_phycont_squat_kb): the 1280x720 attract movie played with the 3-frame decoder; the race load
+  then ran out of texture memory (dynamic_call address 0). No control run on gt148 with that much blocked. mm3 (26 MB blocked as in
+  so29): clean, 27.9 fps. mm2 (nothing blocked): clean, 28.2 fps. The boss movie itself was not replayed.
+- Late pictures in that session: 11492 of 141354 display calls late by one refresh, 1789 by more (9.4 %).
+- New log line without timing_log: "audio: old sound played again" (the mixer fell behind), at most one per buffer and 10 s.
+- Open from the user's report: map pieces still missing in races, once with a long pause (stream_log was off); error pop-ups of the Vita out of nothing, no code, no name, not when taking screenshots (user; also: no
+  Carbon screenshot of that evening was saved); doubled sound.
+
+## Port check of 2026-12-30/31 (work/agents/ports4/report.md; the other Carbon Vita port read in the main session)
+
+- **NDRWhun/NFSCVITA v1.0 (1999f91, 2026-12-30, GPL-3: ideas only).** Checked against our code where noted.
+  - Function-local statics: libstdc++'s guard is built for no pthread library; a second thread that reaches a static while it is
+    initialised ends the process (recursive_init_error). Checked in work/gt150.elf: `__cxa_guard_acquire` at 81e98948 takes the
+    single-thread path (weak symbol 0), tests byte 1 and throws at 81e98a2a, not atomic. They define the three guard functions
+    themselves (the waiter sleeps). We have none (grep). Same family as the std::mutex finding. Also: shared_ptr counts are not
+    atomic without pthread (we use no shared_ptr).
+  - EAXSound::Update 0x521fe0 takes the audio System lock 0x00bc9a50 once for the whole update (lock 0x8cf74b / unlock 0x8cf75d),
+    gives it up while the update itself waits; the speech stream idle test 0x50e600 (asked in every sim step under that lock)
+    answers from its last result while the mixer holds the lock. Default in v1.0; their separate audio update thread
+    (audio_parallel) and event_query_lag are gone. Ours: ~65 takes per update (kernel32.cpp note), 200 logged waits on that lock in
+    the user's 97 minutes.
+  - Back buffer 848x480 for every resolution setting (0x712ac0), last pass (visual treatment + HUD) at 960x544. Ours: 640x480,
+    stretched by the present blit (which also carries console_gamma, so the blit cannot simply go).
+  - Final pass's first scene copy (StretchRect returning to 0x729827) becomes an exchange of the two textures' images while driving
+    without rain drops and motion blur. sceGxmMidSceneFlush while the render thread waits for a command-list range (at most 4 a frame).
+  - FEngine::Render beside the game thread under a front end lock (we have hud_ahead instead). `__sce_headroom` 0x4000 (ours 0x2000).
+  - README: 29.7 fps, a quarter of the frames late; large pursuits 15-20 fps.
+- Other ports (subagent, numbers are theirs): no release since 12-24 that fixes one of our problems. Worth a look:
+  elmnt22/vita-nfsu2 rstream.c (unloads freed at ~1 ms a frame; at a standing start the zone 100 m along the heading is wanted too:
+  checked, our lookAhead returns below 10 m/s); AngeloGalav/sh3-vita sh3_pace.c (GPL-3: every frame gets its refresh, the flip waits on
+  the display side, the game thread may lead); UG2 Vita 0.9.8-0.9.11 (texture bytes per owner, black placeholder for a failed
+  texture). Half-precision shaders: no measurement anywhere, one port measured no difference.
+
+## stream_order: nearest pieces first, default on (2026-12-31)
+
+- Build gt150 (gt149 + the sort over the game's own entries only, look-ahead entries stay behind them). Four runs of 8 min on
+  Medium, the two ln5 routes with the most missing map, order on / off / off / on (or1..or4, work/or_eval.py: seconds a road or
+  building piece was missing within 100 m of the car):
+  race 1: on 4.2, 4.4 | off 6.2, 7.1. Race 2: on 1.8, 5.2 | off 26.8, 12.2.
+  All four valid and clean, 0 errors; fps on 27.5 / 27.7, off 27.5 / 26.8; late presents on 2274 / 2178, off 2170 / 2539; no
+  frame of 58 ms or more in any; pictures normal. Battery 70 -> 82 % on the charger. Two races per arm and two runs: the size of
+  the gain is rough, its direction was the same in all four comparisons.
+- `stream_order` is on by default from v0.9.3.

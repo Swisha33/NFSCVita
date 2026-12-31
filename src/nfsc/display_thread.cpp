@@ -150,6 +150,120 @@ int s_core = 0;
 void hudAheadDisplayEnd();
 void hudAheadLine();
 
+// delay_probe=US (test only, 0 = off): what is a millisecond of a thread worth? Blocks of 24 race frames take turns:
+// nothing, the display call US longer, nothing, the game thread US longer (before it starts the call, so beside
+// nothing). One line per round gives the mean frame of each block; the first 4 frames of a block are not counted.
+int s_probeUs = 0;
+std::atomic<bool> s_probeDisplay{false};
+
+void probeSpin(int us)
+{
+    const uint32_t t0 = pf::ticksUsLow();
+    while (int32_t(pf::ticksUsLow() - t0) < us)
+        ;
+}
+
+// Game thread, at the start of each overlapped display call.
+void probeFrame()
+{
+    static uint32_t s_last = 0, s_sum[4] = {}, s_n[4] = {};
+    static unsigned s_mode = 0, s_frame = 0;
+    const uint32_t now = pf::ticksUsLow(), us = now - s_last;
+    s_last = now;
+    if (us > 300000)    // a load or a pause: the round starts again
+    {
+        s_mode = s_frame = 0;
+        memset(s_sum, 0, sizeof(s_sum));
+        memset(s_n, 0, sizeof(s_n));
+    }
+    else
+    {
+        if (s_frame >= 4 && us < 90000)
+        {
+            s_sum[s_mode] += us;
+            ++s_n[s_mode];
+        }
+        if (++s_frame == 24)
+        {
+            s_frame = 0;
+            if (++s_mode == 4)
+            {
+                s_mode = 0;
+                double ms[4];
+                for (int i = 0; i < 4; ++i)
+                    ms[i] = s_n[i] ? s_sum[i] / 1000.0 / s_n[i] : 0.0;
+                pf::logInfo("delay_probe: +%d us: none %.2f display %.2f none %.2f game %.2f ms per frame", s_probeUs,
+                            ms[0], ms[1], ms[2], ms[3]);
+                memset(s_sum, 0, sizeof(s_sum));
+                memset(s_n, 0, sizeof(s_n));
+            }
+        }
+    }
+    s_probeDisplay.store(s_mode == 1, std::memory_order_relaxed);
+    if (s_mode == 3)
+        probeSpin(s_probeUs);
+}
+
+// buffer_queue=off|on|ab|ab2 (d3d9.cpp createFresh; default on): the solid loader's new buffers do not wait for the
+// Direct3D queue. ab: off and on in turns of 2.5 s of race frames inside one run, counted apart (ab2: on first), so that one
+// race gives its own comparison; the first 4 frames of a turn are not counted. "buffer_queue:" every 10 s, totals
+// since the start; work/agents/fps_next/ab_eval.py reads them.
+enum { BufferQueueOff, BufferQueueOn, BufferQueueTurns };
+int s_bufferQueueMode = BufferQueueOff;
+bool s_bufferQueueTurn = false;     // game thread: this turn has it on
+
+// Game thread, at the start of each overlapped display call.
+void bufferQueueFrame()
+{
+    static uint32_t s_last = 0, s_turnUs = 0, s_skip = 4, s_lineUs = 0;
+    static uint32_t s_n[2] = {}, s_late[2] = {}, s_more[2] = {};
+    static uint64_t s_us[2] = {};
+    const uint32_t now = pf::ticksUsLow(), us = now - s_last;
+    s_last = now;
+    const bool turns = s_bufferQueueMode == BufferQueueTurns;
+    const int k = s_bufferQueueTurn ? 1 : 0;
+    if (us > 300000)            // a load, a pause or the first frame
+    {
+        s_turnUs = 0;
+        s_skip = 4;
+    }
+    else
+    {
+        s_turnUs += us;
+        if (s_skip)
+        {
+            --s_skip;
+        }
+        else
+        {
+            ++s_n[k];
+            s_us[k] += us;
+            if (us > 58300)
+                ++s_more[k];
+            else if (us > 41700)
+                ++s_late[k];
+        }
+        if (turns && s_turnUs >= 2500000)
+        {
+            s_turnUs = 0;
+            s_skip = 4;
+            s_bufferQueueTurn = !s_bufferQueueTurn;
+        }
+    }
+    win32::d3d9::bridge::setBufferQueue(s_bufferQueueTurn);
+    if (now - s_lineUs >= 10000000u)
+    {
+        s_lineUs = now;
+        uint32_t buffers = 0, bytes = 0;
+        win32::d3d9::bridge::takeBufferQueueStats(buffers, bytes);
+        const auto mean = [&](int i) { return s_n[i] ? double(s_us[i]) / 1000.0 / s_n[i] : 0.0; };
+        pf::logInfo("buffer_queue: off %u calls, %u late by one refresh, %u by more, %.3f ms | on %u calls, %u, %u, "
+                    "%.3f ms | %u buffers (%u KB) without waiting since the last line", unsigned(s_n[0]),
+                    unsigned(s_late[0]), unsigned(s_more[0]), mean(0), unsigned(s_n[1]), unsigned(s_late[1]),
+                    unsigned(s_more[1]), mean(1), unsigned(buffers), unsigned(bytes / 1024));
+    }
+}
+
 int displayEntry(void* argument)
 {
     DisplayThread& d = *static_cast<DisplayThread*>(argument);
@@ -175,6 +289,8 @@ int displayEntry(void* argument)
         d.lockUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
         sub_699230_guest(&app, d.cpu);
         hudAheadDisplayEnd();
+        if (__builtin_expect(s_probeDisplay.load(std::memory_order_relaxed), 0))
+            probeSpin(s_probeUs);
         if (!d.unlocked)
             app.unlockContext(d.cpu);
         const uint32_t t1 = pf::ticksUsLow();
@@ -1373,6 +1489,8 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
     {
         ++s_ov.notStarted;
         s_hudSnapValid = false;     // hud_ahead: values of another flow (menus, loading, a new race)
+        if (s_bufferQueueMode != BufferQueueOff)
+            win32::d3d9::bridge::setBufferQueue(false);
         return;
     }
     namespace teb = win32::teb;
@@ -1402,6 +1520,10 @@ void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
     // The game thread's calls to runtime code go through lockedCall's gate while the call runs.
     app->setUnlocked(cpu.efs, true);
     std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (__builtin_expect(s_probeUs > 0, 0))
+        probeFrame();
+    if (s_bufferQueueMode != BufferQueueOff)
+        bufferQueueFrame();
     s_running.store(true, std::memory_order_release);
     s_started = true;
     s_startUs = d.postUs = pf::ticksUsLow();
@@ -1495,6 +1617,14 @@ void configure()
     s_overlapOn = mode == "overlap";
     s_auditOn = pf::Config::getBool("overlap_audit", true);
     s_hudProbe = s_overlapOn && pf::Config::getBool("hud_probe", false);
+    s_probeUs = s_overlapOn ? std::min(std::max(pf::Config::getInt("delay_probe", 0), 0), 20000) : 0;
+    if (s_overlapOn)
+    {
+        const std::string queue = pf::Config::getString("buffer_queue", "on");
+        s_bufferQueueMode = queue == "on" ? BufferQueueOn : queue == "ab" || queue == "ab2" ? BufferQueueTurns
+                                                                                            : BufferQueueOff;
+        s_bufferQueueTurn = queue == "on" || queue == "ab2";
+    }
     s_hudSide = pf::Config::getInt("hud_side", 0);
     s_hudAhead = s_overlapOn && pf::Config::getBool("hud_ahead", true);
     s_hudStrict = pf::Config::getBool("hud_ahead_strict", true);
@@ -1620,6 +1750,130 @@ void regionCall(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr body
     body(app, cpu);
     s_regionLock.unlock();
 }
+
+// region_stress (test only): a host thread that, from the start of every plan 007a4680 until 0.3 ms after it, moves entries
+// of the second list (0xb69ce0) to its front, one per hold of the lock, as 007a0590 does on the display thread; then it
+// checks the ring. With region_plan_lock=off the moves meet the plan's own. (Moving all the time from a low priority
+// thread met nothing in 400 s: run rs0, 2026-12-30.)
+pf::Semaphore* s_stressGo = nullptr;
+std::atomic<bool> s_planning{false};
+
+int regionStressEntry(void*)
+{
+    const reg32 Head = 0x00b69ce0, GameFlow = 0x00a99bbc;
+    uint32_t seed = 1, plans = 0, moves = 0, during = 0, met = 0;
+    for (;;)
+    {
+        s_stressGo->wait();
+        if (rc::ld32(GameFlow) != 6 || rc::ld32(Head) < 0x10000)
+            continue;
+        ++plans;
+        const uint32_t before = during;
+        uint32_t ended = 0;
+        const uint32_t start = pf::ticksUsLow();
+        for (;;)
+        {
+            const uint32_t now = pf::ticksUsLow();
+            const bool planning = s_planning.load(std::memory_order_acquire);
+            if (planning)
+                ended = 0;
+            else if (!ended)
+                ended = now | 1;
+            if ((ended && now - ended > 300) || now - start > 20000)
+                break;
+            s_regionLock.lock();
+            seed = seed * 1664525u + 1013904223u;
+            reg32 node = rc::ld32(Head);
+            for (unsigned k = (seed >> 24) & 7; k && node != Head && win32::MemMap::isGuestRange(node, 8); --k)
+                node = rc::ld32(node);
+            if (node != Head && win32::MemMap::isGuestRange(node, 8))
+            {
+                const reg32 next = rc::ld32(node), previous = rc::ld32(node + 4);
+                rc::st32(previous, next);
+                rc::st32(next + 4, previous);
+                const reg32 first = rc::ld32(Head);
+                rc::st32(Head, node);
+                rc::st32(first + 4, node);
+                rc::st32(node + 4, Head);
+                rc::st32(node, first);
+                ++moves;
+                during += s_planning.load(std::memory_order_acquire) ? 1 : 0;
+            }
+            s_regionLock.unlock();
+        }
+        met += during != before ? 1 : 0;
+        bool good = true;
+        reg32 count = 0;
+        s_regionLock.lock();
+        for (reg32 at = Head; good; )
+        {
+            const reg32 next = rc::ld32(at);
+            good = win32::MemMap::isGuestRange(next, 8) && rc::ld32(next + 4) == at && ++count < 8192;
+            at = next;
+            if (at == Head)
+                break;
+        }
+        s_regionLock.unlock();
+        if (!good)
+        {
+            pf::logError("region_stress: the ring at 0xb69ce0 is broken after %u entries (plan %u, %u met by moves; %u "
+                         "moves, %u of them during a plan)", unsigned(count), unsigned(plans), unsigned(met),
+                         unsigned(moves), unsigned(during));
+            return 0;
+        }
+        if (plans % 20 == 0)
+            pf::logInfo("region_stress: ring whole, %u entries; %u plans, %u met by moves; %u moves, %u of them during a "
+                        "plan", unsigned(count), unsigned(plans), unsigned(met), unsigned(moves), unsigned(during));
+    }
+}
+
+bool regionPlanLock()
+{
+    static const bool s_planLock = []
+    {
+        if (pf::Config::getBool("region_stress", false))
+        {
+            s_stressGo = new pf::Semaphore("region_stress", 0);
+            (new pf::Thread("region_stress", &regionStressEntry, nullptr, 64, 32 * 1024, pf::Thread::Cpu2))->start();
+        }
+        return pf::Config::getBool("region_plan_lock", true);
+    }();
+    return s_planLock;
+}
+}
+}
+
+// The streamer's plan 007a4680 (game thread, at every change of the road section) has its own copy of 007a0590 in it
+// (007a4798..007a4847) and moves the entry to the front without a call the natives below could lock. The display call
+// searched the list meanwhile: run ln4 (2026-12-30) hung with the game thread 100 % in 007a0590, the ring without its
+// head. The whole plan runs under the lock: it calls only guest maths and list code (0079a220, 0079e8f0, 007a2fc0),
+// nothing that waits. 007a0370 only reads the first list, but misses an entry that moves meanwhile. Neither is on the
+// generator's list of natives, so the linker sends their callers here (--wrap in CMakeLists.txt).
+extern "C"
+{
+void __real__ZN4nfsc10sub_7a4680EPN5win3214WinApplicationERN3x863CPUE(win32::WinApplication* app, x86::CPU& cpu);
+void __real__ZN4nfsc10sub_7a0370EPN5win3214WinApplicationERN3x863CPUE(win32::WinApplication* app, x86::CPU& cpu);
+
+void __wrap__ZN4nfsc10sub_7a4680EPN5win3214WinApplicationERN3x863CPUE(win32::WinApplication* app, x86::CPU& cpu)
+{
+    const bool lock = display::regionPlanLock();
+    if (display::s_stressGo)
+    {
+        display::s_planning.store(true, std::memory_order_release);
+        display::s_stressGo->post();
+    }
+    if (lock)
+        display::regionCall(app, cpu, &__real__ZN4nfsc10sub_7a4680EPN5win3214WinApplicationERN3x863CPUE);
+    else
+        __real__ZN4nfsc10sub_7a4680EPN5win3214WinApplicationERN3x863CPUE(app, cpu);
+    display::s_planning.store(false, std::memory_order_release);
+}
+
+void __wrap__ZN4nfsc10sub_7a0370EPN5win3214WinApplicationERN3x863CPUE(win32::WinApplication* app, x86::CPU& cpu)
+{
+    if (!display::regionPlanLock())
+        return __real__ZN4nfsc10sub_7a0370EPN5win3214WinApplicationERN3x863CPUE(app, cpu);
+    display::regionCall(app, cpu, &__real__ZN4nfsc10sub_7a0370EPN5win3214WinApplicationERN3x863CPUE);
 }
 }
 

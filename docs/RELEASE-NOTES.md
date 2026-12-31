@@ -1,5 +1,43 @@
 # Release notes
 
+## v0.9.3 — Road Ahead (pre-release)
+
+**The map loads ahead of the car, a rare freeze and several rare crashes are fixed, and races run a little faster.** Update
+from the launcher, or install the new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings
+stay. Required plugins as before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **A rare freeze in the middle of a race** (the picture stops, the game does not close). Two parts of the game changed
+  the list of road sections at the same time. v0.9.2 and earlier versions have it too. In a test that provokes the
+  collision on purpose the game hung within a minute without the fix and ran through with it.
+- **Rare crashes with no pattern.** Several locks in the port did nothing, because of the way the program is built, so two
+  processor cores could change the same data at once (file cache, sound bank cache, graphics objects). They are real locks now.
+- **Grey, missing map that appears as you approach it** (reported on Medium). The game asked for the next road section's
+  pieces only when the car entered it, and then loaded them in a fixed order. Now the pieces along the way are asked for
+  about three seconds ahead, and the nearest ones load first. In test races a nearby piece was missing for 2 to 4 seconds
+  of a race instead of 6 to 27. It can still happen, most of all right after the start of a race.
+- **A career movie playing at a crawl with lagging sound after a race.** The fast movie player was 1 MB short of memory.
+  It now gets by with less, and the race's scenery no longer takes memory kept for it while other memory is free.
+- **The game closing itself when a movie started or a race loaded with graphics memory completely full** (two cases found
+  with memory taken away on purpose).
+
+### Improved
+- **Races run about 1.5 ms per frame faster** (roughly 1 fps where the game is below the 30 fps cap): new scenery buffers
+  no longer wait for the drawing queue.
+- **The log now records when old sound is played again** ("doubled" sound), so reports can be matched to it.
+
+### Tested
+- 29 minutes of Quick Races on Medium (8 races on 6 routes, 28.1 fps among the other cars) and four more runs of 8 minutes
+  without an error, a 97-minute play session by the author without a crash or freeze, and races with 26 MB of graphics
+  memory taken away on purpose.
+
+### Known issues
+- Doubled or repeating sound for a moment when many cars are close.
+- On Medium and High the game uses nearly all graphics memory. A system message "an error occurred" without a code has
+  been seen in races on Medium; the game keeps running. If you see it, please send `ux0:data/NFSCVITA/nfscvita.log`.
+- World Detail above the step Medium uses is set back on purpose (it needs more graphics memory than the Vita has).
+- About one picture in ten arrives a screen refresh late in races, which shows as slight unevenness.
+
 ## v0.9.2 — Steady Lights (pre-release)
 
 **Three crashes when memory runs out are fixed, and the lights and the start girl behave as they should.** Update from the

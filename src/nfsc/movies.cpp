@@ -448,7 +448,13 @@ void sub_87f970(win32::WinApplication* app, x86::CPU& cpu)
     if (m->video && !m->videoEnded && !pf::video::next(m->video, &yuv))
     {
         m->videoEnded = true;
-        pf::logError("movies: %s: the .mp4 ended after %d frames, before the movie", m->name.c_str(), m->frames);
+        // One or two pictures short (the attract movie's 193: the hardware decoder keeps the last ones): the last
+        // picture stays, nothing to repair.
+        if (m->frames + 3 >= m->videoInfo.frames && m->videoInfo.frames > 0)
+            pf::logInfo("movies: %s: the .mp4 ended after %d of %d frames, the last picture stays", m->name.c_str(),
+                        m->frames, m->videoInfo.frames);
+        else
+            pf::logError("movies: %s: the .mp4 ended after %d frames, before the movie", m->name.c_str(), m->frames);
     }
     if (m->video && yuv)
     {
@@ -511,7 +517,7 @@ void sub_87f970(win32::WinApplication* app, x86::CPU& cpu)
         ++m->frames;
     else
         ++m->errors;
-    if (m->errors == 1 && !ok)
+    if (m->errors == 1 && !ok && !(m->videoEnded && m->frames + 3 >= m->videoInfo.frames && m->videoInfo.frames > 0))
         pf::logError("movies: instance 0x%08X: frame %d did not decode (%d bytes)", unsigned(ctx), m->frames, size);
     if (s_debug && m->frames % 100 == 1 && ok)
         pf::logInfo("movies: instance 0x%08X: %d frames, decode %.2f ms average", unsigned(ctx), m->frames,

@@ -28,6 +28,7 @@
 #include <x86.h>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <initializer_list>
 
 namespace nfsc { namespace frameparts {
@@ -61,6 +62,17 @@ bool run(win32::WinApplication* app, x86::CPU& cpu, void (*function)(win32::WinA
 bool parked();
 bool insideFiber();
 void stateText(char* text, size_t size);
+}
+}
+namespace win32 { namespace d3d9 {
+bool blockAlive(x86::reg32 guest);          // d3d9.cpp
+void describeBlock(x86::reg32 guest, char* text, size_t size);
+} }
+namespace nfsc
+{
+namespace trackorder
+{
+void frame(win32::WinApplication* app, x86::CPU& cpu);     // track_order.cpp
 }
 namespace citypacks
 {
@@ -223,6 +235,47 @@ uint32_t listLength(reg32 head, uint32_t limit)
     return n;
 }
 
+// Before the game's release pass 00725b40 walks its list: a buffer that is deleted already is logged with its past and
+// taken out of its node (the game skips an empty node). A buffer that is there twice with flush_wrapper_check=on is logged.
+void checkReleaseList()
+{
+    static uint32_t s_logged = 0;
+    static pf::LazyBool s_twice;
+    const bool twice = s_twice.get("flush_wrapper_check", false);
+    static reg32 s_seen[4096];
+    uint32_t n = 0, seen = 0;
+    for (reg32 node = rc::ld32(BufferReleases); node && node != BufferReleases && n < 65536; node = rc::ld32(node), ++n)
+    {
+        const reg32 object = rc::ld32(node + 8);
+        if (!object)
+            continue;
+        if (twice && seen < 4096)
+            s_seen[seen++] = object;
+        if (win32::d3d9::blockAlive(object))
+            continue;
+        if (s_logged++ < 60)
+        {
+            char past[256];
+            win32::d3d9::describeBlock(object, past, sizeof(past));
+            pf::logError("release_check: entry %u at %08x (next %08x, previous %08x) holds the deleted buffer %08x: %s",
+                         unsigned(n), unsigned(node), unsigned(rc::ld32(node)), unsigned(rc::ld32(node + 4)),
+                         unsigned(object), past);
+        }
+        rc::st32(node + 8, 0);
+    }
+    if (seen < 2)
+        return;
+    std::sort(s_seen, s_seen + seen);
+    for (uint32_t i = 1; i < seen; ++i)
+        if (s_seen[i] == s_seen[i - 1] && s_logged++ < 60)
+        {
+            char past[256];
+            win32::d3d9::describeBlock(s_seen[i], past, sizeof(past));
+            pf::logError("release_check: buffer %08x is on the list twice (%u entries): %s", unsigned(s_seen[i]),
+                         unsigned(n), past);
+        }
+}
+
 // Calls a cdecl/thiscall guest function below the current stack, keeping every register the native's caller sees.
 void callBelow(win32::WinApplication* app, x86::CPU& cpu, void (*fn)(win32::WinApplication*, x86::CPU&), reg32 ecx,
                std::initializer_list<reg32> args)
@@ -253,6 +306,8 @@ void callBelow(win32::WinApplication* app, x86::CPU& cpu, void (*fn)(win32::WinA
 uint32_t drainList(win32::WinApplication* app, x86::CPU& cpu, reg32 head,
                    void (*drainer)(win32::WinApplication*, x86::CPU&))
 {
+    if (head == BufferReleases)
+        checkReleaseList();
     const uint32_t before = listLength(head, 65536);
     if (before <= 3)
         return 0;     // the game's own pass this frame takes them
@@ -405,6 +460,7 @@ static void sub_6b68d0_timed(win32::WinApplication* app, x86::CPU& cpu)
             drainReleases(app, cpu);
             trimCarCache(app, cpu);
             logDroppedSections();
+            trackorder::frame(app, cpu);
         }
     }
     if (work && tracing())

@@ -1066,6 +1066,8 @@ const uint64_t EvictAfterUs = 2000000;
 const DWORD UsageDynamic = 0x200;   // D3DUSAGE_DYNAMIC
 }
 
+static Buffer::UnlockObserver s_unlockObserver = nullptr;
+
 Buffer::Buffer(Device* device, Kind kind, UINT size, DWORD usage, DWORD pool, DWORD format)
     :   Object(kind)
     ,   m_device(device)
@@ -1081,6 +1083,92 @@ Buffer::Buffer(Device* device, Kind kind, UINT size, DWORD usage, DWORD pool, DW
     Buffers& b = buffers();
     pf::LwLockGuard guard(b.mutex);
     b.all.insert(this);
+}
+
+Buffer::Buffer(Device* device, Kind kind, UINT size, DWORD usage, DWORD pool, DWORD format, MemMap* shadow, Fresh)
+    :   Object(kind)
+    ,   m_device(device)
+    ,   m_size(size)
+    ,   m_usage(usage)
+    ,   m_pool(pool)
+    ,   m_format(format)
+    ,   m_shadow(shadow)
+    ,   m_storage(nullptr)
+{
+    m_fresh = true;
+    m_deviceRef = false;
+    m_locks = 1;        // evictShadows leaves the guest copy alone until storeFresh or endFresh
+    m_unlockUs = sceKernelGetProcessTimeWide();
+}
+
+HRESULT Buffer::freshLock(UINT offset, UINT size, x86::reg32* data)
+{
+    if (!data || offset > m_size)
+        return D3DERR_INVALIDCALL;
+    if (!size || offset + size > m_size)
+        size = m_size - offset;
+    if (m_freshLocks++ == 0)
+    {
+        pf::perf::event(pf::perf::EventBufferLocks, 1);
+        m_lockOffset = offset;
+        m_lockSize = size;
+        m_lockFlags = 0;
+    }
+    else
+    {
+        const UINT end = std::max(m_lockOffset + m_lockSize, offset + size);
+        m_lockOffset = std::min(m_lockOffset, offset);
+        m_lockSize = end - m_lockOffset;
+    }
+    *data = m_shadow->getBlockStart() + offset;
+    return D3D_OK;
+}
+
+bool Buffer::freshUnlock(UINT& offset, UINT& size)
+{
+    if (--m_freshLocks)
+        return false;
+    m_fresh = false;
+    if (s_unlockObserver)
+        s_unlockObserver(guest(), m_shadow->getBlockStart() + m_lockOffset, m_lockSize);
+    offset = m_lockOffset;
+    size = m_lockSize;
+    return true;
+}
+
+void Buffer::endFresh()
+{
+    pf::LwLockGuard guard(buffers().mutex);
+    m_fresh = false;
+    m_locks = 0;
+    m_unlockUs = sceKernelGetProcessTimeWide();
+}
+
+void Buffer::finishFresh()
+{
+    render::BufferStorage* const storage = gpu().createBuffer(m_size);
+    if (!storage)
+        pf::logError("d3d9: out of memory for a queued %s buffer of %u bytes",
+                     kind() == KindVertexBuffer ? "vertex" : "index", unsigned(m_size));
+    m_device->addRef();
+    m_deviceRef = true;
+    Buffers& b = buffers();
+    pf::LwLockGuard guard(b.mutex);
+    m_storage = storage;
+    b.all.insert(this);
+    m_freshQueued.fetch_sub(1, std::memory_order_release);
+}
+
+void Buffer::storeFresh(UINT offset, UINT size)
+{
+    pf::LwLockGuard guard(buffers().mutex);
+    if (!m_storage)
+        m_storage = gpu().createBuffer(m_size);     // another try: draws skip a buffer without a GPU copy
+    if (m_storage)
+        store(offset, size, 0);
+    m_locks = 0;
+    m_unlockUs = sceKernelGetProcessTimeWide();
+    m_freshQueued.fetch_sub(1, std::memory_order_release);
 }
 
 bool Buffer::evictShadows()
@@ -1121,7 +1209,8 @@ Buffer::~Buffer()
     delete m_private;
     if (m_storage)
         gpu().release(m_storage);
-    m_device->release();
+    if (m_deviceRef)
+        m_device->release();
 }
 
 HRESULT Buffer::GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device)
@@ -1234,8 +1323,6 @@ x86::reg32 Buffer::shadowAddress() const
 {
     return m_shadow ? m_shadow->getBlockStart() : 0;
 }
-
-static Buffer::UnlockObserver s_unlockObserver = nullptr;
 
 // Setting debug_buffer_copies=on: every 10 s, the unlocks of busy buffers that copy the whole buffer into a fresh one,
 // by buffer size, locked size and flags (the five with the most bytes).
