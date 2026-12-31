@@ -652,6 +652,11 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
     logInfo("gxm: sky draws %s (sky_draw_order=%s)", m_skyLate ? "after the opaque world" : "in game order",
             m_skyLate ? "late" : "game");
     m_sortToggle = uint32_t(std::max(0, Config::getInt("debug_sort_toggle", 0)));
+    // Default off: 0.0-0.85 ms of ~29 ms GPU time per frame in a race (run gt159), no fps change.
+    m_copyAlias = Config::getBool("copy_alias", false);
+    m_aliasToggle = uint32_t(std::max(0, Config::getInt("debug_copy_alias_toggle", 0)));
+    if (m_copyAlias)
+        logInfo("gxm: scene copies left out while only the passes after them read them (copy_alias=on)");
     // debug_gpu_squat_kb: takes that much video memory out of use, to test what happens when it runs out.
     const int squat = Config::getInt("debug_gpu_squat_kb", 0);
     if (squat > 0)
@@ -1021,7 +1026,17 @@ void FrameRenderer::release(render::TextureStorage* texture)
     if (texture == s_cubeTarget)
         s_cubeTarget = nullptr;
     if (texture)
+    {
+        // aliasCopies (render thread) drops its entries for it; more than the ring holds: all entries go.
+        while (m_releasedLock.test_and_set(std::memory_order_acquire))
+        {
+        }
+        if (m_releasedCount < 8)
+            m_releasedTextures[m_releasedCount] = texture;
+        ++m_releasedCount;
+        m_releasedLock.clear(std::memory_order_release);
         m_pending.push_back(Pending{ 0, texture, m_lastIndex + 1 });
+    }
 }
 
 void FrameRenderer::release(render::DepthStorage* depth)
@@ -2199,6 +2214,248 @@ void FrameRenderer::planFrame(const render::Frame& frame, bool stretchDirect)
         }
         slot.direct = any && !depth;
     }
+    aliasCopies(frame);
+}
+
+// The entry of a scene that is a plain copy of a render target into another texture of the same size and format
+// (one cscreen quad over the whole target, no blending), or -1. create: a new pair gets an entry.
+int FrameRenderer::copyScene(const render::Frame& frame, uint32_t index, bool create)
+{
+    const render::Scene& scene = frame.scenes[index];
+    const render::TextureStorage* copy = scene.target.color;
+    if (m_plan[index].skipped || scene.drawCount != 1 || !copy || scene.target.face != 0)
+        return -1;
+    const render::DrawCall& d = frame.draws[scene.firstDraw];
+    const render::DrawState& s = d.state;
+    const render::TextureStorage* source = s.textures[0];
+    if (s.vertexProgram != render::VpCScreen || s.fragmentProgram != render::FpCScreen || s.blendEnable || s.alphaTest
+        || s.colorMask != 0xf || d.count != 4 || !d.vertices || !source || source == copy || !source->desc.target
+        || source->desc.cube || copy->desc.cube || source->desc.width != copy->desc.width
+        || source->desc.height != copy->desc.height || source->desc.format != copy->desc.format)
+        return -1;
+    // Position (3 floats) and texture coordinate (2) per corner: left top, right top, right bottom, left bottom.
+    const float* v = static_cast<const float*>(d.vertices);
+    static const float Whole[20] = { -1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, -1, 0, 1, 1, -1, -1, 0, 0, 1 };
+    for (uint32_t k = 0; k < 20; ++k)
+        if (v[k] != Whole[k])
+            return -1;
+    int free = -1;
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        if (m_aliases[e].copy == copy && m_aliases[e].source == source)
+            return int(e);
+        if (!m_aliases[e].copy && free < 0)
+            free = int(e);
+    }
+    if (!create)
+        return -1;
+    // Another source for the same copy: the new pair takes the old one's entry.
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+        if (m_aliases[e].copy == copy)
+            free = int(e);
+    if (free < 0)
+        return -1;
+    m_aliases[free] = CopyAlias{ copy, source, false, false, false, 0 };
+    return free;
+}
+
+void FrameRenderer::aliasCopies(const render::Frame& frame)
+{
+    m_earlyCopyCount = 0;
+    const render::TextureStorage* gone[8];
+    while (m_releasedLock.test_and_set(std::memory_order_acquire))
+    {
+    }
+    const uint32_t released = m_releasedCount;
+    for (uint32_t k = 0; k < released && k < 8; ++k)
+        gone[k] = m_releasedTextures[k];
+    m_releasedCount = 0;
+    m_releasedLock.clear(std::memory_order_release);
+    for (CopyAlias& a : m_aliases)
+    {
+        bool drop = released > 8;
+        for (uint32_t k = 0; k < released && k < 8 && !drop; ++k)
+            drop = gone[k] == a.copy || gone[k] == a.source;
+        if (drop)
+            a = CopyAlias{};
+    }
+    if (!m_copyAlias)
+        return;
+    // debug_copy_alias_toggle=N: the copies are drawn / left out in turn for N frames each, with the GPU time of each.
+    if (m_aliasToggle && ++m_aliasToggleFrames >= m_aliasToggle)
+    {
+        // Short windows in turn, summed per side: the scene is the same for both on average.
+        static uint64_t s_sum[2] = {};
+        static uint32_t s_count[2] = {}, s_windows = 0;
+        uint32_t sum = 0, count = 0;
+        perf::takeGpuBusyWindow(sum, count);
+        s_sum[m_aliasToggledOff ? 1 : 0] += sum;
+        s_count[m_aliasToggledOff ? 1 : 0] += count;
+        if (++s_windows % 20 == 0)
+        {
+            logInfo("debug_copy_alias_toggle: %u windows: copies left out: gpu busy %.2f ms (%u frames timed) | drawn: "
+                    "%.2f ms (%u frames)", s_windows, s_count[0] ? s_sum[0] / 1000.0 / s_count[0] : 0.0, s_count[0],
+                    s_count[1] ? s_sum[1] / 1000.0 / s_count[1] : 0.0, s_count[1]);
+            s_sum[0] = s_sum[1] = 0;
+            s_count[0] = s_count[1] = 0;
+        }
+        m_aliasToggledOff = !m_aliasToggledOff;
+        m_aliasToggleFrames = 0;
+    }
+
+    // First pass, on a copy of the state: is a copy read after its source was drawn to again?
+    const uint32_t None = ~0u;
+    bool violated[CopyAliases] = {};
+    uint32_t firstCopy[CopyAliases];
+    CopyAlias state[CopyAliases];
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        firstCopy[e] = None;
+        state[e] = m_aliases[e];
+    }
+    for (uint32_t i = 0; i < frame.sceneCount; ++i)
+    {
+        if (m_plan[i].skipped)
+            continue;
+        const render::Scene& scene = frame.scenes[i];
+        const int entry = copyScene(frame, i, true);
+        if (entry >= 0)
+        {
+            if (state[entry].copy != m_aliases[entry].copy || state[entry].source != m_aliases[entry].source)
+            {
+                state[entry] = m_aliases[entry];    // made by copyScene just now
+                violated[entry] = false;
+                firstCopy[entry] = None;
+            }
+            state[entry].have = true;
+            state[entry].dirty = false;
+            if (firstCopy[entry] == None)
+                firstCopy[entry] = i;
+            continue;
+        }
+        for (uint32_t e = 0; e < CopyAliases; ++e)
+        {
+            CopyAlias& a = state[e];
+            if (!a.copy || !a.have)
+                continue;
+            if (scene.target.color == a.source)
+                a.dirty = true;
+            if (scene.target.color == a.copy)
+            {
+                // Drawn to by something else: with the copy left out its old content would be missing.
+                violated[e] = true;
+                a.have = false;
+            }
+        }
+        for (uint32_t n = 0; n < scene.drawCount; ++n)
+        {
+            for (const render::TextureStorage* t : frame.draws[scene.firstDraw + n].state.textures)
+            {
+                if (!t || !t->desc.target)
+                    continue;
+                for (uint32_t e = 0; e < CopyAliases; ++e)
+                    if (t == state[e].copy && state[e].have && state[e].dirty)
+                        violated[e] = true;
+            }
+        }
+    }
+
+    bool leaveOut[CopyAliases];
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        CopyAlias& a = m_aliases[e];
+        leaveOut[e] = false;
+        if (!a.copy)
+            continue;
+        if (violated[e])
+        {
+            a.clean = 0;
+            if (a.active)
+            {
+                // The copy that was left out is needed after all: this frame's copy scene is drawn once more before
+                // everything else, while the source still holds the picture it should have copied.
+                a.active = false;
+                if (firstCopy[e] != None)
+                {
+                    m_earlyCopies[m_earlyCopyCount++] = firstCopy[e];
+                    ++m_aliasEarly;
+                }
+                else
+                {
+                    static uint32_t s_logged = 0;
+                    if (++s_logged <= 8)
+                        logError("gxm: copy_alias: frame %u reads a scene copy that was left out and makes no new one "
+                                 "(%ux%u): one frame with an old picture in an effect", frame.index,
+                                 unsigned(a.copy->desc.width), unsigned(a.copy->desc.height));
+                }
+            }
+        }
+        else if (a.clean < 0xffff)
+        {
+            ++a.clean;
+        }
+        leaveOut[e] = !violated[e] && a.clean >= 30 && !m_aliasToggledOff;
+    }
+
+    // Second pass: leaves the copies out and points their readers at the source.
+    for (uint32_t i = 0; i < frame.sceneCount; ++i)
+    {
+        if (m_plan[i].skipped)
+            continue;
+        const render::Scene& scene = frame.scenes[i];
+        const int entry = copyScene(frame, i, false);
+        if (entry >= 0)
+        {
+            CopyAlias& a = m_aliases[entry];
+            a.have = true;
+            a.dirty = false;
+            a.active = leaveOut[entry];
+            if (a.active)
+            {
+                m_plan[i].skipped = true;
+                m_plan[i].carriedTo = i;
+                m_plan[i].depthUsed = false;
+                ++m_aliasSkipped;
+            }
+            else
+            {
+                ++m_aliasDrawn;
+            }
+            continue;
+        }
+        for (CopyAlias& a : m_aliases)
+        {
+            if (!a.copy || !a.have)
+                continue;
+            if (scene.target.color == a.source)
+                a.dirty = true;
+            if (scene.target.color == a.copy)
+                a.have = a.active = false;
+        }
+        for (uint32_t n = 0; n < scene.drawCount; ++n)
+        {
+            for (const render::TextureStorage*& t : frame.draws[scene.firstDraw + n].state.textures)
+            {
+                if (!t || !t->desc.target)
+                    continue;
+                for (const CopyAlias& a : m_aliases)
+                {
+                    if (t == a.copy && a.active && !a.dirty)
+                    {
+                        t = a.source;
+                        const_cast<render::TextureStorage*>(a.source)->lastUse = frame.index;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (perf::enabled() && ++m_aliasFrames >= 300)
+    {
+        logInfo("gxm: copy_alias: 300 frames, %u scene copies left out, %u drawn, %u drawn early", m_aliasSkipped,
+                m_aliasDrawn, m_aliasEarly);
+        m_aliasFrames = m_aliasSkipped = m_aliasDrawn = m_aliasEarly = 0;
+    }
 }
 
 namespace
@@ -2498,6 +2755,21 @@ FrameRenderer::Shown FrameRenderer::drawFrame(const render::Frame& frame, const 
     if (frame.uploads)
         waitFrameUploads(frame);
     lap(perf::RenderUploadWait);
+
+    // Scene copies that were left out and are needed after all (aliasCopies).
+    for (uint32_t k = 0; k < m_earlyCopyCount; ++k)
+    {
+        const ScenePlan& p = m_plan[m_earlyCopies[k]];
+        sceGxmBeginScene(m_context, 0, renderTarget(p.width, p.height), nullptr, nullptr, nullptr, p.color, nullptr);
+        sceGxmSetViewportEnable(m_context, SCE_GXM_VIEWPORT_ENABLED);
+        sceGxmSetRegionClip(m_context, SCE_GXM_REGION_CLIP_NONE, 0, 0, p.width - 1, p.height - 1);
+        sceGxmSetTwoSidedEnable(m_context, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetPrecomputedVertexState(m_context, nullptr);
+        sceGxmSetPrecomputedFragmentState(m_context, nullptr);
+        m_main.state.reset(1.0f, 1.0f);
+        draw(m_main, frame, frame.scenes[m_earlyCopies[k]].firstDraw);
+        gputime::endScene(m_context, nullptr, p.width, p.height, 1, false, false);
+    }
 
     for (uint32_t i = 0; i < sceneCount; ++i)
     {

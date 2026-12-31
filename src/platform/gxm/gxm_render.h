@@ -245,6 +245,33 @@ private:
         uint32_t                    firstJob, jobCount;
     };
     void planFrame(const render::Frame& frame, bool stretchDirect);
+    // Scene copies that are not drawn (setting copy_alias, default off: about 1 % of the GPU time, run gt159). The game copies its finished scene into
+    // one or two textures of the same size (StretchRect: a scene of one quad each) for the bloom and visual
+    // treatment passes that follow. While nothing reads such a copy after the scene texture is drawn to again, the
+    // copy is left out and the draws that read it read the scene texture itself.
+    struct CopyAlias
+    {
+        const render::TextureStorage*   copy;       // the texture the game copies into; null: free entry
+        const render::TextureStorage*   source;     // the render target it is a copy of
+        bool        have;       // a copy was made (drawn or not): the copy's content is defined
+        bool        active;     // the last copy was not drawn: readers read the source
+        bool        dirty;      // the source was drawn to since the last copy
+        uint16_t    clean;      // frames in a row without a read of the copy after the source changed
+    };
+    static const uint32_t CopyAliases = 4;
+    CopyAlias                   m_aliases[CopyAliases] = {};
+    bool                        m_copyAlias = false;
+    uint32_t                    m_aliasToggle = 0, m_aliasToggleFrames = 0;     // setting debug_copy_alias_toggle
+    bool                        m_aliasToggledOff = false;
+    uint32_t                    m_aliasSkipped = 0, m_aliasDrawn = 0, m_aliasEarly = 0, m_aliasFrames = 0;
+    uint32_t                    m_earlyCopies[CopyAliases];     // scenes whose copy is also drawn before the frame
+    uint32_t                    m_earlyCopyCount = 0;
+    // Textures released since the last frame (any thread): their entries go.
+    const render::TextureStorage*   m_releasedTextures[8] = {};
+    uint32_t                    m_releasedCount = 0;
+    std::atomic_flag            m_releasedLock = ATOMIC_FLAG_INIT;      // held for a few instructions only
+    int copyScene(const render::Frame& frame, uint32_t scene, bool create);
+    void aliasCopies(const render::Frame& frame);
     // After planFrame.
     bool presentScene(const render::Frame& frame) const;
     const SceGxmTexture* offscreen(const render::Frame& frame) const;

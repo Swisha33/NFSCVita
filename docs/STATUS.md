@@ -3365,3 +3365,30 @@ The attract movie's "ended after 191/192 frames" is no error any more: the last 
   more, the longest 21-51 ms (one of 112 ms, a 142 KB block). Size does not predict the time (324 KB: 36 ms; 14 MB: 0.9 ms), so
   the cost is in the chunks' unload callbacks, not in the walk. Worth spreading over frames; next: time per chunk id to see
   which loader is slow (textures / GPU buffers are the suspects).
+
+## Unloads are not the stutter (2026-12-31)
+Build gt157 (gt156 plus time per chunk id in 006a83a0, not kept), Quick Races on Medium, clean, 0 errors, battery 89 %.
+- Of the 100-270 ms per 10 s that unload calls take in a race, 60-210 ms is the wait at their start (0x732840: display
+  barrier, sound barrier, flush fence, parked load pass). The unload work is 40-60 ms per 10 s: chunk id 80134000
+  ~0.25 ms each (~100 per 10 s, longest 4 ms), everything else under 10 ms per 10 s. After a race (menus) id b3300000
+  takes up to 18 ms a chunk.
+- The game thread waits 1-2.4 s per 10 s for the display call at the frame end (726310) and 0.4-1.3 s at the Direct3D
+  gate anyway, so the unloader's wait is mostly that wait taken earlier. Spreading unloads over frames: not built.
+- Late presents on Medium in every run (gt155, gt156, gt157, rel093): 15-135 per 10 s of 41.7 ms or more, 2-51 of
+  58 ms or more; their lines show the render thread at 61-75 ms with 17-25 ms of CPU time (resolve 20-33 ms, lists or
+  scenes 9-39 ms). The "no frame of 58 ms" in the stream_order section counted game frames over hitch_ms, not presents.
+
+## Scene copies left out: works, worth about 1 % of the GPU time (2026-12-31)
+On Medium the final pass copies the finished scene twice (two StretchRects in a row, each a 640x480 scene of one
+quad: 0.75 ms vertex and 0.6 ms fragment work each in gpu_time), read only by DownScaleForBloom and visual treatment
+right after (frame dump dm1). `copy_alias=on` (gxm_render.cpp aliasCopies, default OFF) leaves such a copy out and lets
+its readers read the scene texture, as long as nothing reads the copy after the scene texture is drawn to again (30
+clean frames first; a copy that is needed after all is drawn before the frame's first scene).
+- Runs gt158, gt159 (Quick Races on Medium, valid, clean, 0 errors, pictures normal, battery 88-89 % on the charger):
+  2 copies a frame left out, never one drawn early. `debug_copy_alias_toggle=60` (2 s windows in turn, summed per
+  side): GPU busy per frame left out / drawn 29.95 / 29.95, 27.56 / 27.61, 27.63 / 27.75, 32.53 / 33.01, 27.40 / 27.83,
+  28.67 / 29.52 ms: 0.0-0.85 ms, about 0.3 ms on average. 27.3 fps in the run, as without (27.5).
+- So the small one-quad scenes cost far less GPU time than their gpu_time lines add up to (they overlap with the main
+  scene's work): halving the reflection chain's rate (five small scenes) would not pay either. The GPU time is the
+  640x480 main scene; the late presents need the pacing work (plan item 8), not fewer small scenes.
+
