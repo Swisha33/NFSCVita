@@ -3392,3 +3392,18 @@ clean frames first; a copy that is needed after all is drawn before the frame's 
   scene's work): halving the reflection chain's rate (five small scenes) would not pay either. The GPU time is the
   640x480 main scene; the late presents need the pacing work (plan item 8), not fewer small scenes.
 
+## What the screen shows, and every picture two refreshes: flip_hold (2026-12-31)
+- The hitch log's "presents came 41.7 ms or more after the one before" is counted on the render thread, two display
+  queue places before the screen. New "flip:" line (timing_log, gxm_device.cpp displayCallback, by
+  sceDisplayGetVcount): how many refreshes each picture stood. work/flip_eval.py sums the race windows.
+- sceDisplayWaitVblankStartMulti(2) counts from the end of the last wait: after a frame that starts more than one
+  refresh late the wait ends one refresh after the picture is taken, and the next frame replaces it after 16.7 ms.
+  Race on Medium, cars close (gt161): pictures standing 1 / 2 / 3 / 4+ refreshes 6.4 / 73.2 / 16.0 / 4.3 %, 27.2 a second;
+  frames start 13-18 ms after the callback before them ended in the dense windows (no lead).
+- `flip_hold` (default on from build gt163): after such a late frame the callback waits one refresh more, so every picture
+  stands at least two and the frames behind are a refresh ahead. Build gt162, same race, on / off / on (fh1, fh2, fh3,
+  all valid, clean, 0 errors, battery 88 % on the charger): 0.0 / 84.1 / 12.9 / 3.1 %, 6.7 / 72.1 / 16.0 / 5.2 %,
+  0.0 / 84.1 / 12.6 / 3.3 %. Pictures that do not stand two refreshes: 15.9 % on (both runs) against 27.9 and 26.8 %
+  off; 27.2 / 27.1 / 27.1 pictures a second, 27.3 / 27.1 / 27.1 fps: no cost. At 27.1 a second at least ~19 % of the
+  refreshes beyond two per picture are needed, so the rest can only go with more speed, not with pacing.
+

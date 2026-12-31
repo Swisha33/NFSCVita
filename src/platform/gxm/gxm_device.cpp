@@ -384,11 +384,49 @@ void displayCallback(const void* data)
     frameBuffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     frameBuffer.width = DisplayWidth;
     frameBuffer.height = DisplayHeight;
+    // flip_hold (default on): every picture of a 30 fps frame stands two refreshes. The wait below counts from
+    // the end of the last one, so after a frame that came a refresh late it ends one refresh after the picture is taken
+    // and the next frame, if it is ready, replaces it after 16.7 ms: a long picture and a short one. Held one refresh
+    // more, the late frame moves the grid by one refresh instead and the frames behind it are that much ahead.
+    static const bool s_hold = Config::getBool("flip_hold", true);
+    const bool counted = perfOn || s_hold;
+    const uint32_t vcountBefore = counted ? uint32_t(sceDisplayGetVcount()) : 0;
     sceDisplaySetFrameBuf(&frameBuffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStartMulti(display->vblanks ? display->vblanks : 1);
+    if (s_hold && display->vblanks == 2 && ((uint32_t(sceDisplayGetVcount()) - vcountBefore) & 0xffff) == 1)
+        sceDisplayWaitVblankStart();
     if (perfOn)
     {
         const uint32_t end = perf::now();
+        // What the screen shows (timing_log, "flip:" every 10 s): the picture is taken at the refresh after
+        // sceDisplaySetFrameBuf, so the refreshes between two of those are how long the earlier picture stood. The
+        // hitch log's late presents are counted on the render thread, two queue places before this.
+        {
+            static uint32_t s_shown = 0, s_since = 0, s_stood[5] = {}, s_waited[4] = {}, s_gapUs = 0, s_count = 0;
+            const uint32_t shown = (vcountBefore + 1) & 0xffff;
+            const uint32_t stood = s_count || s_shown ? (shown - s_shown) & 0xffff : 2;
+            const uint32_t waited = (uint32_t(sceDisplayGetVcount()) - vcountBefore) & 0xffff;
+            s_shown = shown;
+            ++s_stood[stood > 4 ? 4 : stood];
+            ++s_waited[waited > 3 ? 3 : waited];
+            s_gapUs += start - s_lastCallbackEnd < 1000000u ? start - s_lastCallbackEnd : 0;
+            ++s_count;
+            if (!s_since)
+                s_since = end;
+            if (end - s_since >= 10000000u)
+            {
+                logInfo("flip: 10 s, %u pictures; stood 1 / 2 / 3 / 4 or more refreshes (and 0): %u / %u / %u / %u (%u); "
+                        "the wait ended 1 / 2 / 3 or more refreshes after its start (and 0): %u / %u / %u (%u); started "
+                        "%.1f ms after the one before ended", s_count, s_stood[1], s_stood[2], s_stood[3], s_stood[4],
+                        s_stood[0], s_waited[1], s_waited[2], s_waited[3], s_waited[0], s_gapUs / 1000.0 / s_count);
+                for (uint32_t& n : s_stood)
+                    n = 0;
+                for (uint32_t& n : s_waited)
+                    n = 0;
+                s_gapUs = s_count = 0;
+                s_since = end;
+            }
+        }
         if (timed)
         {
             perf::add(perf::FlipWait, end - start);
