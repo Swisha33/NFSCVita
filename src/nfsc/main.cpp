@@ -2440,7 +2440,10 @@ int main(int, char**)
         const std::string detail = pf::Config::getString("gfx_detail", "low");
         char applied[16] = {};
         x86::reg32 type = 0, size = sizeof(applied) - 1;
-        if (query(key, "VitaDetail", &type, applied, &size) != 0 || detail != applied)
+        // debug_detail_force (tests): the preset is written on every start, whatever the registry holds (a test with
+        // another level than the player's menu choice would otherwise run with the menu's values).
+        if (query(key, "VitaDetail", &type, applied, &size) != 0 || detail != applied
+            || pf::Config::getBool("debug_detail_force", false))
         {
             // The values the game's own preset (007115d0) writes for each level (registries of runs preset_low,
             // preset_medium and abl_base; High's g_RacingResolution 1 = 800x600). Written here, with FirstTime, the

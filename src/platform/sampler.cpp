@@ -66,6 +66,7 @@ std::atomic<bool> s_spin{true};
 uint32_t s_cpu[ContextWords];
 uint32_t s_vfp[ContextWords * 4];
 std::atomic<SceUID> s_target{-1};
+std::atomic<int> s_named{-1};                    // sampler_thread=<name>: that thread, once it registered
 bool s_mixer = false;                            // sampler_thread=mixer
 bool s_io = false;                               // sampler_thread=io
 std::atomic<uint32_t> s_mark{0};
@@ -745,7 +746,7 @@ void start(const char* path)
     int interval = 1000;
     if (Config::tryGetInt("sampler_interval_us", &interval) && interval >= 200)
         s_intervalUs = uint32_t(interval);
-    s_target = sceKernelGetThreadId();
+    s_target = s_named.load() >= 0 ? SceUID(s_named.load()) : sceKernelGetThreadId();
     s_mixer = strcmp(Config::getString("sampler_thread", "game"), "mixer") == 0;
     s_io = strcmp(Config::getString("sampler_thread", "game"), "io") == 0;
     if (!calibrate())
@@ -798,6 +799,20 @@ bool sampleIo()
 void mark(uint32_t value)
 {
     s_mark.store(value, std::memory_order_relaxed);
+}
+
+// sampler_thread=<a perf::trackThread name> (d3d9_queue, display, render, gxm_list, ...): that thread is sampled.
+// It may register before or after start().
+void noteThread(const char* name, int thread)
+{
+    if (strcmp(Config::getString("sampler_thread", "game"), name) != 0 || s_named.load() >= 0)
+        return;
+    s_named.store(thread);
+    if (s_run.load(std::memory_order_relaxed))
+    {
+        s_target.store(thread, std::memory_order_relaxed);
+        logInfo("sampler: now sampling thread 0x%08x (%s)", unsigned(thread), name);
+    }
 }
 
 void retarget(int thread)

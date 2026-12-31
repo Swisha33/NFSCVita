@@ -3407,3 +3407,53 @@ clean frames first; a copy that is needed after all is drawn before the frame's 
   off; 27.2 / 27.1 / 27.1 pictures a second, 27.3 / 27.1 / 27.1 fps: no cost. At 27.1 a second at least ~19 % of the
   refreshes beyond two per picture are needed, so the rest can only go with more speed, not with pacing.
 
+## Loading beside the display call would not pay: the slice budget hardly moves the fps (2026-12-31)
+Idea: the game thread's first Direct3D call in a frame with loading (the solid loader's CreateIndexBuffer, 40-130 per
+10 s) waits ~10 ms for the display call (gate 000d3d), so the load slice runs after it instead of beside it. Letting it
+run beside needs a second producer for the Direct3D queue (risky). Measured first what the slice's time is worth, with
+`load_slice_ms` on build gt163 (flip_hold on), Medium, cars close, all valid and clean, 0 errors, battery 87-88 %:
+- 1 ms: 27.6 / 27.5 fps (ls1b, ls1c); 4 ms (default): 27.4 / 27.3 / 27.3 / 27.1 (ls4, gt163, fh1, fh3); 8 ms: 26.5 (ls8).
+  Pictures not standing two refreshes 13.7 / 14.0 % against 14.2-15.9 %, 19.3 % at 8 ms.
+- So the whole slice is worth 0.2-0.3 fps: not built. 1 ms instead of 4 is not taken either without map numbers from
+  more races (missing within 100 m per race: see or_eval of ls1b, ls1c, ls4).
+- Trap: run ls1 showed 29.3 fps, but it had driven other routes (pieces I99, E97, I76 instead of G70, G83, H69) with
+  2.8 instead of 4.5 cars close. Compare the track_late piece names before comparing runs.
+
+## Low against Medium among the cars; the sound lock again (2026-12-31 evening)
+- A test cfg with another gfx_detail than the registry's VitaDetail value rewrites the preset; with the SAME value it
+  runs with whatever the video menu left there (run low1 "low" drew Medium's 47k triangles). New test setting
+  `debug_detail_force=on` (main.cpp) writes the preset on every start; the test restores the registry afterwards.
+- Build gt164, quick races, cars close, all valid, clean, 0 errors, battery 89 %: Low 28.7 and 29.0 fps (low2, low60b;
+  pictures not standing two refreshes 7.1 / 5.2 %, GPU busy 18.5 / 14.9 ms, 31-32k triangles, 10 / 9 of 76 windows
+  under 27 fps), Medium 27.2 fps (med2; 15.8 %, 28.2 ms, 47k, 28 of 77). So Low is ~1.6 fps and half the uneven
+  pictures better, and still not a flat 30 with the GPU at half load: the rest is CPU. (low60b's cars were close only
+  79 % of the time.)
+- frame_rate=60 for fun (run low60, at Medium's values by the mistake above): 28.0 fps among the cars, 27 of 78
+  windows over 31 fps, best 45.6.
+- Sound lock 0x00bc9a50 (run ct1 and the sound_lock line): the game thread waits 0.5-0.85 s per 10 s inside
+  EAXSound::Update (3.7 of its 6.9 ms a call), the mixer holds the lock 5.5 s of 10. The waits are the same in 30 fps
+  and 21 fps windows (1.1-1.7 s per 10 s over all locked threads), so they do not make the slow windows. Both known
+  ways are tried: the update on a worker (sound_thread, noise) and the lock held once (hang). Left alone. The host
+  stacks of critsec_trace are stack words, not return addresses: use the sound_lock line.
+
+## What a millisecond is worth now: queue thread nothing, display call and game thread 0.7 (2026-12-31 night)
+- The sampler can follow any named thread: `sampler_thread=<perf::trackThread name>` (d3d9_queue, display, render...).
+  Run qp1 (queue thread, Medium quick races, whole run): running 45 % of the time; own time: the mesh submit
+  00727230 21 %, ID3DXEffect::CommitChanges 14 %, 0071e660 10 %, 0071e030 5 %, the queue loop 6 %,
+  DrawIndexedPrimitive 6 %; translated guest code 41 %.
+- Before making any of that native: `delay_probe=3000` now also slows the queue thread (blocks of 24 frames: none,
+  display, none, game, none, queue; 375 us in each flush job). Run dq1 (build gt166, valid, clean, 64 rounds):
+  +3 ms on the queue thread +-0.16 +- 0.41 ms per frame = worth nothing; on the display call +2.05 +- 0.37, on the
+  game thread before the call +2.01 +- 0.38. So no native rewrite of the queue's hot code for speed.
+- The display call's ms are worth 0.68 now, not the 0.26 of 12-28 (runs pr1 / pr2, before flip_hold and the later
+  work): work inside the display call is a lever again.
+- Display thread (run qp2, whole run, sampler_thread=display): the section walk 007a4b30 with the native 0079fdb0
+  inside 9.4 %, 0079afa0 6.6 %, 007de460 5.4 %, lockedCall 4.1 %, 00746a00 3.6 %, 0074d330 3.4 %, 0072bc30 2.9 %: flat,
+  as on 12-28. Each of these as a native is worth about 1 ms of the call = 0.7 ms of frame = half a frame per second.
+- The "sceNetCtlInit" row of tools/samples.py (10 % of the display thread, 8 % of the queue thread) is the system
+  library's sceClibMemcpy / sceClibMemset: the tool prints addresses minus the load bias, 0xdffe3792 + 0x2c000 =
+  0xe000f792 in SceLibKernel. Only copies over 1024 bytes go there (memfuncs.cpp). Callers by stack (run qp4,
+  work/memcpy_callers.py): texture writes (writeTextureAsync from Texture::unlock) 53 %, flush job submits 15 %, the
+  game's allocator 004758e0 / 00476560 14 %. That is loading, menus and movies; a race uploads 0.2 MB of textures in
+  10 s. Nothing to gain in races. A whole-run profile mixes the phases: read race shares only from race samples.
+

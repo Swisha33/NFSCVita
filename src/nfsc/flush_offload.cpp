@@ -45,6 +45,7 @@ namespace nfsc
 
 void sub_727230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_55cfd0_guest(win32::WinApplication* app, x86::CPU& cpu);
+namespace display { extern std::atomic<int> g_probeQueueUs; }      // delay_probe (display_thread.cpp)
 
 namespace
 {
@@ -706,6 +707,9 @@ void linkFrees(Context& c)
 void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
 {
     const uint32_t t0 = pf::ticksUsLow();
+    if (const int spin = display::g_probeQueueUs.load(std::memory_order_relaxed))    // delay_probe (display_thread.cpp)
+        while (int32_t(pf::ticksUsLow() - t0) < spin)
+            ;
     Async& a = *s_async;
     const reg32 index = app->getMemory<reg32>(queueCpu.esp + 4);
     Context& c = a.contexts[index];

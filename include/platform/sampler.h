@@ -17,6 +17,8 @@ bool sampleMixer();
 // sampler_thread=io: the first I/O thread calls retarget with its thread.
 bool sampleIo();
 void retarget(int thread);
+// sampler_thread=<name>: called by perf::trackThread for every named thread.
+void noteThread(const char* name, int thread);
 // Any thread: a pair (0xffffffff, value) goes before the next sample when value changes.
 void mark(uint32_t value);
 // Ends sampling and writes the file.

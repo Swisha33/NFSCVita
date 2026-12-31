@@ -1,3 +1,4 @@
+#include <platform/sampler.h>
 #include <platform/perf.h>
 #include <platform/log.h>
 #include <platform/config.h>
@@ -534,6 +535,7 @@ uint32_t gameBlockedTotal()
 
 void trackThread(const char* name)
 {
+    sampler::noteThread(name, sceKernelGetThreadId());
     const int index = s_trackedCount.fetch_add(1, std::memory_order_relaxed);
     if (index >= TrackedCount)
         return;

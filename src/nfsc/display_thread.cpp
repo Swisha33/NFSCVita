@@ -155,6 +155,11 @@ void hudAheadLine();
 // nothing). One line per round gives the mean frame of each block; the first 4 frames of a block are not counted.
 int s_probeUs = 0;
 std::atomic<bool> s_probeDisplay{false};
+}
+// The queue thread spins this long in each flush job (flush_offload.cpp runJob): US / 8, about eight jobs a frame.
+std::atomic<int> g_probeQueueUs{0};
+namespace
+{
 
 void probeSpin(int us)
 {
@@ -166,7 +171,7 @@ void probeSpin(int us)
 // Game thread, at the start of each overlapped display call.
 void probeFrame()
 {
-    static uint32_t s_last = 0, s_sum[4] = {}, s_n[4] = {};
+    static uint32_t s_last = 0, s_sum[6] = {}, s_n[6] = {};
     static unsigned s_mode = 0, s_frame = 0;
     const uint32_t now = pf::ticksUsLow(), us = now - s_last;
     s_last = now;
@@ -186,20 +191,21 @@ void probeFrame()
         if (++s_frame == 24)
         {
             s_frame = 0;
-            if (++s_mode == 4)
+            if (++s_mode == 6)
             {
                 s_mode = 0;
-                double ms[4];
-                for (int i = 0; i < 4; ++i)
+                double ms[6];
+                for (int i = 0; i < 6; ++i)
                     ms[i] = s_n[i] ? s_sum[i] / 1000.0 / s_n[i] : 0.0;
-                pf::logInfo("delay_probe: +%d us: none %.2f display %.2f none %.2f game %.2f ms per frame", s_probeUs,
-                            ms[0], ms[1], ms[2], ms[3]);
+                pf::logInfo("delay_probe: +%d us: none %.2f display %.2f none %.2f game %.2f none %.2f queue %.2f ms per frame",
+                            s_probeUs, ms[0], ms[1], ms[2], ms[3], ms[4], ms[5]);
                 memset(s_sum, 0, sizeof(s_sum));
                 memset(s_n, 0, sizeof(s_n));
             }
         }
     }
     s_probeDisplay.store(s_mode == 1, std::memory_order_relaxed);
+    g_probeQueueUs.store(s_mode == 5 ? s_probeUs / 8 : 0, std::memory_order_relaxed);
     if (s_mode == 3)
         probeSpin(s_probeUs);
 }
