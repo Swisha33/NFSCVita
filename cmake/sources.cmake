@@ -35,6 +35,7 @@ set(NFSU_PLATFORM_SOURCES
   src/platform/time.cpp
   src/platform/sha256.cpp
   src/platform/sync.cpp
+  src/platform/static_guard.cpp
   src/platform/msgqueue.cpp
   src/platform/mmx_selftest.cpp
   src/platform/fpu_selftest.cpp

@@ -58,6 +58,8 @@ namespace nfsc { extern uint32_t g_presentedFrames; }   // frame_natives.cpp
 #include <string>
 #include <vector>
 
+namespace pf { void staticGuardSelfTest(); }
+
 // Process parameters picked up by the VitaSDK runtime.
 extern "C" {
 // Run 40: 19.4 MB in use at the career load; runs 253/254: 22976 KB taken at most. 36 -> 30 MB gives the guest
@@ -2312,6 +2314,7 @@ int main(int, char**)
     atexit(&onExit);
     pf::logInfo("clocks: arm %d MHz, bus %d MHz, gpu %d MHz, xbar %d MHz", scePowerGetArmClockFrequency(),
                 scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+    pf::staticGuardSelfTest();
     x86::mmxSelfTest();
     x86::fpuSelfTest();
     tlsSelfTest();

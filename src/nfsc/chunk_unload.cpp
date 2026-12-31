@@ -23,6 +23,7 @@
 #include <lib/winapp.h>
 #include <platform/config.h>
 #include <platform/log.h>
+#include <platform/time.h>
 #include <recomp.h>
 #include <x86.h>
 
@@ -88,11 +89,47 @@ const uint32_t SegmentMax = 4096;       // the longest stride: blocks of up to 4
 
 }
 
+namespace
+{
+
+// How long each unload holds the game thread: a line at most every 10 s while there were calls.
+struct UnloadTimer
+{
+    explicit UnloadTimer(uint32_t kb) : m_start(pf::ticksUsLow()), m_kb(kb) {}
+    ~UnloadTimer()
+    {
+        static uint32_t s_calls = 0, s_us = 0, s_maxUs = 0, s_maxKb = 0, s_long = 0, s_kb = 0, s_since = 0;
+        const uint32_t now = pf::ticksUsLow(), us = now - m_start;
+        ++s_calls;
+        s_us += us;
+        s_kb += m_kb;
+        if (us >= 10000)
+            ++s_long;
+        if (us > s_maxUs)
+        {
+            s_maxUs = us;
+            s_maxKb = m_kb;
+        }
+        if (!s_since)
+            s_since = now;
+        if (now - s_since < 10000000u)
+            return;
+        pf::logInfo("chunk_unload: %u blocks (%u KB) in %.1f ms, %u of 10 ms or more, longest %.1f ms (%u KB)", s_calls,
+                    s_kb, s_us / 1000.0, s_long, s_maxUs / 1000.0, s_maxKb);
+        s_calls = s_us = s_maxUs = s_maxKb = s_long = s_kb = 0;
+        s_since = now;
+    }
+    uint32_t m_start, m_kb;
+};
+
+}
+
 namespace native
 {
 
 void sub_6a83a0(win32::WinApplication* app, x86::CPU& cpu)
 {
+    const UnloadTimer timer(rc::ld32(cpu.esp + 8) / 1024);
     if (fastOff())
     {
         sub_6a83a0_guest(app, cpu);

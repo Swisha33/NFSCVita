@@ -1,3 +1,5 @@
+#include <psp2/kernel/sysmem.h>
+#include <psp2/rtc.h>
 #include <lib/winapp.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
@@ -414,13 +416,23 @@ static int watchdogRun(void* argument)
                 s_lowMark = 100;
             x86::reg32 arenaFreeKb = 0, arenaLargestKb = 0;
             MemMap::freeSummary(arenaFreeKb, arenaLargestKb);
+            // The system's free memory and the time of day: a player's "at 21:40 a message appeared" can be matched.
+            SceKernelFreeMemorySizeInfo freeInfo;
+            memset(&freeInfo, 0, sizeof(freeInfo));
+            freeInfo.size = sizeof(freeInfo);
+            sceKernelGetFreeMemorySize(&freeInfo);
+            SceDateTime clock;
+            memset(&clock, 0, sizeof(clock));
+            sceRtcGetCurrentClockLocalTime(&clock);
             pf::logInfo("stall: watchdog alive, last frame %u ms ago, %d guest files open (%d parked, %u reopened in "
                         "%llu ms, %u opened without a descriptor), host heap %u KB in use, battery %d %% (%s, %d.%d C), "
-                        "guest arena %u KB free, largest range %u KB", unsigned(idle / 1000),
+                        "guest arena %u KB free, largest range %u KB; free user %d KB, cdram %d KB, phycont %d KB; "
+                        "clock %02d:%02d:%02d", unsigned(idle / 1000),
                         File::openCount(), File::parkedCount(), reopens, reopenUs / 1000, File::lazyOpens(),
                         unsigned(host.uordblks / 1024), battery, powerNames[power],
                         temp / 100, (temp >= 0 ? temp : -temp) / 10 % 10, unsigned(arenaFreeKb),
-                        unsigned(arenaLargestKb));
+                        unsigned(arenaLargestKb), freeInfo.size_user / 1024, freeInfo.size_cdram / 1024,
+                        freeInfo.size_phycont / 1024, int(clock.hour), int(clock.minute), int(clock.second));
         }
         if (tick % 15 == 0 && !s_hostReports.empty())
             logHostReports();

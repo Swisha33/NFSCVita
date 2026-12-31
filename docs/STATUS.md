@@ -3338,3 +3338,30 @@ The attract movie's "ended after 191/192 frames" is no error any more: the last 
   frame of 58 ms or more in any; pictures normal. Battery 70 -> 82 % on the charger. Two races per arm and two runs: the size of
   the gain is rough, its direction was the same in all four comparisons.
 - `stream_order` is on by default from v0.9.3.
+
+## After v0.9.3: guard for function-local statics, start-grid look-ahead tried (2026-12-31)
+
+- src/platform/static_guard.cpp: own `__cxa_guard_acquire/release/abort` (see the port check above for the fault). The guard word
+  is taken with a compare-exchange, a second thread sleeps 200 us and looks again, the same thread arriving twice aborts with a
+  line. A self test at every start (two threads on one slow static) logs "static guard: self test passed". Build gt151: llvm-nm
+  shows our three functions (194, 10 and 10 bytes) instead of libstdc++'s; test races clean, 0 errors.
+- Start-grid look-ahead (build gt152, runs st1..st4 on / off / off / on): NOT working, taken out again. The third vector 0079a170
+  keeps (+0x40) is (0, 0) on the grid, not a heading, so nothing was asked for and the four runs are the same build in effect.
+  They show the noise between equal runs: missing within 100 m per race 1.4-3.8 s (route 1) and 2.4-6.2 s (route 2). With
+  stream_order on, the first kilometre holds only 0-2.1 s of it (work/st_eval.py), so little is left to gain here.
+- The 10 s watchdog line now ends with the system's free memory (user, cdram, phycont) and the time of day (build gt153), to match
+  a player's report of the "an error occurred" message.
+- Sound lock held once per update (sound_lock_batch, build gt154, kept as work/sound_lock_batch.patch, not in the tree): the
+  update takes the lock before its body in race frames; a hook in lockContext / unlockContext gives it up while the game thread
+  is without the execution lock and the EA count is 1. Run sb1: the race ran about two minutes, then no frame (execution lock
+  free, game thread not waiting for it: a wait on something else, probably taking the sound lock back while holding another
+  lock the mixer wants). Before the hang, per 10 s: waits inside the update 20 -> 4-10 (22.7 ms -> 0.4-1.0 ms), but the event
+  flushes' waits for the lock 49 ms -> 147-164 ms, and the update call 6.4-6.9 ms each with 3 ms blocked (its one wait at the
+  start). No control run in the same race, so no verdict on speed; as built it is not usable. The first build of it crashed
+  at once: a translated function called from native code needs the return address's place on the guest stack (esp - 4), as
+  callThis in track_order.cpp does.
+- Unload times measured (build gt156, a timer in the native chunk unloader 006a83a0, line "chunk_unload:" every 10 s; two and
+  a half Medium races, clean): while driving, 13-54 blocks per 10 s take 50-250 ms together, 1-8 calls per 10 s take 10 ms or
+  more, the longest 21-51 ms (one of 112 ms, a 142 KB block). Size does not predict the time (324 KB: 36 ms; 14 MB: 0.9 ms), so
+  the cost is in the chunks' unload callbacks, not in the walk. Worth spreading over frames; next: time per chunk id to see
+  which loader is slow (textures / GPU buffers are the suspects).
