@@ -22,6 +22,7 @@
 #include <x86.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <set>
 #include <string>
 
@@ -35,7 +36,10 @@ void sub_71c770_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_712ac0_guest(win32::WinApplication* app, x86::CPU& cpu);
 bool moviePlaying();    // movies.cpp
 
-// Setting racing_resolution (see sub_712ac0 below).
+// Setting racing_resolution (see sub_712ac0 below). Any other WxH (test: what the pixel count is worth) is taken as
+// a fixed size.
+static unsigned s_racingWidth = 640, s_racingHeight = 480;
+
 int racingResolutionMode()
 {
     static int s_mode = -1;
@@ -43,8 +47,16 @@ int racingResolutionMode()
     {
         const std::string value = pf::Config::getString("racing_resolution", "640x480");
         s_mode = value == "960x544" ? Racing960x544 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;
-        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)"
-                    : s_mode == RacingManual ? "from the Video menu (manual)" : "640x480 (fixed)");
+        unsigned w = 0, h = 0;
+        if (s_mode == Racing960x544)
+            s_racingWidth = 960, s_racingHeight = 544;
+        else if (s_mode == Racing640x480 && sscanf(value.c_str(), "%ux%u", &w, &h) == 2 && w >= 320 && w <= 960 && h >= 240
+                 && h <= 544 && w % 16 == 0 && h % 16 == 0)
+            s_racingWidth = w, s_racingHeight = h;
+        if (s_mode == RacingManual)
+            pf::logInfo("screen: racing resolution from the Video menu (manual)");
+        else
+            pf::logInfo("screen: racing resolution %ux%u (fixed)", s_racingWidth, s_racingHeight);
     }
     return s_mode;
 }
@@ -239,8 +251,8 @@ void sub_712ac0(win32::WinApplication* app, x86::CPU& cpu)
     if (mode == RacingManual)
         return sub_712ac0_guest(app, cpu);
     const reg32 width = rc::ld32(cpu.esp + 4), height = rc::ld32(cpu.esp + 8);
-    rc::st32(width, mode == Racing960x544 ? 960 : 640);
-    rc::st32(height, mode == Racing960x544 ? 544 : 480);
+    rc::st32(width, s_racingWidth);
+    rc::st32(height, s_racingHeight);
     cpu.esp += 12;
 }
 

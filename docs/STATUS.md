@@ -3600,3 +3600,42 @@ From the 10 s watchdog lines (free user / cdram / phycont) and the heap lines of
   20 MB blocked) clean, 28.6 fps, 0 chunks lent (dp5: 13), buffers in texture heap holes instead, 11 of 11 created
   (dp5: 8 of 11).
 - User's test version is now work/gt188.self (so_keep.sh K), same settings file.
+
+## Fewer pixels hardly help; the slow windows are the start grids and their vertex work (2027-01-02)
+Build gt189 (`racing_resolution` takes any WxH up to 960x544, sides divisible by 16: test only, the menus and the HUD
+are drawn at that size too). Quick Races on the user's test settings (Medium, road_reflection=off,
+cdram_reserve_kb=4096), cars close, all valid and clean, 0 errors, battery 88 -> 82 % on the charger.
+- 512x384 (64 % of the pixels): 29.1 29.0 fps (rs512a, rs512b) against 28.5 28.9 at 640x480 (rs640a, rs640b); at
+  equal traffic **+0.41 fps (+-0.41)**. Fragment work of the 3D view 7.3 -> 4.9 ms, of the passes after it 4.4 -> 3.1,
+  GPU busy 30.8 -> 28.9 ms in the windows under the cap; the display's scene waits 2.5 ms longer instead. So 3.7 ms of
+  fragment work are worth about 0.5 ms of frame: a smaller picture is not a way to 30 (and it is visibly softer).
+- Where the frames are lost now (every 10 s window of rs640a/b, ut1, dp6): steady driving runs 290-300 frames per
+  10 s with 30-45k triangles and the GPU busy 25-28 ms. The windows at 224-260 frames are the two around each start:
+  the grid with the flyby and the launch, 65-90k triangles a frame (peaks 100-120k), vertex work 30-39 ms a frame,
+  GPU busy 38-41 ms. There the vertex side is the limit, not the pixels.
+- Shader length is not that vertex work. Instruction counts from the .gxp header (word at 0x3c): cworld_v 42,
+  cworldhl_v 51, car_v 80, worldbone_v 120 (the flag girl), cucap_v 137, **ccar_v 213** (all three highlight kinds
+  are computed for every vertex). `car_specular=off` (cs0a, cs0b): 28.7 28.7 fps, +0.04 (+-0.41) at equal traffic,
+  start windows as before. One program per highlight kind (ccar0_v 105, ccar1_v 133, ccar2_v 143 instructions, the
+  three lights of kind 2 as two matrix products; build gt190, run vk1, picture right): 28.7 fps, +0.08 (+-0.44),
+  vertex time per 1000 triangles 0.385 ms against 0.39-0.42, start windows 234 / 241 frames. Not kept
+  (work/car_vertex_kinds/: patch and the three .gxp files).
+- The parameter buffer is not it either: `gxm_parameter_buffer_mb=32` (pb32a; the 16 MB more come out of phycont,
+  the movie decoder's reserve): 28.8 fps, +0.36 (+-0.44), start windows 242 / 247 / 240 frames with the GPU busy
+  33-39 ms as before.
+- In the launch window the GPU is the limit: busy 38-43 ms, the display call 29.8 ms (19.4 later) because
+  beginFrame waits 16.7 ms a frame for the frame slot of three frames ago, the game thread waits 24.5 ms per call
+  for it (rs640a, frames 2241-2480). Vertex time follows the triangle count (0.39-0.42 ms per 1000 in every
+  window), so fewer triangles at the grid is the only lever found there.
+- Battery: 90 % at midnight, 75 % after eight races and the idle time between ("on the charger" the whole
+  time, the level holds during a race and does not come back when idle): the charger contact again.
+- What the triangles at the grid are (frame dump on Medium, run fdm1: flyby frame 2251, countdown 2401, just after
+  GO 2551): 107 / 67 / 77 thousand, of them the seven opponents (IDI_CAR_FX t1) 52.0 / 38.8 / 27.7 in 225-391 draws,
+  the player's car with its tyres 21.3 / 15.0 / 16.2, the flag girl 9.0 (8 draws), all of the world 20 / 8 / 20.
+  So the cars are 70-80 % of the start's triangles; on Medium the opponents' model levels are 0..4 (Low: 1..4).
+- `race_car_lod=1` on Medium (opponents 1..4, what Low draws; clm1, clm2, valid, clean, 0 errors, battery 76-78 %
+  charging): the first 10 s after GO 26.5 and 25.8 fps with 43-50 thousand triangles, against 23.3-25.4 (mean 24.2)
+  with 65-76 thousand in the eight runs without (work/launchcmp.py); slowest window of the race 24.8 / 25.4 against
+  22.9-24.4; whole race +0.09 fps (+-0.31) at equal traffic, i.e. nothing outside the start. At the countdown the
+  car beside the player looks the same (work/opp_lod_grid_cmp.png: top without, bottom with); the flyby's close-ups
+  were not looked at. A default players may see: the user's decision (setting exists, off by default).
