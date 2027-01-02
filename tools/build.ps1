@@ -27,6 +27,8 @@ param(
     [switch]$PgoGenerate,
     [switch]$CsPgoGenerate,
     [switch]$Census,
+    [string]$Variant,
+    [string]$GameFlags,
     [string]$PgoList,
     [string[]]$PgoUse,
     [switch]$NoPgo,
@@ -64,6 +66,9 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($Compiler -eq 'clang') { $suffix = if ($PgoGenerate) { '-pgogen' } elseif ($CsPgoGenerate) { '-cspgogen' } elseif ($PgoUse) { '-clangpgo' } else { '-clang' } }
 else { $suffix = if ($PgoGenerate) { '-gcov' } elseif ($PgoUse) { '-pgo' } else { '' } }
 if ($Census) { $suffix += '-census' }
+# Experiments: -Variant NAME builds into its own folder (build-<config>-...-NAME), -GameFlags "-Os" adds compiler
+# options for the generated game code (several: separated by ';').
+if ($Variant) { $suffix += "-$Variant" }
 $build = Join-Path $repo "build-$($Config.ToLower())$suffix"
 $generated = Join-Path $repo 'src/nfsc/generated'
 $exeName = 'NFSC.exe'
@@ -173,7 +178,8 @@ if ($Clean -and (Test-Path $build)) { Remove-Item $build -Recurse -Force -ErrorA
 # Reconfigures when the compiler options (and the profiles' contents) differ from build-options.txt in the build folder.
 $compilerOptions = @("-DNFSU_COMPILER=$Compiler", "-DNFSU_PGO_GENERATE=$(if ($PgoGenerate) { 'ON' } else { 'OFF' })",
                      "-DNFSU_PGO_USE=$($PgoUse -join ';')", "-DNFSU_CSPGO_GENERATE=$(if ($CsPgoGenerate) { 'ON' } else { 'OFF' })",
-                     "-DNFSC_CENSUS=$(if ($Census) { 'ON' } else { 'OFF' })")
+                     "-DNFSC_CENSUS=$(if ($Census) { 'ON' } else { 'OFF' })",
+                     "-DNFSC_GAME_FLAGS=$GameFlags")
 if ($Compiler -eq 'clang') {
     $compilerOptions += "-DNFSU_LTO=$(if ($NoLto) { 'OFF' } else { 'ON' })", "-DNFSU_PGO_LIST=$PgoList",
                         "-DNFSU_HOT_CALLSITE=$HotCallsite", "-DNFSU_SYMBOL_ORDER=$SymbolOrder"

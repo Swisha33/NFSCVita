@@ -931,6 +931,27 @@ void carReflectionPresent(win32::WinApplication* app)
         app->getMemory<x86::reg32>(0x00a65340) = 0;
 }
 
+// Setting road_reflection (default on): off keeps g_RoadReflectionEnable [0xa65358] at 0, at the start (registry,
+// below) and at every Present (the Video menu's Medium / High set it to 1 at once). 0072ecaf checks it every frame
+// before the reflection view 0072e0f0 and its blur chain (five small scenes), 00710482 before adding the view to
+// the scenery walk. Off is +1.3 fps in Medium races at equal traffic (runs mrefl, mrefl2, mrefl3 against seven
+// plain ones, 2027-01-01); the road keeps its normal map and the headlight beam (shader detail 2; shots hl_on /
+// hl_off), only the faint mirror picture of lights on the road is gone.
+void roadReflectionPresent(win32::WinApplication* app)
+{
+    static pf::LazyBool s_game;
+    static bool s_logged = false;
+    if (s_game.get("road_reflection", true))
+        return;
+    const x86::reg32 level = app->getMemory<x86::reg32>(0x00a65358);
+    if (level == 0)
+        return;
+    if (!s_logged)
+        pf::logInfo("road_reflection: g_RoadReflectionEnable %u -> 0 (setting road_reflection)", unsigned(level));
+    s_logged = true;
+    app->getMemory<x86::reg32>(0x00a65358) = 0;
+}
+
 // Setting racing_resolution, live: a fixed size (640x480, 960x544) keeps the Video menu's option at 0, so a change
 // there does nothing. debug_resolution_at=FRAME:INDEX (test) sets the option and the video-change request at that
 // Present, as the Video menu's Accept does (004bd11f, 004bd100); the main loop then resets the device (00731211).
@@ -2222,6 +2243,7 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     nfsc::padPresent(app, cpu);
     nfsc::onlinePresent(app);
     carReflectionPresent(app);
+    roadReflectionPresent(app);
     shaderDetailPresent(app, cpu);
     racingResolutionPresent(app);
     poolFillPresent(app);
@@ -2230,6 +2252,23 @@ void framePresent(win32::WinApplication* app, x86::CPU& cpu)
     timelinePresent(app);
     if (app->getMemory<uint32_t>(0x00a99bbc) != 3)
         pf::video::releaseCache();             // a movie's decoder stays only while in the front end
+    {
+        // Test setting debug_decoder_probe_race=N: in a race, every N seconds the movie decoder is made and freed
+        // (a ~300 ms pause each time), to see in which memory states it fails.
+        static const int s_probeSeconds = pf::Config::getInt("debug_decoder_probe_race", 0);
+        static uint64_t s_probeNext = 0;
+        if (s_probeSeconds > 0 && app->getMemory<uint32_t>(0x00a99bbc) == 6)
+        {
+            const uint64_t now = sceKernelGetProcessTimeWide();
+            if (s_probeNext == 0)
+                s_probeNext = now + 15000000ull;
+            else if (now >= s_probeNext)
+            {
+                s_probeNext = now + uint64_t(s_probeSeconds) * 1000000ull;
+                pf::video::probeDecoder();
+            }
+        }
+    }
     feLogPresent(app);
     consoleKeyboardPresent(app, cpu);
     pokePresent(app);
@@ -2550,6 +2589,18 @@ int main(int, char**)
                 const x86::reg32 zero = 0;
                 setValue(key, "g_MotionBlurEnable", REG_DWORD, &zero, 4);
                 pf::logInfo("registry: g_MotionBlurEnable %u -> 0 (setting motion_blur)", unsigned(blur));
+            }
+        }
+        // Setting road_reflection=off: g_RoadReflectionEnable 0 for this start (see roadReflectionPresent).
+        if (!pf::Config::getBool("road_reflection", true))
+        {
+            x86::reg32 level = 0, levelSize = 4;
+            type = 0;
+            if (query(key, "g_RoadReflectionEnable", &type, &level, &levelSize) == 0 && level != 0)
+            {
+                const x86::reg32 zero = 0;
+                setValue(key, "g_RoadReflectionEnable", REG_DWORD, &zero, 4);
+                pf::logInfo("registry: g_RoadReflectionEnable %u -> 0 (setting road_reflection)", unsigned(level));
             }
         }
     }

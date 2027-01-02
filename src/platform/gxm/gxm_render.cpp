@@ -350,6 +350,33 @@ static SceUID allocChunk(const char* name, SceKernelMemBlockType type, uint32_t*
     return uid;
 }
 
+// Setting cdram_reserve_kb (default 0 = off): video memory the heaps leave free for the system. On Medium details
+// the heaps take all of it in most races (free video memory 0 KB in 13 of 16 Quick Races, 2027-01-01) and the player
+// saw the system's "an error occurred" message only in such races; unproven link, this is the test for it. With
+// the reserve reached a chunk comes from main memory (at most 2 MB, never below its floor) as when video memory is
+// full. False: no chunk may be taken; otherwise *size is cut to what may be taken.
+static uint32_t videoMemoryReserve()
+{
+    static const uint32_t s_reserve = uint32_t(std::max(0, Config::getInt("cdram_reserve_kb", 0))) * 1024u;
+    return s_reserve;
+}
+
+static bool videoMemoryLeft(uint32_t* size, uint32_t minimum)
+{
+    const uint32_t s_reserve = videoMemoryReserve();
+    if (!s_reserve)
+        return true;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    const uint32_t free = sceKernelGetFreeMemorySize(&info) >= 0 && info.size_cdram > 0 ? uint32_t(info.size_cdram) : 0u;
+    const uint32_t least = alignUp(std::max<uint32_t>(minimum, 1024u * 1024u), 256u * 1024u);
+    if (free < s_reserve + least)
+        return false;
+    *size = std::max(least, std::min(*size, (free - s_reserve) & ~(256u * 1024u - 1u)));
+    return true;
+}
+
 bool GpuHeap::addChunk(uint32_t minimum)
 {
     const bool phycont = m_type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW;
@@ -386,7 +413,7 @@ bool GpuHeap::addChunk(uint32_t minimum)
                     unsigned(freePhycont / 1024), unsigned(s_reserve / 1024));
         }
     }
-    else
+    else if (m_type != SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW || videoMemoryLeft(&size, minimum))
         uid = allocChunk(m_name, m_type, &size, minimum);
     if (uid < 0 && phycont)
     {
@@ -394,7 +421,8 @@ bool GpuHeap::addChunk(uint32_t minimum)
         // Main memory first starved the render targets (run 267, career start: free user -2 MB, cdram 39 MB, then
         // sceGxmCreateRenderTarget out of memory).
         size = wanted;
-        uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, &size, minimum);
+        if (videoMemoryLeft(&size, minimum))
+            uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, &size, minimum);
         if (uid >= 0)
             logInfo("gxm: %s heap: phycont memory used up, chunk in video memory", m_name);
     }
@@ -494,8 +522,10 @@ bool GpuHeap::onlyReserveLeft()
     SceKernelFreeMemorySizeInfo info;
     memset(&info, 0, sizeof(info));
     info.size = sizeof(info);
+    // With cdram_reserve_kb the heaps stop that much earlier in video memory: without it in this test no buffer went
+    // into a texture heap hole any more and a boss movie lost its decoder again (user's session, 2027-01-01).
     return sceKernelGetFreeMemorySize(&info) >= 0 && info.size_phycont < s_reserve + megabyte
-        && info.size_cdram < megabyte && info.size_user < 7 * megabyte;
+        && info.size_cdram < int(videoMemoryReserve()) + megabyte && info.size_user < 7 * megabyte;
 }
 
 void GpuHeap::failed(uint32_t size)
@@ -621,8 +651,11 @@ void GpuHeap::trimEmpty(uint64_t nowUs, bool all)
 void GpuHeap::release(Chunk* c)
 {
     m_chunks.erase(std::find(m_chunks.begin(), m_chunks.end(), c));
-    sceGxmUnmapMemory(c->base);
-    sceKernelFreeMemBlock(c->uid);
+    const int unmapped = sceGxmUnmapMemory(c->base);
+    const int freed = sceKernelFreeMemBlock(c->uid);
+    if (unmapped < 0 || freed < 0)
+        logError("gxm: %s heap: chunk at %p (%u KB) not given back cleanly: unmap 0x%08X, free 0x%08X", m_name, c->base,
+                 unsigned(c->size / 1024), unsigned(unmapped), unsigned(freed));
     m_totalBytes -= c->size;
     logInfo("gxm: %s heap -%u KB, %u of %u KB in use", m_name, c->size / 1024, m_usedBytes / 1024,
             m_totalBytes / 1024);

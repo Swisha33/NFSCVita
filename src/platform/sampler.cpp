@@ -54,6 +54,9 @@ const uint32_t StackSample = 0xfe000000u;       // | k, then a 0 word and k retu
 // point into this module's code right after a BL / BLX), scanned while the thread is suspended. ARM code here keeps
 // no frame chain, so stale words can show up; tools/samples_stack.py reads them as inclusive (call tree) counts.
 bool s_stack = false;
+// Setting sampler_wait_stack: also the stacks of waits of type 0x100 (condition variables, GPU notifications). Off by
+// default: suspending a thread inside sceKernelWaitCond made that wait fail with 0x80028142 (run dp1, fatal).
+bool s_waitStack = false;
 uint32_t s_codeLo = 0, s_codeHi = 0;
 const uint32_t StackScanBytes = 32 * 1024;
 const uint32_t MaxStackWords = 48;
@@ -383,7 +386,8 @@ int samplerEntry(void*)
                 standbyStates();
             uint32_t k = 0, pc = 0, lr = 0;
             bool stacked = false;
-            if (s_stack && info.waitType == 0 && s_layout.sp >= 0 && sceKernelSuspendThreadForVM(target) >= 0)
+            if (s_stack && (info.waitType == 0 || (s_waitStack && info.waitType == 0x100)) && s_layout.sp >= 0
+                && sceKernelSuspendThreadForVM(target) >= 0)
             {
                 if (getContext(target, s_cpu, s_vfp) >= 0)
                 {
@@ -766,6 +770,7 @@ void start(const char* path)
     s_run = true;
     s_copying = Config::getBool("sampler_copies", false);
     s_stack = Config::getBool("sampler_stack", false);
+    s_waitStack = Config::getBool("sampler_wait_stack", false);
     if (s_stack)
     {
         findCodeSegment();

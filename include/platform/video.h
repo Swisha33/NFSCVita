@@ -26,6 +26,8 @@ bool next(Stream* stream, const uint8_t** data);
 void close(Stream* stream);
 // Frees the decoder a closed movie left for the next one (call when the game leaves the front end).
 void releaseCache();
+// Test only (debug_decoder_probe_race): makes and frees a 1024x512 decoder, result in the log.
+void probeDecoder();
 
 }}
 

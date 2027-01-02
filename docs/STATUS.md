@@ -3456,4 +3456,147 @@ run beside needs a second producer for the Direct3D queue (risky). Measured firs
   work/memcpy_callers.py): texture writes (writeTextureAsync from Texture::unlock) 53 %, flush job submits 15 %, the
   game's allocator 004758e0 / 00476560 14 %. That is loading, menus and movies; a race uploads 0.2 MB of textures in
   10 s. Nothing to gain in races. A whole-run profile mixes the phases: read race shares only from race samples.
+- The display thread waits a fifth as long as it runs on one system object (wait type 0x100, id 0x11099): by stack
+  (sampler_stack now also takes the stack of type 0x100 waits; work/wait_callers.py, run qp5) it is
+  sceGxmNotificationWait in FrameRenderer::beginFrame: the frame that used the slot three frames ago is not done on
+  the GPU yet ("gxm: frame slot waits" line: 7.5 ms per frame on Medium, 6.9 on Low; 10-15 ms in the slowest
+  windows, but 7-18 ms in 30 fps windows too, where it is simply the cap).
+- delay_probe with the render thread as a fourth target (build gt170, run dq2, valid, clean, 48 rounds): +3 ms on the
+  render thread +0.48 +- 0.47 ms per frame, queue +0.43 +- 0.37, display call +1.92 +- 0.44, game thread +2.54 +- 0.46.
+  So the serial chain game thread -> display call sets the frame rate among the cars, not the render or queue
+  thread: a game-thread ms is worth 0.85, a display-call ms 0.64, a render-thread ms 0.16.
+- Game thread in the race (run gp1, sampler_stack + frame marks, 6488 frames): 19.7 ms of running time per frame
+  (18.2 in frames up to 34 ms, 23.5 in frames from 38 ms). The growth is the sim flush 005612c0, 7.6 -> 12.9 ms: frames
+  that run two steps. Sound update 3.5 ms, the front end / HUD 0x5fcaa0 6.0 ms, loading 006b68d0 0.75 -> 3.1 ms.
+- Tried and not kept (`sim_single_step`, builds gt171 / gt172, not in the tree): never two sim steps in a frame, the
+  debt dropped, so the game's clock runs slow under 30 fps. ss1 (all debt dropped) 27.5 fps, 14.7 % uneven pictures,
+  4.9 % of frames without a step; ss3 (whole steps dropped, fraction kept) 26.2 fps, 21.2 %; control ss2 27.7 fps,
+  13.9 % (11.9 % of its frames ran two steps). No gain: two-step frames are 12 % of the frames, so their 5 ms are
+  0.6 ms on average, and the long frame is there before the second step, not because of it.
 
+## Compiler variants for the generated code: the current flags stay (2027-01-01)
+- `tools/build.ps1 -Variant NAME -GameFlags "..."` builds into build-release-clangpgo-NAME with extra options for the
+  generated code (CMake NFSC_GAME_FLAGS). Each variant against build gt173 (Thumb-2, -O2, profile pgo_1230) in four
+  alternating Quick Races on Medium, all 16 valid and clean:
+  - ARM mode (`-marm`, text 27.5 -> 35.0 MB, free user memory 11 -> 8 MB): 26.2 / 26.4 fps against 27.4 / 27.3.
+    Slower by 1 fps: the larger code costs more than the ARM instructions save.
+  - `-Os` (text 27.1 MB): 26.4 / 26.9 against 27.0 / 28.0. Slower.
+  - `-HotCallsite 750` (less inlining at hot call sites): 27.1 / 26.8 against 27.9 / 27.2. Slower or equal.
+  - `-O3`: 26.9 / 27.7 against 27.3 / 27.3. Equal.
+- Controls of this night (gt173 and the same code before it): 27.7, 27.4, 27.3, 27.0, 28.0, 27.9, 27.2, 27.3, 27.3:
+  mean 27.5, so a difference under 0.5 fps needs more than two pairs.
+
+## Display call started before the front-end update: no gain, not in the tree (2027-01-01)
+- Idea: with hud_ahead the display thread no longer reads the front end before its HUD, so the call can start before
+  FEManager::Update 005bb510 (1.5 ms of the game thread's part before the call) instead of after it. Built as
+  `overlap_start=view` (builds gt179 / gt180; work/early_start_census3.patch holds the code, with a census mode 3 for
+  update against 3D view that was not run): the display thread waits at 005915d0 for the update's end (never needed:
+  it is there ~10 ms later), the game thread draws the HUD right after the update (without that the display call
+  waited for the HUD records and was 1.6 ms longer, run ev1), package loads / unloads 005fd610 / 006005f0 inside the
+  update pass (12 a race); any other barrier inside the update (0055bb60, 006b68d0, a Direct3D call: 6 a race)
+  left that frame's HUD out.
+- Medium, alternating on gt180: early 26.9 / 26.9 fps, normal 27.4 / 27.3. Low (forced preset): early 28.7 / 28.8,
+  normal 29.1 / 28.7. All eight valid, 0 errors. The display call is 19.0 -> 20.1 ms on Medium and the game thread's
+  wait for it 10.7 -> 6.7 ms: the 1.5 ms come back as the display thread's wait for a frame slot (the GPU, or the 30
+  cap on Low). So a delay on the game thread costs (delay_probe: 0.85 ms per ms) but a saving there does not pay:
+  the chain behind it, display call -> render -> GPU, is as long. CPU savings before the display call are worth
+  nothing on their own on either preset.
+- Display thread by stack (run dp2, sampler_thread=display, work/display_order2.py SAMPLES ELF GO-WAIT-ID): per call
+  13 ms running: scenery walk 007a4ba0 2.8 (native), 0072e0f0 1.1, 0072e460 1.1, main view 0072e5b0 6.0 (cars
+  007cca20 -> 007de460 1.9, 0079afa0 1.2, particles 0075aa10 1.0, 0072bc30 0.8), HUD splice 0.7.
+- Sampler: stacks of waits of type 0x100 are opt-in now (`sampler_wait_stack`): suspending the display thread inside
+  sceKernelWaitCond made the wait fail with 0x80028142 (run dp1, fatal after 110 s).
+
+## What Medium costs over Low: only the road reflection (2027-01-01)
+Build gt181 (the tree), Quick Races with the cars close, forced Medium preset, one value at a time set to Low's with
+`debug_registry`; all twelve races valid, 0 errors.
+- Plain Medium: 27.4 27.9 27.7 26.7 fps (mc1-mc4). g_CarEnvironmentMapEnable 1: 27.2. g_WorldLodLevel 0: 27.3.
+  g_CarLodLevel 0: 27.9. g_PerformanceLevel 0: 27.9. g_ShaderDetailLevel 1: 27.2. **g_RoadReflectionEnable 0: 29.5
+  29.4 28.3** (mrefl, mrefl2, mrefl3; uneven pictures 3.3-10.6 % against 13.2-19.2 %). Low on the same night: 29.1 28.7.
+  So Medium without the road reflection runs like Low; car reflection level, model levels, rain and the road's
+  normal-map shader are free.
+- What the reflection is (0072e0f0, view 0x00b4b110, frame dump dm1): five small scenes before the main one: the
+  sky and three more draws into 128x128 with depth, 80x60 and 160x120 blur steps, light flares into 320x240, a
+  second 128x128; the road shader reads the result. At level 1 the view draws no scenery (0072e161: only level 2
+  calls 0079afa0), but the view is still added to the scenery walk (00710482). On the display thread 0072e0f0 is
+  1.1 ms (profile dp2).
+- GPU (work/gpu_scene_means.py, windows under the cap): vertex work 17.0-17.7 -> 14.5-15.7 ms a frame without it,
+  fragment work equal (26), so the five scenes are about 2 ms of vertex-side time; with the copy_alias result (two
+  one-quad scenes: 0.3 ms) the cost is mostly the first scene and the chain's length, not the quads themselves.
+- Test setting `road_reflection_interval=N` (display_thread.cpp, default 1; build gt183): in the calls between,
+  g_RoadReflectionEnable 0x00a65358 reads 0 (the game checks it at 0072ecaf before 0072e0f0 and at 00710482 for the
+  scenery walk) and the road keeps the last picture. A first version cleared the view's "on" byte 0x00b4b11c
+  instead: no effect, 0071bca0 sets it again inside every display call (run ri2a = a plain Medium run). The options
+  menu reads the same value on the game thread, so a version for players needs its own hook, not this write.
+- Every second frame (ri2b): 27.9 fps, 12.0 % uneven pictures, against 27.6 27.7 27.1 (ri2a, ri1a, ri1b; 14.0-15.2 %);
+  the five scenes run 0.5 times a frame, vertex work 15.9 ms against 16.7, pictures normal. About a quarter of the
+  gain of switching it off, not half: a frame that is 2 ms shorter only every other time rarely saves a refresh.
+- Every fourth frame (ri4a) 27.9, every second again (ri2c) 28.0.
+- At equal traffic (work/pair_stats.py, each 10 s window with its cars within 100 m; the runs without the reflection
+  had 3.9 cars near against 4.4, and a car costs 0.45 fps here), against the seven plain Medium runs (mc1-mc4, ri1a,
+  ri1b, ri2a): **reflection off +1.29 fps (+-0.24)**, every 2nd / 4th frame +0.65 (+-0.26), Low +1.57 (+-0.29).
+  Single runs (+-0.4): car reflection level 1 +0.0, world models 0 +0.2, car models 0 +0.55 (the main scene's vertex
+  work 9 -> 6.8 ms), g_PerformanceLevel 0 +0.5, shader detail 1 -0.2. So about four fifths of Low's lead is the road
+  reflection; the raw means above overstate it by 0.3.
+- In pictures of the same start grid (shots_mc3 / shots_mrefl2, shot_02400) the reflection is a faint red sheen of
+  the tail lights on the road; without it the road looks the same otherwise. Offer to the user: Medium preset with
+  g_RoadReflectionEnable 0 (a default players see: their decision).
+
+- Battery in these chains: steady for two races, then falling ~0.5 % a minute while the log says "on the charger"
+  (86 -> 72 % in mc3-mc4, 89 -> 82 % in ri2b-ri1b), back at 89 % after 35 idle minutes: the loose plug, or a source
+  too weak for a race. Chains now stop under 78 % and wait.
+
+## Memory on Medium: video memory at 0 in most races, no cost in speed (2027-01-01)
+From the 10 s watchdog lines (free user / cdram / phycont) and the heap lines of the day's Quick Races:
+- Plain Medium (16 runs, also those with one other value lowered): the vertex-buffer heap reaches 44-52 MB (Low and
+  car models 0: 40-44), the texture heap stops at 56 MB (Low 64); free video memory reads 0 KB in 13 of 16 runs (in
+  about 40 % of the lines) and free main memory 6-7 MB, its floor, in 9: the buffers leave phycont for video memory
+  and then take 2 MB chunks of main memory ("video memory used up, +2048 KB chunk in main memory", 10 times in
+  mc4). Low: video memory never under 3 MB, main 16 MB free. The comment in GpuHeap::addChunk ("not reached in our
+  runs so far") is out of date for Medium.
+- Speed: across the 18 Medium runs the slower ones have the larger buffer heap (-0.09 fps per MB beside the
+  reflection's +1.0, work/mem_windows.py within runs: windows with a heap change -1.3 fps). NOT a memory effect:
+  `phycont_reserve_kb=4096` (14 MB more phycont for the buffers; runs pr1, pr2: main memory 15 MB free, texture
+  heap 64 MB, video memory 0 in 12 and 0 of 50 lines) ran 27.1 and 27.3 fps against 27.4 (mc5). The heavy routes
+  are slow and large at once; the heap changes sit in the launch windows.
+- The user's "an error occurred" message came only in races on Medium: video memory at 0 is the one thing that
+  separates those races from Low in the log. Unproven. Test setting `cdram_reserve_kb` (default 0, build gt184,
+  gxm_render.cpp videoMemoryLeft): the heaps leave that much video memory free and take main memory instead. NOT
+  run yet (the Vita went to "on battery" at 69 % during pr2; the chain stopped itself).
+- User (01-01): on Medium the road lit by the headlights is needed. Standing car at the free-roam spawn, Medium,
+  same frame (shots_hl_on / hl_off / hl_sd1 / hl_set, shot_02100): the beam on the road is the same with the
+  reflection on and off; it is gone only with g_ShaderDetailLevel 1. So the reflection can go, shader detail 2 stays.
+- Setting `road_reflection` (default on; main.cpp roadReflectionPresent and the registry block): off keeps
+  g_RoadReflectionEnable at 0 at the start and at every Present. Run hl_set (gt185): "1 -> 0" logged, the five
+  scenes gone, picture as hl_off.
+- Check race ut1 (gt185, Medium, road_reflection=off, cdram_reserve_kb=4096): valid, 27.8 fps on a heavy route
+  (buffers 51 MB, 5.3 cars near), 0 errors; free video memory never under 4096 KB, main memory never under 8 MB, 11
+  chunks from main memory. User's test version from 01-01: work/gt185.self with these two lines in
+  work/nfscvita_user_20270101.cfg (so_keep.sh K = gt185).
+
+
+## Boss movie in software again: the video memory reserve had switched off the hole fallback (2027-01-01/02)
+
+- User's session on gt185 (9 min, Medium, road_reflection=off, cdram_reserve_kb=4096; work/vita_user_0101_play1.log):
+  looks good, no error pop-up; the boss intro movie (boss_muscle_angie) had slow sound. Log: the hardware decoder was not
+  made, twice `sceAvcdecCreateDecoder: 0x80620009` (SCE_AVCDEC_ERROR_INVALID_POINTER, new: all three blocks were
+  allocated, 4 and 3 reference frames), then libavcodec at 59 ms a picture. Before it: free user 8192 KB, cdram 4096 KB,
+  phycont 17408 KB (1 MB of the reserve lent to the buffer heap, with 8 MB of holes in the texture heap).
+- Cause of the lent chunk: `GpuHeap::onlyReserveLeft` asked for video memory under 1 MB, which never happens with
+  cdram_reserve_kb, so no buffer went into a texture heap hole any more (0 "placed in the texture heap" lines in
+  the user's log, ut1, dp4, dp5). Fixed: the test is now "under the reserve + 1 MB" (gt188).
+- The 0x80620009 itself was not reproduced. Ruled out at boot and in races (gt186 / gt187, new test settings):
+  - phycont partly taken, same block sizes as the user's case (dq9216: 17408 KB before, picture in video memory;
+    dq10240): created.
+  - little main memory (`debug_decoder_probe`: 16 / 12 / 10 / 8 / 6 / 4 MB free): created every time; the decoder takes
+    no main memory.
+  - in a Medium race every 20 s on the game thread (`debug_decoder_probe_race=20`): dp4 (user's settings) 9 of 9
+    created, one with 3 reference frames while 3 MB were lent; dp5 (20 MB of video memory blocked, main memory at
+    1 MB) 8 created, 3 failed for lack of a block (0x80024309, the known case), none with 0x80620009.
+  In every log so far the decoder was made whenever the whole reserve was free, so keeping it free is the fix that
+  is backed by data. A failed CreateDecoder now logs the block addresses and free memory; a chunk that is not given
+  back cleanly (unmap / free result) is logged too.
+- After the fix (gt188): dp6 (user's settings) clean, 28.1 fps, nothing lent, 11 of 11 probes created; dp7 (as dp5,
+  20 MB blocked) clean, 28.6 fps, 0 chunks lent (dp5: 13), buffers in texture heap holes instead, 11 of 11 created
+  (dp5: 8 of 11).
+- User's test version is now work/gt188.self (so_keep.sh K), same settings file.

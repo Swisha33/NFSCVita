@@ -801,6 +801,11 @@ static uint64_t threadClocks()
     return sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0 ? 0 : info.runClocks;
 }
 
+// delay_probe (src/nfsc/display_thread.cpp): the render thread spins this long before each Direct3D frame.
+}}
+namespace pf { std::atomic<int> g_probeRenderUs{0}; }
+namespace pf { namespace gxm {
+
 int Device::Impl::threadEntry(void* self)
 {
     if (perf::enabled())
@@ -854,6 +859,13 @@ void Device::Impl::run()
             }
         }
 
+        if (frame)
+            if (const int spin = g_probeRenderUs.load(std::memory_order_relaxed))
+            {
+                const uint32_t t0 = perf::now();
+                while (int32_t(perf::now() - t0) < spin)
+                    ;
+            }
         const bool timed = perf::timed() && queued;
         const uint32_t start = timed ? perf::now() : 0;
         const uint32_t index = frame ? frame->index : 0;

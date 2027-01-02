@@ -194,17 +194,24 @@ bool Decoder::create(int w, int h, int refFrames)
     result = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctrl, &query);
     if (result < 0)
     {
-        pf::logError("video: sceAvcdecCreateDecoder: 0x%08X", unsigned(result));
+        SceKernelFreeMemorySizeInfo m;
+        memset(&m, 0, sizeof(m));
+        m.size = sizeof(m);
+        sceKernelGetFreeMemorySize(&m);
+        pf::logError("video: sceAvcdecCreateDecoder: 0x%08X (%dx%d, %d reference frames; frames %p + %u KB, stream %p, "
+                     "picture %p; free user %u KB, cdram %u KB, phycont %u KB)", unsigned(result), w, h, refFrames,
+                     decoderMemory.base, unsigned(decoderMemory.size / 1024), esMemory.base, pictureMemory.base,
+                     unsigned(m.size_user / 1024), unsigned(m.size_cdram / 1024), unsigned(m.size_phycont / 1024));
         return false;
     }
     created = true;
     width = w;
     height = h;
-    pf::logInfo("video: decoder %dx%d created in %.1f ms (library %.1f, memory %.1f, decoder %.1f), frame memory %u KB, "
-                "%d reference frames",
+    pf::logInfo("video: decoder %dx%d created in %.1f ms (library %.1f, memory %.1f, decoder %.1f), frame memory %u KB at "
+                "%p, %d reference frames",
                 w, h, double(sceKernelGetProcessTimeWide() - t0) / 1000.0, double(tLibrary - t0) / 1000.0,
                 double(tAlloc - tLibrary) / 1000.0, double(sceKernelGetProcessTimeWide() - tAlloc) / 1000.0,
-                unsigned(decoderInfo.frameMemSize / 1024), refFrames);
+                unsigned(decoderInfo.frameMemSize / 1024), decoderMemory.base, refFrames);
     return true;
 }
 
@@ -302,6 +309,49 @@ bool Stream::start(const char* path)
     info.frames = int(track.sizes.size());
     const uint64_t tParsed = sceKernelGetProcessTimeWide();
 
+    // Test setting debug_decoder_probe (default off): before the first movie, the 1024x512 decoder is made and freed
+    // with main memory filled down to 16, 12, 10, 8, 6 and 4 MB free. A boss movie's decoder failed with 0x80620009
+    // with 8 MB of main memory free, all its blocks allocated (user's session, 2027-01-01).
+    {
+        static bool s_probed = false;
+        if (!s_probed && pf::Config::getBool("debug_decoder_probe", false))
+        {
+            s_probed = true;
+            auto freeKb = [](unsigned* user, unsigned* cdram, unsigned* phycont) {
+                SceKernelFreeMemorySizeInfo m;
+                memset(&m, 0, sizeof(m));
+                m.size = sizeof(m);
+                sceKernelGetFreeMemorySize(&m);
+                *user = unsigned(m.size_user / 1024);
+                *cdram = unsigned(m.size_cdram / 1024);
+                *phycont = unsigned(m.size_phycont / 1024);
+            };
+            static const unsigned levels[] = { 16384, 12288, 10240, 8192, 6144, 4096 };
+            std::vector<SceUID> squat;
+            for (unsigned level : levels)
+            {
+                unsigned user = 0, cdram = 0, phycont = 0;
+                for (freeKb(&user, &cdram, &phycont); user > level; freeKb(&user, &cdram, &phycont))
+                {
+                    const SceUID id = sceKernelAllocMemBlock("probe squat", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+                                                             std::min(user - level, 1024u) * 1024u, nullptr);
+                    if (id < 0)
+                        break;
+                    squat.push_back(id);
+                }
+                Decoder probe;
+                const bool ok = probe.create(track.width, track.height);
+                unsigned user2 = 0, cdram2 = 0, phycont2 = 0;
+                freeKb(&user2, &cdram2, &phycont2);
+                pf::logInfo("video: debug_decoder_probe: free user %u KB (cdram %u, phycont %u): decoder %s; with it user %u "
+                            "KB, cdram %u, phycont %u", user, cdram, phycont, ok ? "created" : "FAILED", user2, cdram2,
+                            phycont2);
+                probe.destroy();
+            }
+            for (SceUID id : squat)
+                sceKernelFreeMemBlock(id);
+        }
+    }
     static const bool s_max = pf::Config::getString("movie_decoder_size", "max") == std::string("max");
     int w = s_max ? 1280 : track.width;
     int h = s_max ? 720 : track.height;
@@ -649,6 +699,31 @@ void releaseCache()
     s_cached.store(false);
     pf::logInfo("video: cached %dx%d decoder freed in %.1f ms (left the front end)", w, h,
                 double(sceKernelGetProcessTimeWide() - t0) / 1000.0);
+}
+
+// Test setting debug_decoder_probe_race: the 1024x512 decoder made and freed during a race (main.cpp, game thread).
+void probeDecoder()
+{
+    pf::LockGuard guard(s_cacheLock);
+    if (s_cache.created || s_cache.libraryInit)
+        return;
+    SceKernelFreeMemorySizeInfo m;
+    memset(&m, 0, sizeof(m));
+    m.size = sizeof(m);
+    sceKernelGetFreeMemorySize(&m);
+    Decoder probe;
+    bool ok = probe.create(1024, 512);
+    int refs = 4;
+    if (!ok)
+    {
+        probe.destroy();
+        ok = probe.create(1024, 512, 3);
+        refs = 3;
+    }
+    pf::logInfo("video: debug_decoder_probe_race: decoder %s (%d reference frames tried last); before it free user %u KB, "
+                "cdram %u KB, phycont %u KB", ok ? "created" : "FAILED", refs, unsigned(m.size_user / 1024),
+                unsigned(m.size_cdram / 1024), unsigned(m.size_phycont / 1024));
+    probe.destroy();
 }
 
 void close(Stream* stream)

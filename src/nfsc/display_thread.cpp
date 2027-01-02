@@ -54,6 +54,7 @@
 #include <vector>
 
 
+namespace pf { extern std::atomic<int> g_probeRenderUs; }     // gxm_device.cpp: delay_probe on the render thread
 namespace win32 { namespace d3d9 { extern x86::reg32 g_methodCaller; } }   // d3d9.cpp noteMethod
 
 namespace nfsc
@@ -171,7 +172,7 @@ void probeSpin(int us)
 // Game thread, at the start of each overlapped display call.
 void probeFrame()
 {
-    static uint32_t s_last = 0, s_sum[6] = {}, s_n[6] = {};
+    static uint32_t s_last = 0, s_sum[8] = {}, s_n[8] = {};
     static unsigned s_mode = 0, s_frame = 0;
     const uint32_t now = pf::ticksUsLow(), us = now - s_last;
     s_last = now;
@@ -191,14 +192,14 @@ void probeFrame()
         if (++s_frame == 24)
         {
             s_frame = 0;
-            if (++s_mode == 6)
+            if (++s_mode == 8)
             {
                 s_mode = 0;
-                double ms[6];
-                for (int i = 0; i < 6; ++i)
+                double ms[8];
+                for (int i = 0; i < 8; ++i)
                     ms[i] = s_n[i] ? s_sum[i] / 1000.0 / s_n[i] : 0.0;
-                pf::logInfo("delay_probe: +%d us: none %.2f display %.2f none %.2f game %.2f none %.2f queue %.2f ms per frame",
-                            s_probeUs, ms[0], ms[1], ms[2], ms[3], ms[4], ms[5]);
+                pf::logInfo("delay_probe: +%d us: none %.2f display %.2f none %.2f game %.2f none %.2f queue %.2f none %.2f render %.2f ms per frame",
+                            s_probeUs, ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7]);
                 memset(s_sum, 0, sizeof(s_sum));
                 memset(s_n, 0, sizeof(s_n));
             }
@@ -206,6 +207,7 @@ void probeFrame()
     }
     s_probeDisplay.store(s_mode == 1, std::memory_order_relaxed);
     g_probeQueueUs.store(s_mode == 5 ? s_probeUs / 8 : 0, std::memory_order_relaxed);
+    pf::g_probeRenderUs.store(s_mode == 7 ? s_probeUs : 0, std::memory_order_relaxed);
     if (s_mode == 3)
         probeSpin(s_probeUs);
 }
@@ -270,6 +272,10 @@ void bufferQueueFrame()
     }
 }
 
+const reg32 RoadReflectionLevel = 0x00a65358;   // g_RoadReflectionEnable (0 off, 1 Medium / High, 2 with scenery)
+int s_reflInterval = 1;
+uint32_t s_reflCalls = 0;
+
 int displayEntry(void* argument)
 {
     DisplayThread& d = *static_cast<DisplayThread*>(argument);
@@ -293,7 +299,16 @@ int displayEntry(void* argument)
         if (!d.unlocked)
             app.lockContext(d.cpu);
         d.lockUs.fetch_add(pf::ticksUsLow() - t0, std::memory_order_relaxed);
+        // road_reflection_interval=N (default 1): the road reflection (view 0x00b4b110: added to the scenery walk at
+        // 00710482, drawn by 0072e0f0 from 0072ecaf, then its blur chain: five small scenes on Medium) runs in every
+        // Nth call only; in the calls between g_RoadReflectionEnable reads 0 and the road keeps the last picture.
+        const reg32 reflLevel = s_reflInterval > 1 ? rc::ld32(RoadReflectionLevel) : 0;
+        const bool reflOff = reflLevel != 0 && ++s_reflCalls % s_reflInterval != 0;
+        if (reflOff)
+            rc::st32(RoadReflectionLevel, 0);
         sub_699230_guest(&app, d.cpu);
+        if (reflOff && rc::ld32(RoadReflectionLevel) == 0)
+            rc::st32(RoadReflectionLevel, reflLevel);
         hudAheadDisplayEnd();
         if (__builtin_expect(s_probeDisplay.load(std::memory_order_relaxed), 0))
             probeSpin(s_probeUs);
@@ -1622,6 +1637,9 @@ void configure()
     s_on = mode == "on";
     s_overlapOn = mode == "overlap";
     s_auditOn = pf::Config::getBool("overlap_audit", true);
+    s_reflInterval = std::min(std::max(pf::Config::getInt("road_reflection_interval", 1), 1), 8);
+    if (s_reflInterval > 1)
+        pf::logInfo("display_thread: road reflection drawn every %d frames (road_reflection_interval)", s_reflInterval);
     s_hudProbe = s_overlapOn && pf::Config::getBool("hud_probe", false);
     s_probeUs = s_overlapOn ? std::min(std::max(pf::Config::getInt("delay_probe", 0), 0), 20000) : 0;
     if (s_overlapOn)

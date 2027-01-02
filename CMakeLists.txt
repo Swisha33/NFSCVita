@@ -146,6 +146,10 @@ set_source_files_properties(${NFSU_LIGHT_SOURCES} PROPERTIES COMPILE_OPTIONS -Og
 if(NFSU_CLANG)
   set_property(SOURCE ${NFSU_LIGHT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${NFSU_CLANG_LIGHT_FLAGS})
 endif()
+# Experiments (tools/build.ps1 -GameFlags): extra options for the generated code, after the ones above.
+if(NFSC_GAME_FLAGS)
+  target_compile_options(nfsu_game PRIVATE ${NFSC_GAME_FLAGS})
+endif()
 target_compile_definitions(nfsu_game PRIVATE ${NFSU_DEFINES})
 target_include_directories(nfsu_game PRIVATE ${NFSU_INCLUDES})
 
